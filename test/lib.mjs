@@ -283,7 +283,8 @@ export async function startClient(port, { env = cleanEnv(), stdio = 'inherit', f
 export async function openPage(port, { viewport = { width: 1400, height: 900 }, dialog = 'accept', clipboard = false, connTimeout = 10000 } = {}) {
   const { chromium } = await import('playwright-core');
   const browser = await chromium.launch({ executablePath: browserPath() });
-  const ctx = await browser.newContext({ viewport, ...(clipboard ? { permissions: ['clipboard-read', 'clipboard-write'] } : {}) });
+  const ctx = await browser.newContext({ locale: 'en-US', viewport, ...(clipboard ? { permissions: ['clipboard-read', 'clipboard-write'] } : {}) });
+  await ctx.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   const page = await ctx.newPage();
   const errors = [], pageErrors = [];
   page.on('pageerror', (e) => { errors.push(e.message); pageErrors.push(e.message); });

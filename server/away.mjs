@@ -28,7 +28,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import { tool, createSdkMcpServer } from './claude.mjs'; // (the Claude SDK is optional: see claude.mjs)
 import { z } from 'zod';
 import { createSlack, slackText, chunks, message, SLACK_MANIFEST } from './slack.mjs';
 
