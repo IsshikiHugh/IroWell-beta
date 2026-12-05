@@ -474,6 +474,7 @@ function emit(sid, ev, replay = false) {
 // ---- sessions ----
 const sessions = new Map();
 const codex = createCodex({ dir: DIR, sessions, remote: () => remote, emit, partial, resolveDir, addFolder: dir => addFolder(dir),
+  uiPrompt: () => uiPrompt(), skillsDir: SKILLS_DIR ? path.resolve(SKILLS_DIR) : null, workOf: (s) => workplace(s),
   closeShells(sid) { for (const t of shellsOf(sid)) closeShell(t); },
   resetEvents(sid) {
     const removed = events.filter(e => e.sid === sid && !['created', 'init'].includes(e.kind)).map(e => e.seq);
@@ -3818,9 +3819,17 @@ async function tryHandover() {
 // that, but a release can break after it. (A release from before --check-cli would start as a daemon
 // instead: it is not asked. 25 s: the client gives up on a command after 30.) Of what it printed, the line
 // that says why: its own, or the error a release that can't even load dies of (Node ends with its version).
-const releaseCli = (file) => !fs.readFileSync(file, 'utf8').includes("'--check-cli'") ? Promise.resolve('')
-  : new Promise((resolve) => execFile(process.execPath, [file, ...(fs.readFileSync(file, 'utf8').includes("'--check-engines'")
-    ? ['--check-engines', [...new Set(liveOwn().map(s => s.engine || 'claude'))].join(',')] : ['--check-cli'])], { cwd: path.dirname(file), timeout: 25000 }, (e, _out, err) => {
+// Its Claude Code is checked as before; with Codex sessions to hand over, its Codex runtime too (--check-engines,
+// a release that knows it). A release with no Claude SDK at all (a Codex-only host) has no Claude Code to check.
+function releaseCheck(file) {
+  const text = fs.readFileSync(file, 'utf8');
+  if (!text.includes("'--check-cli'")) return null;
+  const claude = fs.existsSync(path.join(path.dirname(file), 'node_modules', '@anthropic-ai', 'claude-agent-sdk'));
+  if (text.includes("'--check-engines'") && liveOwn().some((s) => s.engine === 'codex')) return ['--check-engines', [...(claude ? ['claude'] : []), 'codex'].join(',')];
+  return claude ? ['--check-cli'] : null;
+}
+const releaseCli = (file, check = releaseCheck(file)) => !check ? Promise.resolve('')
+  : new Promise((resolve) => execFile(process.execPath, [file, ...check], { cwd: path.dirname(file), timeout: 25000 }, (e, _out, err) => {
     const said = String(err).split('\n').map((l) => l.trim()).filter(Boolean);
     resolve(!e ? '' : said.find((l) => /^(\w*Error\b|Claude Code at|no Claude Code)/.test(l)) || said.filter((l) => !/^Node\.js v\d/.test(l)).pop()
       || (e.killed ? 'its Claude Code did not answer in 25 s' : e.message));
@@ -4527,7 +4536,8 @@ function gitPlace(dir) {
 // What the title shows: { root, branch, other (not the session folder's own checkout), set (by the session) }.
 function workplace(s) {
   let set = null;
-  try { set = s.claudeSessionId && readJson(workplaceFile(s.claudeSessionId), null); } catch {}
+  const id = s.claudeSessionId || (s.engine === 'codex' && s.nativeSessionId); // (a Codex session: its thread id)
+  try { set = id && readJson(workplaceFile(id), null); } catch {}
   const at = (set && fs.existsSync(set.dir) && gitPlace(set.dir)) || gitPlace(s.cwd);
   if (!at) return null;
   return { ...at, other: at.root !== gitPlace(s.cwd)?.root, set: !!set && at.root === set.dir };
@@ -4565,7 +4575,7 @@ Object.assign(handlers, {
   workplaceCli(c, { session, op, dir }) {
     const file = workplaceFile(session);
     // (the live copy first: a detached one stays listed, before the copy its reattach made)
-    const same = (x) => x.claudeSessionId === session;
+    const same = (x) => x.claudeSessionId === session || (x.engine === 'codex' && x.nativeSessionId === session);
     const s = [...sessions.values()].find((x) => same(x) && alive(x)) ?? [...sessions.values()].find(same);
     if (op === 'set') {
       if (typeof dir !== 'string' || !fs.existsSync(dir)) throw new Error(`No such directory: ${dir}`);

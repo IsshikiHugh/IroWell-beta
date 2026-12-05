@@ -398,6 +398,7 @@ async function onPage() {
   check(await until(async () => (await ask({ type: 'awayState' })).data?.on === false && /Fix the flaky checks/.test(await page.locator('#title').textContent()), 5000)
     && await page.locator('.modal-back').count() === 0, 'Back with nothing picked: away mode off, no report, and the session open before is back');
   await page.click('#settingsBtn');
+  await page.locator('.modal .set-tab[data-tab="general"]').click(); // (away mode's settings: General, across hosts)
   await page.locator('#awayApp').waitFor({ timeout: 10000 });
   const remind = page.locator('.set-row', { hasText: 'Alignment check remind after' }).locator('input');
   await remind.fill('45');

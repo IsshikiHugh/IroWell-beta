@@ -25,7 +25,7 @@ IroWell **only rewrites the front end**. It does not make the agent any more cap
 
 A few things are tied to the terminal and work differently: the CLI runs headless, there is no `!` shell prefix (use the built-in terminal panel instead), and MCP servers that ask for input (elicitation) are declined.
 
-Codex uses its native App Server, subscription login, config, Skills, MCP and history. Select the engine when creating a conversation. See [Codex setup and workflows](docs/codex.md) for installation, login, permissions and validation.
+Codex uses its native App Server, subscription login, config, Skills, MCP and history. Pick the provider (Anthropic or OpenAI) at the top of the Model & effort panel when starting a conversation; IroWell's own layer (its UI prompt, skills and progress list) is the same for both. See [Codex setup and workflows](docs/codex.md) for installation, login, permissions and validation.
 
 ## Usage
 

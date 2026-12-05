@@ -246,21 +246,23 @@ function approvalCard(e, send) {
   card.append(actions); return card;
 }
 
-export function createCodexControls({ call, session, host, redraw, openModal, onClose, ask, openModelPanel, effortBars, modeView, modeItem }) {
+// `mount(el)`: puts the controls in the status line (they are there only while a Codex session is open).
+export function createCodexControls({ call, session, host, defaults, mount, redraw, openModal, onClose, ask, modeView, modeItem }) {
   const controls = h('div', 'codex-controls');
   const model = h('select'), effort = h('select'), mode = h('select'), permissions = h('select');
   model.id = 'codexModel'; effort.id = 'codexEffort'; mode.id = 'codexMode'; permissions.id = 'codexPermissions';
   const accountButton = button('Codex account', () => showAccount(), 'sb-act'); accountButton.id = 'codexAccount';
-  const modelButton = button('', openModelPanel, 'dd-btn mb-btn'); modelButton.id = 'codexModelBtn'; modelButton.title = 'Model and effort (⌥M)';
   const option = (select, value, label) => { const o = h('option', null, label); o.value = value; select.append(o); return o; };
   for (const [el, title] of [[model, 'Model'], [effort, 'Reasoning effort'], [mode, 'Work mode'], [permissions, 'Permissions']]) { el.title = title; el.setAttribute('aria-label', title); }
   option(mode, 'default', 'Execute').title = 'Make changes and run commands';
   option(mode, 'plan', 'Plan').title = 'Discuss a plan before implementation';
   model.className = effort.className = 'dd-native';
-  controls.append(model, effort, modelButton, mode, permissions, accountButton);
+  // (the model and effort have no button of their own: the status line's Model & effort button shows them, as a
+  // Claude session's, and its panel picks them; these hold the values)
+  controls.append(model, effort, mode, permissions, accountButton);
   const menus = [mode, permissions].map(el => enhanceSelect(el, { className: 'dd-modepick', button: modeView, item: modeItem }));
   const catalogs = new Map();
-  let key = '', loaded = null, error = null, refreshAccount = null, shownModel, shownEffort;
+  let key = '', loaded = null, error = null, refreshAccount = null;
   function reset() { catalogs.clear(); key = ''; loaded = error = null; }
   async function change(type, values) {
     const { s, sid } = session();
@@ -283,21 +285,27 @@ export function createCodexControls({ call, session, host, redraw, openModal, on
     if (permissions.value === ':danger-full-access' && !await ask('Codex can access files and run commands without sandbox restrictions or approval prompts.', { ok: 'Enable full access' })) return redraw();
     change('setPermissions', codexPermissionSettings(permissions.value));
   };
+  // The models and native options Codex has for a folder of this host (null: Codex can't be asked there).
+  function catalog(cwd) {
+    const k = `${host()}\n${cwd}`;
+    if (!catalogs.has(k)) catalogs.set(k, Promise.all([
+      call('models', { engine: 'codex' }, { quiet: true }), call('engineOptions', { engine: 'codex', cwd }, { quiet: true }),
+    ]).then(([models, options]) => models && options ? { models, options } : null));
+    return catalogs.get(k);
+  }
   async function load(s) {
     const k = `${host()}\n${s.cwd}`;
     if (key !== k) { key = k; loaded = null; error = null; }
-    if (!catalogs.has(k)) catalogs.set(k, Promise.all([
-      call('models', { engine: 'codex' }, { quiet: true }), call('engineOptions', { engine: 'codex', cwd: s.cwd }, { quiet: true }),
-    ]).then(([models, options]) => models && options ? { models, options } : null));
-    const data = await catalogs.get(k);
+    const data = await catalog(s.cwd);
     if (key !== k) return;
-    if (!data) { error = 'Open Codex account to install or diagnose'; render(); return; }
-    loaded = data; render();
+    if (!data) { error = 'Open Codex account to install or diagnose'; redraw(); return; }
+    loaded = data; redraw(); // (the whole status line: its Model & effort button shows what came)
   }
   function render() {
     const { s } = session();
     controls.hidden = s?.engine !== 'codex';
-    if (controls.hidden) return;
+    if (controls.hidden) { controls.remove(); return; }
+    if (!controls.isConnected) mount(controls);
     const k = `${host()}\n${s.cwd}`;
     if (key !== k || (!loaded && !error)) void load(s);
     const provider = loaded?.options.provider;
@@ -308,15 +316,6 @@ export function createCodexControls({ call, session, host, redraw, openModal, on
     for (const m of models) option(model, m.value, m.displayName || m.value);
     model.value = s.modelChoice || '';
     const current = models.find(m => m.value === (s.modelChoice || s.model || loaded?.options.model));
-    const effectiveEffort = s.effortChoice || s.effort || loaded?.options.effort;
-    const modelName = current?.displayName || s.modelChoice || s.model || loaded?.options.model || 'Model';
-    // Keep the bars mounted while streaming so the Ultra animation can finish its cycle.
-    if (shownModel !== modelName || shownEffort !== effectiveEffort) {
-      const eff = h('span', 'dd-effort');
-      eff.append(effortBars(effectiveEffort), h('span', 'dd-label', effectiveEffort || 'Default'));
-      modelButton.replaceChildren(h('span', 'dd-label mb-name', modelName), eff);
-      shownModel = modelName; shownEffort = effectiveEffort;
-    }
     effort.replaceChildren(); option(effort, '', 'Native effort');
     for (const e of current?.supportedReasoningEfforts || []) option(effort, e.reasoningEffort, e.reasoningEffort);
     effort.value = s.effortChoice || '';
@@ -327,7 +326,6 @@ export function createCodexControls({ call, session, host, redraw, openModal, on
     }
     permissions.value = codexPermissionValue(s);
     for (const el of [model, effort, mode, permissions]) el.disabled = !loaded || !!s.pending || s.codexSettingsPending || s.closed || s.state === 'ended';
-    modelButton.disabled = model.disabled;
     for (const menu of menus) menu.refresh();
     controls.title = error || (s.state === 'running' || s.state === 'waiting' ? 'Changes apply to the next turn' : 'Uses the execution machine’s native Codex configuration');
   }
@@ -382,19 +380,32 @@ export function createCodexControls({ call, session, host, redraw, openModal, on
     refreshAccount = async d => { if (d.op === 'codex-login') login = null; await draw(); if (d.error && body.isConnected) body.append(h('p', 'err', d.error)); };
     await draw();
   }
-  return { el: controls, render, showAccount, reset, modelButton,
-    modelPicker() {
-      if (!loaded || model.disabled) return null;
-      return { choices: [{ value: '', displayName: 'Default · ' + (loaded.options.model || 'Native model'), description: 'Use the native Codex model configuration' }, ...loaded.models],
-        value: model.value, effort: effort.value, efforts(value) {
-          const m = loaded.models.find(m => m.value === (value || loaded.options.model));
+  return { el: controls, render, showAccount, reset,
+    // What the status line's button shows: the model and effort a Codex session runs (or will).
+    label() {
+      const { s } = session(), models = loaded?.models || [];
+      const m = models.find(m => m.value === (s.modelChoice || s.model || loaded?.options.model));
+      return { name: m?.displayName || s.modelChoice || s.model || loaded?.options.model || 'Model', effort: s.effortChoice || s.effort || loaded?.options.effort || '', disabled: model.disabled };
+    },
+    // The model panel's Codex side for session `s` (one that runs Codex, or a draft that would): its models,
+    // the efforts each takes, what is picked, and how a pick is applied (to the open session). Null when Codex
+    // can't be asked on this host (not installed, say).
+    async picker(s) {
+      const data = await catalog(s.cwd);
+      if (!data) return null;
+      const codex = s.engine === 'codex', def = codex ? {} : defaults();
+      const value = codex ? s.modelChoice || '' : def.model || '', effort = codex ? s.effortChoice || '' : def.effort || '';
+      return { choices: [{ value: '', displayName: 'Default · ' + (data.options.model || 'Native model'), description: 'Use the native Codex model configuration' }, ...data.models],
+        value, effort, efforts(value) {
+          const m = data.models.find(m => m.value === (value || data.options.model));
           return [['', 'Default', 'Use native reasoning effort'], ...(m?.supportedReasoningEfforts || []).map(e => [e.reasoningEffort, e.reasoningEffort, e.description || ''])];
-        }, async apply(value, reasoning) {
-          if (value !== model.value) await change('setModel', { model: value, modelChoice: value, effort: '', effortChoice: '' });
-          await change('setEffort', { effort: reasoning, effortChoice: reasoning });
+        }, async apply(next, reasoning) {
+          if (next !== value) await change('setModel', { model: next, modelChoice: next, effort: '', effortChoice: '' });
+          if (reasoning !== effort || next !== value) await change('setEffort', { effort: reasoning, effortChoice: reasoning });
         } };
-    }, onPartial(d) {
-    if (d.op === 'codex-install' || d.op === 'codex-account' || d.op === 'codex-login') { reset(); redraw(); }
-    if (d.op !== 'codex-limits') void refreshAccount?.(d);
-  } };
+    }, catalog,
+    onPartial(d) {
+      if (d.op === 'codex-install' || d.op === 'codex-account' || d.op === 'codex-login') { reset(); redraw(); }
+      if (d.op !== 'codex-limits') void refreshAccount?.(d);
+    } };
 }

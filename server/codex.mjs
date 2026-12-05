@@ -32,13 +32,23 @@ function permissionSettings(s) {
 const nativePermissions = config => config.default_permissions || { 'read-only': ':read-only', 'workspace-write': ':workspace', 'danger-full-access': ':danger-full-access' }[config.sandbox_mode];
 
 // Codex owns its history/config/credentials. This file only stores IroWell presentation and unsent input.
-export function createCodex({ dir, sessions, remote, emit, partial, resetEvents, resolveDir, addFolder, closeShells = () => {} }) {
+// `uiPrompt()`: the system prompt IroWell gives its sessions (skills/system-prompt.md and the remote machine's
+// note), Claude's and Codex's alike; `skillsDir`: IroWell's skills (skills/), offered to Codex beside its own;
+// `workOf(s)`: the worktree a session works in (shown beside its title).
+export function createCodex({ dir, sessions, remote, emit, partial, resetEvents, resolveDir, addFolder, closeShells = () => {}, uiPrompt = () => '', skillsDir = null, workOf = () => null }) {
   const home = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'));
   const stateDir = path.join(dir, 'codex', createHash('sha256').update(home).digest('hex').slice(0, 12));
   const recordsDir = path.join(stateDir, 'threads');
   const recordPath = id => path.join(recordsDir, createHash('sha256').update(id).digest('hex') + '.json');
   const records = () => fs.existsSync(recordsDir) ? Object.fromEntries(fs.readdirSync(recordsDir).filter(f => f.endsWith('.json')).map(f => { const r = read(path.join(recordsDir, f)); return [r.nativeSessionId, r]; })) : {};
   const installation = codexInstallation(dir), rpc = new CodexRpc(installation);
+  // IroWell's skills (irowell:mermaid, progress…) are found as Codex's own are, from this release's skills/.
+  if (skillsDir) rpc.afterStart = r => r.request('skills/extraRoots/set', { extraRoots: [skillsDir] });
+  // What a Codex session is told about the UI: the same as a Claude session, but its skills go by their bare names.
+  const instructions = () => {
+    const prompt = uiPrompt();
+    return prompt ? `${prompt}\n\n(In this session the \`irowell:*\` skills are the skills in ${skillsDir}, listed by their names without the \`irowell:\` prefix.)` : UI_INSTRUCTIONS;
+  };
   const starting = new Map(), nonces = new Map(), closing = new Map(), children = new Map();
   const requestKey = id => `${process.pid}:${id}`;
   let loginId = null, changingAccount = false, account = null, limits = null;
@@ -115,7 +125,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       approvalPolicy: config.approval_policy || 'on-request', approvalsReviewer: config.approvals_reviewer || 'user' };
     return { nativePermissionSettings, params: { cwd: args.cwd, config: { thread_unload_delay_secs: 0 }, ...(args.model ? { model: args.model } : {}),
       ...(args.permissions ? permissionSettings({ ...args, nativePermissionSettings }) : {}),
-      developerInstructions: [config.developer_instructions, UI_INSTRUCTIONS].filter(Boolean).join('\n\n') } };
+      developerInstructions: [config.developer_instructions, instructions()].filter(Boolean).join('\n\n') } };
   }
   async function open(args, sid, method = 'thread/start') {
     const cwd = resolveDir(args.cwd);
@@ -494,7 +504,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     const usage = s.tokenUsage?.last, max = s.tokenUsage?.modelContextWindow;
     return { engine: 'codex', nativeSessionId: s.nativeSessionId, cwd: s.cwd, title: s.title, model: s.modelChoice || s.model,
       effort: s.effortChoice || s.effort, mode: s.mode, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, permissionLabel: s.permissionLabel,
-      ctx: usage && max ? { used: usage.totalTokens, max, pct: usage.totalTokens / max * 100 } : null, tokenUsage: s.tokenUsage };
+      ctx: usage && max ? { used: usage.totalTokens, max, pct: usage.totalTokens / max * 100 } : null, tokenUsage: s.tokenUsage, work: workOf(s) };
   }
   return {
     handlers, rpc, installation, release, validatePermissions,

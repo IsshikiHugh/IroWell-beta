@@ -42,9 +42,10 @@ if [ -d node_modules/@anthropic-ai/claude-agent-sdk ] && ! "$NODE" daemon.mjs --
   echo "fetching the packages again" >&2
   rm -rf node_modules
   packages
-  "$NODE" daemon.mjs --check-cli || echo "Claude is unavailable in this release; Codex remains available" >&2
+  "$NODE" daemon.mjs --check-cli # (installed but damaged: the install fails, as before; an SDK npm skipped is no Claude at all)
 fi
-IRO_DIR="$ROOT" "$NODE" daemon.mjs --prepare-codex
+# The Codex runtime this release pins, where Codex was installed before (offline, say: the account panel offers it again)
+IRO_DIR="$ROOT" "$NODE" daemon.mjs --prepare-codex || echo "could not prepare Codex; Claude remains available" >&2
 # The release new daemons start from (`current`) and the attach.mjs clients run: this one, on a host that
 # has none yet (a fresh install). An update becomes them once its daemon has taken over (daemon.mjs,
 # makeCurrent): a release only prepared, perhaps never switched to, must not be what a daemon started after

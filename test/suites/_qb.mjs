@@ -93,11 +93,19 @@ export function costTranscripts() {
   return { answers, other: 0.1 + 0.5054 + 2.528 };
 }
 
-// Settings opened from the button below the usage card; with `row`, the page that row opens (Plugins, UI skills, Output style).
+// Settings opened from the button below the usage card (on the open session's engine's tab); with `row`, the page
+// that row opens (UI plugins, UI skills: General; Output style: Claude), from the tab that has it.
 export async function openSettings(page, row) {
   await page.click('#settingsBtn');
   await page.locator('.modal .settings .set-row').first().waitFor({ timeout: 8000 });
-  if (row) await page.locator(`.modal .set-row:has(.set-label:text-is("${row}")) .set-open`).click();
+  if (!row) return;
+  const link = page.locator(`.modal .set-row:has(.set-label:text-is("${row}")) .set-open`);
+  for (const tab of ['general', 'claude']) {
+    if (await link.count()) break;
+    await page.locator(`.modal .set-tab[data-tab="${tab}"]`).click();
+    await page.locator('.modal .settings .set-row').first().waitFor({ timeout: 8000 });
+  }
+  await link.click();
 }
 
 // The page's answer to its next command of `type` (to wait for what the page draws from it).

@@ -17,12 +17,20 @@ onFail(async(n)=>{await page.screenshot({path:path.join(work,`codex-fail-${n}.pn
 try {
  await addFolder(page,work);
  await page.click(`.folder[data-dir="${work}"] .folder-new`);
- await page.click('#engine + .dd-btn');await page.locator('.dd-menu .dd-item').filter({hasText:'Codex'}).click();
+ // The provider: the tabs at the top of the model panel (Anthropic: Claude, OpenAI: Codex).
+ await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button.active').waitFor();
+ const tabs=await page.locator('.model-pop .mp-tabs button').evaluateAll(b=>b.map(x=>`${x.textContent}:${x.classList.contains('active')}:${x.disabled}`));
+ check(tabs.join()==='Anthropic:true:false,OpenAI:false:false',`a new draft's model panel opens on its provider, with the other one to pick (${tabs})`);
+ await page.locator('.model-pop .mp-tabs button[data-engine="codex"]').click();
+ await page.locator('.model-pop .eff-slider').waitFor();
+ check(await page.locator('.model-pop .mp-list .dd-item').count()===2,'the OpenAI tab lists Codex\'s models, in the shared model and effort panel');
+ await page.keyboard.press('Escape');
+ check(await page.locator('#mode').isVisible()&&await page.locator('#codexMode').count()===0,'Esc leaves the draft on Claude');
+ await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button[data-engine="codex"]').click();await page.locator('.model-pop .eff-slider').waitFor();
+ await page.keyboard.press('Enter');
  await page.waitForFunction(()=>!document.querySelector('#codexModel').disabled);
  check(await page.locator('#mode').isHidden(),'Claude controls hidden for Codex draft');
- await page.click('#codexModelBtn');await page.locator('.model-pop .eff-slider').waitFor();
- check(await page.locator('.model-pop .mp-list .dd-item').count()===2,'Codex uses the shared model and effort panel');
- await page.keyboard.press('Escape');
+ check(/Fixture model|fixture-model/.test(await page.locator('#modelBtn').innerText())&&await page.locator('#codexModelBtn').count()===0,'the one Model & effort button shows the Codex model');
  await cmd({type:'setSettings',defaults:{effort:'max'}});
  const settingsRequests=[];
  const recordSettings=req=>{if(req.url().endsWith('/cmd')&&req.postData())settingsRequests.push(JSON.parse(req.postData()));};
@@ -59,7 +67,20 @@ try {
  await cmd({type:'setSettings',engine:'codex',defaults:{effort:null,permissions:null,approvalsReviewer:null}});
  check(await page.inputValue('#codexEffort')==='high','changing defaults leaves existing Codex sessions unchanged');
  check(native && native!=='tree-id','branch identity uses thread.id');
- check(await page.locator('#engine').isDisabled(),'engine fixed once created');
+ await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button.active').waitFor();
+ const fixed=await page.locator('.model-pop .mp-tabs button').evaluateAll(b=>b.map(x=>`${x.dataset.engine}:${x.classList.contains('active')}:${x.disabled}`));
+ check(fixed.join()==='claude:false:true,codex:true:false',`a started session stays with its provider: the other tab is off (${fixed})`);
+ await page.keyboard.press('Escape');
+ // IroWell's own layer is the same as Claude's: the UI prompt and IroWell's skills.
+ const started=wire().find(x=>x.method==='thread/start').params;
+ check(started.developerInstructions.includes('Keep native instructions.')&&started.developerInstructions.includes('# IroWell UI')&&started.developerInstructions.includes(':::reply'),'a Codex session gets the UI prompt Claude gets, after its own developer instructions');
+ check(JSON.parse(fs.readFileSync(path.join(state,'extra-roots.json'),'utf8'))[0]===path.join(REPO,'skills'),'IroWell\'s skills are offered to Codex as an extra skills root');
+ { // the progress list: the skill's script finds a Codex session by its thread id, and the rail shows the list
+   const out=await new Promise((res)=>{const p=spawn(process.execPath,[path.join(REPO,'skills/progress/progress.mjs'),'add','Port the thin harness'],{env:{...process.env,CLAUDE_CODE_SESSION_ID:'',CODEX_THREAD_ID:native}});let o='';p.stdout.on('data',d=>o+=d);p.stderr.on('data',d=>o+=d);p.on('close',()=>res(o));});
+   check(/Port the thin harness/.test(out),`the progress script works in a Codex session (${out.trim().split('\n')[0]})`);
+   await page.locator('.pg-list').filter({hasText:'Port the thin harness'}).waitFor({timeout:5000}).catch(()=>{});
+   check(await page.locator('.pg-list').filter({hasText:'Port the thin harness'}).isVisible(),'the rail shows a Codex session\'s progress list');
+ }
  const approval=T.of(A).find(e=>e.kind==='codex_approval');
  await page.reload();await page.locator('.sess').filter({hasText:'approve'}).first().click();await page.locator('.codex-approval .btns button').first().waitFor();
  check(wire().filter(x=>x.method==='turn/start').length===1,'reload preserves approval without resending');

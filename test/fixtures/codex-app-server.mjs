@@ -1,9 +1,9 @@
-// Small 0.164.0 JSONL peer: no accounts, network or model calls.
+// Small 0.174.0 JSONL peer: no accounts, network or model calls.
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import {randomUUID} from 'node:crypto';
-if (process.argv.includes('--version')) { console.log('codex-cli 0.164.0'); process.exit(); }
+if (process.argv.includes('--version')) { console.log('codex-cli 0.174.0'); process.exit(); }
 const dir = process.env.IRO_TEST_CODEX_STATE;
 fs.mkdirSync(dir, {recursive:true});
 const log = row => fs.appendFileSync(path.join(dir,'wire.jsonl'),JSON.stringify({pid:process.pid,...row})+'\n');
@@ -28,8 +28,9 @@ function finish(threadId,status='completed') {
 }
 async function handle(method,p) {
  const providerMode=fs.existsSync(path.join(dir,'provider-mode'))?fs.readFileSync(path.join(dir,'provider-mode'),'utf8'):'';
- if (method==='initialize') return {userAgent:'fixture/0.164.0'};
+ if (method==='initialize') return {userAgent:'fixture/0.174.0'};
  if (method==='initialized') return;
+ if (method==='skills/extraRoots/set') { fs.writeFileSync(path.join(dir,'extra-roots.json'),JSON.stringify(p.extraRoots)); return {}; }
  if (method==='config/read') return {config:{model:'fixture-model',model_reasoning_effort:'medium',sandbox_mode:'read-only',developer_instructions:'Keep native instructions.',...(providerMode?{model_provider:'custom',model_providers:{custom:{name:'Fixture Gateway',base_url:'https://user:fixture-secret@gateway.example.invalid/v1?key=fixture-secret',env_key:'GATEWAY_API_KEY',requires_openai_auth:providerMode!=='env',http_headers:{'X-Api-Key':'fixture-secret'}}}}:{})},origins:{model:{name:{type:'user',file:path.join(process.env.CODEX_HOME,'config.toml')},version:'fixture'}}};
  if (method==='permissionProfile/list') return {data:[{id:':read-only',allowed:true},{id:':workspace',allowed:true},{id:':danger-full-access',allowed:false}],nextCursor:null};
  if (method==='collaborationMode/list') return {data:[{mode:'default',name:'Default'},{mode:'plan',name:'Plan'}]};

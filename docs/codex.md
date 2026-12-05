@@ -1,20 +1,20 @@
 # Codex in IroWell
 
-Choose **Codex** in a new conversation before sending its first message. The engine stays fixed after creation. The last engine choice is remembered for that host and project. Claude and Codex conversations can run together.
+Pick the provider at the top of the **Model & effort** panel (⌥M): **Anthropic** runs Claude, **OpenAI** runs Codex. A new conversation can change provider until its first message is sent; after that it stays with its own, and the other tab is off. The last choice is remembered for that host and project. Claude and Codex conversations can run together.
 
 ## Runtime and native environment
 
-Open **Codex account → Install on this host** once. IroWell installs exactly `@openai/codex@0.164.0` under:
+Open **Codex account → Install on this host** once. IroWell installs exactly `@openai/codex@0.174.0` under:
 
 ```
-$IRO_DIR/runtimes/codex-0.164.0-<platform>-<arch>/
+$IRO_DIR/runtimes/codex-0.174.0-<platform>-<arch>/
 ```
 
 `IRO_DIR` defaults to `~/.iro-coding`. Installation runs on the execution host, including over SSH; it does not copy a local binary to a different platform or replace a global Codex installation. Claude is optional and can be absent.
 
 The daemon inherits the execution host's `CODEX_HOME` (default `~/.codex`). Codex reads its own authentication, config, project instructions, Skills and MCP configuration. Start the daemon with the desired environment; restarting just the browser does not change an existing daemon's environment. IroWell stores display metadata and unsent messages separately under `$IRO_DIR/codex/<home-hash>/`, and never edits Codex databases or transcripts.
 
-Model and effort choices come from the runtime. **Execute / Plan** and **Permissions** are separate controls. Unavailable permission profiles are disabled. Session changes apply to the next turn. The effective initial permission profile appears beside the native option. The only lifecycle override is `thread_unload_delay_secs = 0`, so an unsubscribed, idle conversation can be handed over without waiting for Codex's normal unload delay. IroWell adds a short file-link formatting instruction while preserving configured developer instructions.
+Model and effort choices come from the runtime. **Execute / Plan** and **Permissions** are separate controls. Unavailable permission profiles are disabled. Session changes apply to the next turn. The effective initial permission profile appears beside the native option. The only lifecycle override is `thread_unload_delay_secs = 0`, so an unsubscribed, idle conversation can be handed over without waiting for Codex's normal unload delay. After the configured developer instructions, IroWell adds the same UI prompt its Claude sessions get (the UI skills' system prompt, see Settings → General), and offers its own skills (`skills/`: mermaid, progress, workplace…) as an extra skills root.
 
 Codex shares Claude’s model/effort panel, dropdowns, tool cards and diff renderer. Permissions distinguish **Auto · workspace** (automatic work inside the workspace, manual approval outside), **Auto-review · Approve for me** (Codex reviews escalation requests while keeping the workspace sandbox), and **Full access** (no sandbox or approval prompts). Auto-review uses native `approvalsReviewer: "auto_review"` with `approvalPolicy: "on-request"`; managed restrictions disable unavailable choices. The default choice retains native settings.
 
@@ -33,7 +33,7 @@ Login and logout affect other native Codex clients sharing that home. Account ch
 
 ## Settings
 
-Settings has **General**, **Claude**, and **Codex** tabs. General holds the host theme, the default conversation engine, and IroWell UI plugins. Codex defaults cover model, reasoning effort, work mode, and permissions for new IroWell conversations on that host. **Use Codex config** removes the IroWell override; it never edits native provider settings or credentials. Existing conversations keep their own choices. Claude defaults remain separate.
+Settings has **General**, **Claude**, and **Codex** tabs. General holds the host theme, the default conversation engine, and what both engines share across hosts: UI skills, UI plugins and away mode. Codex defaults cover model, reasoning effort, work mode, and permissions for new IroWell conversations on that host. **Use Codex config** removes the IroWell override; it never edits native provider settings or credentials. Existing conversations keep their own choices. Claude defaults remain separate.
 
 The Codex tab shows the active provider, effective defaults and their native source, plus read-only Skills and MCP information. **Re-read native configuration** refreshes external changes such as cc-switch edits for new conversations. MCP connection status comes from the selected live Codex session; without one, the page shows host inventory and labels unavailable connection status explicitly.
 
@@ -47,7 +47,7 @@ Text, attached images, command output, changes/diffs, native plans, MCP calls, s
 
 A turn's menu can branch through a finished turn or **Revert conversation to here**. Revert requires confirmation and removes that turn and later conversation history. It does not restore files. Legacy native histories can be read; conversation revert is offered only for paginated histories. Sidebar archive hides the IroWell row and retains native history.
 
-Native plans are read-only. Claude's progress editor, workplace and cross-session scripts are not attached to Codex sessions. Generic file browsing, Markdown/Mermaid, terminals, ports and UI plugins remain available. Managed background terminals appear in Tasks; detaching stops them.
+Native plans are read-only. The progress list and the workplace work as in a Claude session: their scripts find a Codex session by `CODEX_THREAD_ID`. The progress list's changes reach Codex when it next runs the script (Claude also gets them with your next message). Cross-session scripts read Claude transcripts only. Generic file browsing, Markdown/Mermaid, terminals, ports and UI plugins remain available. Managed background terminals appear in Tasks; detaching stops them.
 
 ## Recovery and updates
 

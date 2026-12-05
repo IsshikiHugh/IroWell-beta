@@ -85,6 +85,8 @@ export class CodexRpc extends EventEmitter {
       await this.request('initialize', { clientInfo: { name: 'irowell', title: 'IroWell', version: '0.0.2' }, capabilities: { experimentalApi: true } });
     } catch (e) { await this.stop(); throw e; }
     this.write({ method: 'initialized', params: {} });
+    // (what the owner sets up on every runtime it starts; a runtime that can't is still used)
+    if (this.afterStart) try { await this.afterStart(this); } catch (e) { console.error('Codex runtime setup:', e.message); }
   }
   write(message) {
     if (!this.proc || this.proc.stdin.destroyed) throw new Error('Codex runtime is not connected');

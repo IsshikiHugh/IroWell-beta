@@ -54,7 +54,7 @@ const config = () => { try { return JSON.parse(fs.readFileSync(configFile, 'utf8
 const kept = () => config().where?.clock;
 const widgets = () => page.locator('#widgets .widget').evaluateAll((ws) => ws.map((w) => w.className.match(/plugin-(\w+)/)[1]).join());
 const pluginRows = () => pl('.sk-item').evaluateAll((els) => els.map((e) => `${e.querySelector('.sk-name').textContent}:${e.querySelector('.sk-tag').textContent}`).join());
-await openSettings(page, 'Plugins');
+await openSettings(page, 'UI plugins');
 await soon(async () => ({ rows: await pluginRows(), content: await page.locator('#content').isHidden() }),
   (v) => v.rows === 'broken:every server,clock:every server,still:off' && v.content, 'Settings → Plugins lists every plugin and where it shows, over the session');
 await pl('.sk-item:has-text("still")').click();
@@ -161,7 +161,7 @@ await page.locator('.modal-head button').click();
 // (shown once the widgets are drawn again: here by turning still back on, in Settings → Plugins)
 plugins.add('mindfulness');
 plugins.add('machine');
-await openSettings(page, 'Plugins');
+await openSettings(page, 'UI plugins');
 await pl('.sk-item:has-text("still")').click();
 await pl('.sk-mode:has-text("Every server")').click();
 await page.locator('#widgets button.plugin-mindfulness').waitFor({ timeout: 5000 });

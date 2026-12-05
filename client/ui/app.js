@@ -63,7 +63,8 @@ let pendingCommand = null;    // { sid, text } of a slash command sent from this
 // session has its own. Keyed by the Claude session id once there is one, so it survives a reattach
 // or a daemon restart (both give the session a new sid).
 const buffers = {};           // key -> { text, attachments, skills }
-const nativeId = s => s?.nativeSessionId || s?.claudeSessionId;
+// A session's own id: a Codex session's thread id, a Claude session's Claude session id.
+const nativeId = s => (s?.engine === 'codex' ? s.nativeSessionId : s?.claudeSessionId);
 const identity = s => s?.engine === 'codex' ? `codex:${nativeId(s)}` : nativeId(s);
 const bufKey = (sid) => nativeId(sessions[sid]) ? identity(sessions[sid]) : sid;
 
@@ -154,26 +155,24 @@ const shell = createShell({
 const inShell = (ev) => !!ev.target?.closest?.('#shell'); // the terminal has the keys
 // The open session's progress list, at the foot of the rail once the session has started one.
 // (the anchors make room for it, unless you scrolled them to look further up: then they stay there)
-const progress = createProgress({ call, sessionId: () => sessions[current]?.claudeSessionId,
+// (a session's own id: Claude's session id, a Codex session's thread id)
+const progress = createProgress({ call, sessionId: () => nativeId(sessions[current]),
   onResize: () => { if (placeNewestAnchor.at == null || Math.abs($('rail').scrollTop - placeNewestAnchor.at) <= 2) placeNewestAnchorSoon(); } });
 // Your own to-do list for the open session, in the rail's Todo tab.
-const todo = createTodo({ call, sessionId: () => sessions[current]?.claudeSessionId });
+const todo = createTodo({ call, sessionId: () => nativeId(sessions[current]) });
 const codexControls = createCodexControls({ call, session: () => ({ s: sessions[current], sid: current }), host: () => serverName || serverId,
-  redraw: () => renderControls(), openModal, onClose: fn => { onModalClose = fn; }, ask, openModelPanel, effortBars, modeView, modeItem });
-$('sb-ctx').before(codexControls.el);
-const enginePicker = h('select');
-enginePicker.id = 'engine'; enginePicker.title = 'Conversation engine'; enginePicker.setAttribute('aria-label', 'Conversation engine');
-for (const name of ['claude', 'codex']) { const o = h('option', null, name === 'claude' ? 'Claude' : 'Codex'); o.value = name; enginePicker.append(o); }
-$('statusbar').querySelector('.sb-row').prepend(enginePicker);
-enhanceSelect(enginePicker, { button: opt => h('span', 'dd-label', opt.textContent), item: opt => h('span', 'dd-label', opt.textContent) }).button.id = 'engineBtn';
-enginePicker.onchange = () => {
-  const s = sessions[current];
-  if (!s?.draft || s.pending) return;
-  Object.assign(s, { engine: enginePicker.value, model: undefined, modelChoice: undefined, effort: undefined, effortChoice: undefined, mode: undefined, permissions: undefined, approvalsReviewer: undefined, modelSet: false, effortSet: false, modeSet: false, permissionsSet: false });
+  defaults: () => appSettings?.codexDefaults || {}, mount: (el) => $('sb-ctx').before(el), redraw: () => renderControls(), openModal, onClose: fn => { onModalClose = fn; }, ask, modeView, modeItem });
+// A draft's engine: Claude (Anthropic) or Codex (OpenAI), picked at the top of the model panel. It takes that
+// engine's defaults, and the folder remembers it for its next draft. A session keeps the engine it started on.
+function switchEngine(s, engine) {
+  if (!s?.draft || s.pending || (s.engine || 'claude') === engine) return;
+  Object.assign(s, { engine, model: undefined, modelChoice: undefined, effort: undefined, effortChoice: undefined, mode: undefined, permissions: undefined, approvalsReviewer: undefined, modelSet: false, effortSet: false, modeSet: false, permissionsSet: false });
+  fillDraft(s);
+  if (engine === 'claude') askClaudeDefaults(s);
   selectedSkills = []; hidePopup();
-  localStorage.setItem(`iro-engine:${serverId}:${s.cwd}`, s.engine);
+  localStorage.setItem(`iro-engine:${serverId}:${s.cwd}`, engine);
   renderFeed();
-};
+}
 const codexPlan = h('section', 'codex-plan'); codexPlan.hidden = true; $('rail').append(codexPlan);
 function renderCodexPlan(s) {
   codexPlan.hidden = s?.engine !== 'codex' || !s.codexPlan?.length;
@@ -1280,6 +1279,15 @@ function gotSettings(st) {
   // settings arrive: it then assumed 30 minutes.
   if ((interval || 30) !== st.usageInterval && !$('usageView').hidden) showUsagePage({ quiet: true });
 }
+// Where Settings has no default, the terminal's: the draft's folder's settings.json permissions.defaultMode and effortLevel.
+function askClaudeDefaults(d) {
+  call('claudeDefaults', { cwd: d.cwd }, { quiet: true }).then((c) => {
+    if (!c || !d.draft || (d.engine || 'claude') !== 'claude') return;
+    d.claudeMode = c.mode; d.claudeEffort = c.effort; d.claudeEfforts = c.modelEfforts;
+    fillDraft(d);
+    if (sessions[current] === d) renderControls();
+  });
+}
 function newDraft(dir, from) {
   const engine = from?.engine || appSettings?.defaultEngine || localStorage.getItem(`iro-engine:${serverId}:${dir}`) || 'claude';
   const picks = { mode: from?.mode, modeSet: !!from?.mode, modelChoice: from?.modelChoice, modelSet: !!from?.modelChoice,
@@ -1292,14 +1300,7 @@ function newDraft(dir, from) {
     sid = 'draft-' + nonce().slice(0, 8);
     sessions[sid] = { engine, draft: true, cwd: dir, title: 'New session', state: 'draft', events: [], ...picks };
     fillDraft(sessions[sid]);
-    // Where Settings has no default, the terminal's: this folder's settings.json permissions.defaultMode and effortLevel.
-    if (engine === 'claude') call('claudeDefaults', { cwd: dir }, { quiet: true }).then((c) => {
-      const d = sessions[sid];
-      if (!c || !d?.draft) return;
-      d.claudeMode = c.mode; d.claudeEffort = c.effort; d.claudeEfforts = c.modelEfforts;
-      fillDraft(d);
-      if (current === sid) renderControls();
-    });
+    if (engine === 'claude') askClaudeDefaults(sessions[sid]);
   }
   if (collapsedDirs.delete(dir)) saveCollapsed();
   select(sid);
@@ -1593,9 +1594,8 @@ function renderControls() {
   updateGhost();
   $('model').value = s?.modelChoice && [...$('model').options].some((o) => o.value === s.modelChoice) ? s.modelChoice : '';
   if (live && s.engine !== 'codex') loadModels();
-  enginePicker.value = s?.engine || 'claude'; enginePicker.disabled = !s?.draft || !!s?.pending;
   const isCodex = s?.engine === 'codex';
-  $('modelBtn').hidden = dd.mode.button.hidden = $('mode').hidden = isCodex;
+  dd.mode.button.hidden = $('mode').hidden = isCodex; // (Codex: its work mode and permissions, codexControls)
   document.querySelector('[data-tab="btw"]').hidden = isCodex;
   document.getElementById('loginNotice')?.classList.toggle('codex-hidden', isCodex);
   codexControls.render();
@@ -2007,17 +2007,28 @@ function effortSlider(value, onInput, choices = EFFORTS) {
 }
 
 // One button for model and effort; it opens the same panel as ⌥M.
+// (A Codex session's: its model and effort, codexControls.)
 function refreshModelBtn() {
   const btn = $('modelBtn');
   const s0 = sessions[current];
-  const v = $('effort').value;
-  btn.disabled = $('model').disabled;
-  btn.replaceChildren();
-  const opt = $('model').selectedOptions[0];
-  const name = opt && opt.value ? opt.textContent : shortModel(s0?.stats?.model || s0?.model || defaultModel) || 'Default';
+  let name, v, label;
+  if (s0?.engine === 'codex') {
+    const c = codexControls.label();
+    ({ name, effort: v } = c); label = v || 'Default';
+    btn.disabled = c.disabled;
+  } else {
+    v = $('effort').value;
+    const opt = $('model').selectedOptions[0];
+    name = opt && opt.value ? opt.textContent : shortModel(s0?.stats?.model || s0?.model || defaultModel) || 'Default';
+    label = EFFORTS.find((e) => e[0] === v)?.[1] || '';
+    btn.disabled = $('model').disabled;
+  }
+  // (redrawn only when it changes: the bars stay as they are while a turn streams, so Ultra's runs its course)
+  if (btn.dataset.shown === `${name}\n${v}`) return;
+  btn.dataset.shown = `${name}\n${v}`;
   const eff = h('span', 'dd-effort');
-  eff.append(effortBars(v), h('span', 'dd-label', EFFORTS.find((e) => e[0] === v)?.[1] || ''));
-  btn.append(h('span', 'dd-label mb-name', name), eff);
+  eff.append(effortBars(v), h('span', 'dd-label', label));
+  btn.replaceChildren(h('span', 'dd-label mb-name', name), eff);
 }
 
 function setEffortValue(v) {
@@ -2047,64 +2058,116 @@ function openFloating(el, anchor, opts = {}) {
   floating = f;
 }
 
-// ⌥M: models (↑ ↓) and effort (← →) in one panel; Enter applies, Esc cancels.
+// ⌥M: models (↑ ↓) and effort (← →) in one panel; Enter applies, Esc cancels. At its top, the provider:
+// Anthropic (Claude) or OpenAI (Codex). A draft can change to the other one (applied with the rest); a session
+// that has started stays with its own.
+const PROVIDERS = [['claude', 'Anthropic'], ['codex', 'OpenAI']];
 async function openModelPanel() {
   const s = sessions[current];
-  const codex = s?.engine === 'codex' ? codexControls.modelPicker() : null;
-  if (s?.engine === 'codex' && !codex) return;
-  if (!s || $('model').disabled) return;
-  if (!codex) await loadModels();
+  if (!s || $('modelBtn').disabled) return;
+  const own = s.engine || 'claude', switchable = !!s.draft && !s.pending;
   const pop = h('div', 'popover model-pop');
-  pop.append(h('div', 'pop-title', 'Model & effort'));
-  const list = h('div', 'mp-list');
-  const choices = codex?.choices || modelList;
-  if (!choices.length) return;
-  // Starts on the model in use: the one picked here, else the one the session runs.
-  const running = s.stats?.model || s.model || defaultModel; // (a draft has not started: "Default" runs defaultModel)
-  let index = codex ? choices.findIndex(m => m.value === codex.value) : $('model').value ? choices.findIndex((m) => m.value === $('model').value) : -1;
-  if (index < 0) index = choices.findIndex((m) => m.resolvedModel === running || m.value === running);
-  if (index < 0) index = 0;
-  const start = index;
-  let effort = codex ? codex.effort : $('effort').value, slider;
-  const effortBox = h('div');
-  function renderEffort() {
-    const levels = codex?.efforts(choices[index].value) || EFFORTS;
-    if (!levels.some(e => e[0] === effort)) effort = levels[0][0];
-    slider = effortSlider(effort, v => { effort = v; }, levels);
-    effortBox.replaceChildren(slider);
-  }
-  const rows = choices.map((m, i) => {
-    const r = h('div', 'dd-item');
-    const t = h('span', 'dd-rich');
-    t.append(h('span', 'dd-label', m.displayName || m.value), h('span', 'dd-desc', m.description || ''));
-    r.append(t, h('span', 'dd-check'));
-    r.onmousedown = (ev) => { ev.preventDefault(); index = i; mark(); renderEffort(); };
-    r.ondblclick = () => closeFloating(true);
-    list.append(r);
-    return r;
+  const tabs = h('div', 'seg mp-tabs'), body = h('div', 'mp-body'); // (the segmented control the usage page's views use)
+  tabs.setAttribute('role', 'tablist');
+  pop.append(h('div', 'pop-title', 'Model & effort'), tabs, body, h('div', 'pop-hint', '↑ ↓ model · ← → effort · Enter apply · Esc cancel'));
+  const tabEls = PROVIDERS.map(([engine, label]) => {
+    const t = h('button', null, label);
+    t.type = 'button'; t.dataset.engine = engine; t.setAttribute('role', 'tab');
+    t.disabled = engine !== own && !switchable;
+    if (t.disabled) t.title = 'A session stays with the provider it started on: start a new session for the other';
+    t.onmousedown = (ev) => ev.preventDefault(); // (the input keeps the focus, and with it the panel's keys)
+    t.onclick = () => show(engine);
+    tabs.append(t);
+    return t;
   });
-  const mark = () => rows.forEach((r, i) => { r.classList.toggle('hover', i === index); r.querySelector('.dd-check').textContent = i === index ? '✓' : ''; });
-  renderEffort();
-  pop.append(list, h('div', 'mp-sep'), effortBox, h('div', 'pop-hint', '↑ ↓ model · ← → effort · Enter apply · Esc cancel'));
-  openFloating(pop, codex ? codexControls.modelButton : $('modelBtn'), {
+  // What the panel shows: one provider's models and efforts (`view`), drawn into `body`.
+  let view = null, asked = 0;
+  // The Claude side: the models Claude Code offers here; for a draft now on Codex, what a Claude draft of
+  // its folder would start with (fillDraft).
+  async function claudeView() {
+    const choices = await loadModels();
+    let at = s;
+    if (own !== 'claude') {
+      at = { engine: 'claude', draft: true, cwd: s.cwd };
+      const c = await call('claudeDefaults', { cwd: s.cwd }, { quiet: true });
+      if (c) Object.assign(at, { claudeMode: c.mode, claudeEffort: c.effort, claudeEfforts: c.modelEfforts });
+      fillDraft(at);
+    }
+    const value = own === 'claude' ? $('model').value : at.modelChoice || '';
+    const running = own === 'claude' ? s.stats?.model || s.model || defaultModel : defaultModel; // (a draft has not started: "Default" runs defaultModel)
+    let index = value ? choices.findIndex((m) => m.value === value) : -1;
+    if (index < 0) index = choices.findIndex((m) => m.resolvedModel === running || m.value === running);
+    return { choices, index: Math.max(0, index), effort: own === 'claude' ? $('effort').value : at.effort || '', efforts: () => EFFORTS,
+      empty: 'Claude is not available on this host',
+      apply(model, effort, start) {
+        if (model !== start && model !== $('model').value) { $('model').value = model; refreshModelBtn(); $('model').dispatchEvent(new Event('change')); }
+        setEffortValue(effort);
+      } };
+  }
+  async function codexView() {
+    const p = await codexControls.picker(s);
+    if (!p) return { choices: [], empty: 'Codex is not available on this host', fix: ['Install or diagnose Codex', () => { closeFloating(false); codexControls.showAccount(); }] };
+    const index = p.choices.findIndex((m) => m.value === p.value);
+    return { choices: p.choices, index: Math.max(0, index), effort: p.effort, efforts: (v) => p.efforts(v), apply: (model, effort) => p.apply(model, effort) };
+  }
+  async function show(engine) {
+    if (view?.engine === engine) return;
+    tabEls.forEach((t) => { t.classList.toggle('active', t.dataset.engine === engine); t.setAttribute('aria-selected', String(t.dataset.engine === engine)); });
+    const me = ++asked;
+    body.replaceChildren(h('div', 'mp-note', 'Loading…'));
+    const v = { engine, ...await (engine === 'codex' ? codexView() : claudeView()) };
+    if (me !== asked || (view && !pop.isConnected)) return; // (closed meanwhile: the first view is drawn before the panel opens)
+    view = v;
+    if (!v.choices.length) {
+      body.replaceChildren(h('div', 'mp-note', v.empty));
+      if (v.fix) { const b = h('button', 'mp-fix', v.fix[0]); b.type = 'button'; b.onclick = v.fix[1]; body.append(b); }
+      if (pop.isConnected) placeNear(pop, $('modelBtn').getBoundingClientRect(), { gap: 8, above: true });
+      return;
+    }
+    v.start = v.choices[v.index].value;
+    const list = h('div', 'mp-list'), effortBox = h('div');
+    v.rows = v.choices.map((m, i) => {
+      const r = h('div', 'dd-item');
+      const t = h('span', 'dd-rich');
+      t.append(h('span', 'dd-label', m.displayName || m.value), h('span', 'dd-desc', m.description || ''));
+      r.append(t, h('span', 'dd-check'));
+      r.onmousedown = (ev) => { ev.preventDefault(); v.index = i; v.mark(); v.renderEffort(); };
+      r.ondblclick = () => closeFloating(true);
+      list.append(r);
+      return r;
+    });
+    v.mark = () => v.rows.forEach((r, i) => { r.classList.toggle('hover', i === v.index); r.querySelector('.dd-check').textContent = i === v.index ? '✓' : ''; });
+    v.renderEffort = () => {
+      const levels = v.efforts(v.choices[v.index].value);
+      if (v.effort && !levels.some((e) => e[0] === v.effort)) v.effort = levels[0][0]; // (none known yet: left so, until you pick one)
+      v.slider = effortSlider(v.effort, (x) => { v.effort = x; }, levels);
+      effortBox.replaceChildren(v.slider);
+    };
+    v.renderEffort();
+    body.replaceChildren(list, h('div', 'mp-sep'), effortBox);
+    v.mark();
+    if (pop.isConnected) placeNear(pop, $('modelBtn').getBoundingClientRect(), { gap: 8, above: true }); // (the other provider's list: another height)
+    v.rows[v.index].scrollIntoView({ block: 'nearest' });
+  }
+  await show(own); // (drawn first: the panel opens at the height it has)
+  if (sessions[current] !== s) return;
+  openFloating(pop, $('modelBtn'), {
     key(ev) {
-      const act = actionFor(ev, 'model');
-      if (act === 'model.next' || act === 'model.prev') { index = (index + (act === 'model.next' ? 1 : choices.length - 1)) % choices.length; mark(); renderEffort(); rows[index].scrollIntoView({ block: 'nearest' }); return true; }
-      if (act === 'effort.down' || act === 'effort.up') { effort = slider.step(act === 'effort.down' ? -1 : 1); return true; }
+      const act = actionFor(ev, 'model'), v = view;
+      if (v?.rows && (act === 'model.next' || act === 'model.prev')) { v.index = (v.index + (act === 'model.next' ? 1 : v.choices.length - 1)) % v.choices.length; v.mark(); v.renderEffort(); v.rows[v.index].scrollIntoView({ block: 'nearest' }); return true; }
+      if (v?.rows && (act === 'effort.down' || act === 'effort.up')) { v.effort = v.slider.step(act === 'effort.down' ? -1 : 1); return true; }
       if (ev.key === 'Enter') { closeFloating(true); return true; }
       if (ev.key === 'Escape') { closeFloating(false); return true; }
       return false;
     },
     async onClose(apply) {
-      if (!apply) return;
-      const model = choices[index].value;
-      if (codex) return codex.apply(model, effort);
-      if (index !== start && model !== $('model').value) { $('model').value = model; refreshModelBtn(); $('model').dispatchEvent(new Event('change')); }
-      setEffortValue(effort);
+      const v = view;
+      if (!apply || !v?.rows) return;
+      if (v.engine !== own) switchEngine(s, v.engine);
+      await v.apply(v.choices[v.index].value, v.effort, v.start); // (each redraws the controls when it changes something)
     },
   });
-  mark();
-  rows[index].scrollIntoView({ block: 'nearest' });
+  view?.rows?.[view.index].scrollIntoView({ block: 'nearest' });
 }
 
 $('modelBtn').onclick = () => (floating?.anchor === $('modelBtn') ? closeFloating(true) : openModelPanel());

@@ -1151,6 +1151,9 @@ select { font: inherit; font-size: 12px; color: inherit; background: var(--card)
 .model-pop { width: 380px; }
 .mp-list { max-height: 45vh; overflow-y: auto; margin: 0 -6px; }
 .mp-sep { height: 1px; background: var(--line); margin: 10px 0 12px; }
+.mp-tabs { margin-bottom: 12px; }
+.mp-note { font-size: 13px; color: var(--muted); padding: 6px 0; }
+.mp-fix { margin-top: 6px; }
 .eff-slider { display: flex; flex-direction: column; gap: 6px; }
 .eff-slider input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 999px; margin: 6px 0;
   background: linear-gradient(to right, var(--accent) 0 var(--fill, 0%), var(--line) var(--fill, 0%) 100%); border: 0; padding: 0; cursor: pointer; }

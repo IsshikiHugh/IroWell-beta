@@ -40,8 +40,8 @@ await page.waitForFunction(() => document.querySelector('#mode').value === 'plan
 await openSettings(page);
 const picker = (label) => page.locator(`.modal .set-row:has(.set-label:text-is("${label}")) select`);
 const labels = await page.locator('.modal .set-row:has(select) .set-label').allTextContents();
-check(labels.join() === 'Model,Effort,Permission mode,Theme colour,Sampling interval' && (await page.locator('.modal-title').textContent()) === 'Settings',
-  `the Settings button below the usage card opens the panel: model, effort, mode, theme colour, sampling interval (${labels})`);
+check(labels.join() === 'Model,Effort,Permission mode,Sampling interval' && (await page.locator('.modal-title').textContent()) === 'Settings',
+  `the Settings button below the usage card opens the panel on Claude's tab: model, effort, mode, sampling interval (${labels})`);
 check((await picker('Permission mode').locator('option').evaluateAll((os) => os.map((o) => o.value))).includes('bypassPermissions'), 'Bypass permissions can be the default mode');
 const modelOpts = await picker('Model').locator('option').evaluateAll((os) => os.map((o) => [o.value, o.textContent]));
 const [wantModel, wantModelName] = modelOpts.at(-1);
@@ -51,6 +51,8 @@ await picker('Permission mode').selectOption('default');
 await picker('Sampling interval').selectOption('60');
 { // the theme colour: the page's where a session has none of its own, kept on the server (each machine its own)
   const base = () => page.evaluate(() => ({ base: getComputedStyle(document.documentElement).getPropertyValue('--base-accent').trim(), side: getComputedStyle(document.querySelector('aside')).getPropertyValue('--accent').trim() }));
+  await page.locator('.modal .set-tab[data-tab="general"]').click();
+  await picker('Theme colour').waitFor({ timeout: 5000 });
   const before = await base();
   await picker('Theme colour').selectOption('blue');
   await soon(async () => ({ ...(await base()), kept: (await rpc({ type: 'getSettings' })).data?.color }), (v) => v.base !== before.base && v.side === v.base && v.kept === 'blue',
@@ -60,7 +62,7 @@ await picker('Sampling interval').selectOption('60');
   await picker('Theme colour').selectOption('');
   await soon(async () => ({ ...(await base()), kept: (await rpc({ type: 'getSettings' })).data?.color }), (v) => v.base === before.base && v.kept === null, 'the built-in colour comes back');
   const groups = await page.locator('.settings h4').allTextContents();
-  check(groups.join() === 'Local(local),Global' && await page.locator('.settings .set-note').count() === 0, `the settings are grouped by where they hold: this machine (named), or every server (${groups})`);
+  check(groups.join() === 'On this host (local),Across hosts', `General groups its settings by where they hold: this machine (named), or every server (${groups})`);
 }
 await soon(async () => (await rpc({ type: 'getSettings' })).data || {}, (st) => st.defaults?.model === wantModel && st.defaults?.effort === 'max' && st.defaults?.mode === 'default' && st.usageInterval === 60,
   'the defaults and the interval are kept on the server');

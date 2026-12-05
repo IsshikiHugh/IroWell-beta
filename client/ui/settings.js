@@ -59,12 +59,14 @@ export function openSettings(ctx) {
   };
 
   async function general(pane) {
-    const engine = select('default-engine', [['', 'Remember per project'], ['claude', 'Claude'], ['codex', 'Codex']], st.defaultEngine, v => save({ defaultEngine: v || null }));
+    const engine = select('default-engine', [['', 'Remember per project'], ['claude', 'Claude (Anthropic)'], ['codex', 'Codex (OpenAI)']], st.defaultEngine, v => save({ defaultEngine: v || null }));
     engine.disabled = !('defaultEngine' in st);
     pane.append(group(`On this host (${host})`),
       row('Theme colour', 'The page colour when a session has none of its own (/color)', select('theme', [['', 'Clay (built in)'], ...ctx.colors.map(n => [n, n[0].toUpperCase() + n.slice(1)])], st.color, v => ctx.setThemeColor(v))),
       row('New session engine', engine.disabled ? 'Reconnect to update this server first' : 'Remember each project’s last choice, or start with a fixed engine', engine),
-      group('Across hosts'), link('UI plugins', 'IroWell widgets and the servers they appear on', 'Manage', ctx.openPlugins));
+      group('Across hosts'),
+      link('UI skills', 'The system prompt and skills that tell Claude and Codex what this web UI can show', 'Manage', ctx.openSkills),
+      link('UI plugins', 'IroWell widgets and the servers they appear on', 'Manage', ctx.openPlugins));
     // (away mode's own: none from a server that has no away mode)
     const [away, slack] = await Promise.all([ctx.call('awayState', {}, { quiet: true }), ctx.call('awaySlack', {}, { quiet: true })]);
     if (away && pane.isConnected) pane.append(...awaySection(away, slack, { row, link, call: ctx.call, openModal: ctx.openModal }));
@@ -85,7 +87,6 @@ export function openSettings(ctx) {
         return saveDefault('mode')(v);
       })), group('Claude features'),
       link('Output style', 'Shared with Claude Code on this host', 'Open', ctx.openStyles),
-      link('UI skills', 'Claude’s IroWell instructions · across hosts', 'Manage', ctx.openSkills),
       row('Sampling interval', 'Record Claude subscription usage on this host, whether the page is open or not',
         select('sampling', st.intervals.map(m => [String(m), m === 60 ? 'Every hour' : `Every ${m} minutes`]), String(st.usageInterval), v => save({ usageInterval: Number(v) }))));
   }
