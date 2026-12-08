@@ -2109,7 +2109,7 @@ async function openModelPanel() {
     const p = await codexControls.picker(s);
     if (!p?.choices) return { choices: [], empty: p?.error || 'Codex is not available on this host', fix: ['Install or diagnose Codex', () => { closeFloating(false); codexControls.showAccount(); }] };
     const index = p.choices.findIndex((m) => m.value === p.value);
-    return { choices: p.choices, index: Math.max(0, index), effort: p.effort, efforts: (v) => p.efforts(v), apply: (model, effort) => p.apply(model, effort) };
+    return { choices: p.choices, index: Math.max(0, index), effort: p.effort, efforts: (v) => p.efforts(v), fallback: p.fallback, apply: (model, effort) => p.apply(model, effort) };
   }
   async function show(engine) {
     if (view?.engine === engine) return;
@@ -2139,8 +2139,9 @@ async function openModelPanel() {
     });
     v.mark = () => v.rows.forEach((r, i) => { r.classList.toggle('hover', i === v.index); r.querySelector('.dd-check').textContent = i === v.index ? '✓' : ''; });
     v.renderEffort = () => {
-      const levels = v.efforts(v.choices[v.index].value);
-      if (v.effort && !levels.some((e) => e[0] === v.effort)) v.effort = levels[0][0]; // (none known yet: left so, until you pick one)
+      const value = v.choices[v.index].value, levels = v.efforts(value);
+      // (one the model doesn't take: the model's own default (Codex), else its first; none known yet: left so, until you pick one)
+      if ((v.effort || v.fallback) && !levels.some((e) => e[0] === v.effort)) { const d = v.fallback?.(value); v.effort = levels.some((e) => e[0] === d) ? d : levels[0][0]; }
       v.slider = effortSlider(v.effort, (x) => { v.effort = x; }, levels);
       effortBox.replaceChildren(v.slider);
     };

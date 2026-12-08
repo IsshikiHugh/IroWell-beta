@@ -397,12 +397,19 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
     refreshAccount = async d => { if (d.op === 'codex-login') login = null; await draw(); if (d.error && body.isConnected) body.append(h('p', 'err', d.error)); };
     await draw();
   }
+  // The effort Codex runs model `value` ('': the native one) at when none is picked: the config's, if that model
+  // takes it, else the model's own default ('' when Codex doesn't say).
+  function nativeEffort(data, value) {
+    const m = data?.models.find(m => m.value === (value || data.options.model));
+    const levels = (m?.supportedReasoningEfforts || []).map(e => e.reasoningEffort);
+    return levels.includes(data?.options.effort) ? data.options.effort : m?.defaultReasoningEffort || '';
+  }
   return { el: controls, render, showAccount, reset,
     // What the status line's button shows: the model and effort a Codex session runs (or will).
     label() {
       const { s } = session(), models = loaded?.models || [];
       const m = models.find(m => m.value === (s.modelChoice || s.model || loaded?.options.model));
-      return { name: m?.displayName || s.modelChoice || s.model || loaded?.options.model || 'Model', effort: s.effortChoice || s.effort || loaded?.options.effort || '', disabled: model.disabled };
+      return { name: m?.displayName || s.modelChoice || s.model || loaded?.options.model || 'Model', effort: s.effortChoice || s.effort || nativeEffort(loaded, s.modelChoice || s.model || ''), disabled: model.disabled };
     },
     // The model panel's Codex side for session `s` (one that runs Codex, or a draft that would): its models,
     // the efforts each takes, what is picked, and how a pick is applied (to the open session). Null when Codex
@@ -412,11 +419,14 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
       if (!data?.models) return data;
       if (error && key === `${host()}\n${s.cwd}`) { loaded = data; error = null; redraw(); } // (it failed before: asked again, it answered)
       const codex = s.engine === 'codex', def = codex ? {} : defaults();
-      const value = codex ? s.modelChoice || '' : def.model || '', effort = codex ? s.effortChoice || '' : def.effort || '';
+      const value = codex ? s.modelChoice || '' : def.model || '';
+      // (no "Default" effort: the one Codex would run is shown as picked; only a model it lists no efforts for keeps Default)
+      const effort = (codex ? s.effortChoice || s.effort : def.effort) || nativeEffort(data, value);
       return { choices: [{ value: '', displayName: 'Default · ' + (data.options.model || 'Native model'), description: 'Use the native Codex model configuration' }, ...data.models],
-        value, effort, efforts(value) {
+        value, effort, fallback: v => nativeEffort(data, v), efforts(value) {
           const m = data.models.find(m => m.value === (value || data.options.model));
-          return [['', 'Default', 'Use native reasoning effort'], ...(m?.supportedReasoningEfforts || []).map(e => [e.reasoningEffort, e.reasoningEffort, e.description || ''])];
+          const levels = (m?.supportedReasoningEfforts || []).map(e => [e.reasoningEffort, e.reasoningEffort, e.description || '']);
+          return levels.length ? levels : [['', 'Default', 'Use native reasoning effort']];
         }, async apply(next, reasoning) {
           if (next !== value) await change('setModel', { model: next, modelChoice: next, effort: '', effortChoice: '' });
           if (reasoning !== effort || next !== value) await change('setEffort', { effort: reasoning, effortChoice: reasoning });
