@@ -264,6 +264,8 @@ body.away-on #usageView { display: none; }
 .sess-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.45; }
 .sess .m { display: flex; gap: 8px; font-size: 10px; line-height: 1.35; color: var(--muted); padding-left: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sess-bg { margin-left: auto; font-variant-numeric: tabular-nums; }
+.sess-provider { display: flex; flex: none; margin-left: 6px; color: var(--muted); opacity: .7; }
+.sess.active .sess-provider { color: #fff; opacity: .85; }
 .sess.active { background: var(--sc); border-left-color: color-mix(in srgb, var(--sc) 82%, #000); }
 .sess.active, .sess.active .t, .sess.active .waits { color: #fff; }
 .sess.active .sess-title { font-weight: 500; }
