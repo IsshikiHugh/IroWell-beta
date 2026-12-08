@@ -288,12 +288,21 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
     if (permissions.value === ':danger-full-access' && !await ask('Codex can access files and run commands without sandbox restrictions or approval prompts.', { ok: 'Enable full access' })) return redraw();
     change('setPermissions', codexPermissionSettings(permissions.value));
   };
-  // The models and native options Codex has for a folder of this host (null: Codex can't be asked there).
+  // The models and native options Codex has for a folder of this host; else { error } (Codex's own, e.g. a
+  // configuration it can't read), or null (not connected). A failure isn't kept: the next look asks again.
   function catalog(cwd) {
     const k = `${host()}\n${cwd}`;
-    if (!catalogs.has(k)) catalogs.set(k, Promise.all([
-      call('models', { engine: 'codex' }, { quiet: true }), call('engineOptions', { engine: 'codex', cwd }, { quiet: true }),
-    ]).then(([models, options]) => models && options ? { models, options } : null));
+    if (!catalogs.has(k)) {
+      let why = '';
+      const failed = e => { why ||= e; };
+      catalogs.set(k, Promise.all([
+        call('models', { engine: 'codex' }, { quiet: true, failed }), call('engineOptions', { engine: 'codex', cwd }, { quiet: true, failed }),
+      ]).then(([models, options]) => {
+        if (models && options) return { models, options };
+        catalogs.delete(k);
+        return why ? { error: why } : null;
+      }));
+    }
     return catalogs.get(k);
   }
   async function load(s) {
@@ -301,7 +310,7 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
     if (key !== k) { key = k; loaded = null; error = null; }
     const data = await catalog(s.cwd);
     if (key !== k) return;
-    if (!data) { error = 'Open Codex account to install or diagnose'; redraw(); return; }
+    if (!data?.models) { error = data?.error || 'Open Codex account to install or diagnose'; redraw(); return; }
     loaded = data; redraw(); // (the whole status line: its Model & effort button shows what came)
   }
   function render() {
@@ -349,7 +358,9 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
         if (info.installing) timer = setTimeout(draw, 1500);
         return;
       }
-      const a = await call('engineAccount', { engine: 'codex', cwd });
+      let why = '';
+      const a = await call('engineAccount', { engine: 'codex', cwd }, { failed: e => { why = e; } });
+      if (why && body.isConnected) body.append(h('p', 'err', why), button('Try again ↻', () => draw()));
       if (!a || !body.isConnected) return;
       const p = a.provider;
       if (p) {
@@ -398,7 +409,8 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
     // can't be asked on this host (not installed, say).
     async picker(s) {
       const data = await catalog(s.cwd);
-      if (!data) return null;
+      if (!data?.models) return data;
+      if (error && key === `${host()}\n${s.cwd}`) { loaded = data; error = null; redraw(); } // (it failed before: asked again, it answered)
       const codex = s.engine === 'codex', def = codex ? {} : defaults();
       const value = codex ? s.modelChoice || '' : def.model || '', effort = codex ? s.effortChoice || '' : def.effort || '';
       return { choices: [{ value: '', displayName: 'Default · ' + (data.options.model || 'Native model'), description: 'Use the native Codex model configuration' }, ...data.models],

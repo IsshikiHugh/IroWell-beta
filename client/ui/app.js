@@ -132,7 +132,7 @@ async function post(type, body = {}, retried = false) {
   return r.json();
 }
 // Its data, or undefined after showing the error (`quiet`: no alert, and nothing sent while disconnected).
-async function call(type, body = {}, { quiet = false } = {}) {
+async function call(type, body = {}, { quiet = false, failed } = {}) { // (failed: gets the error, instead of telling it)
   if (quiet && !connected) return undefined; // background refreshes wait for the connection
   const on = serverId;
   const out = await post(type, body);
@@ -140,7 +140,8 @@ async function call(type, body = {}, { quiet = false } = {}) {
   // client picked for the tab is no change: a request without a server went to that one.)
   if (on && serverId !== on) return undefined;
   if (out.error != null) {
-    if (!quiet) tell(out.error);
+    if (failed) failed(out.error);
+    else if (!quiet) tell(out.error);
     return undefined;
   }
   return out.data ?? null;
@@ -2106,7 +2107,7 @@ async function openModelPanel() {
   }
   async function codexView() {
     const p = await codexControls.picker(s);
-    if (!p) return { choices: [], empty: 'Codex is not available on this host', fix: ['Install or diagnose Codex', () => { closeFloating(false); codexControls.showAccount(); }] };
+    if (!p?.choices) return { choices: [], empty: p?.error || 'Codex is not available on this host', fix: ['Install or diagnose Codex', () => { closeFloating(false); codexControls.showAccount(); }] };
     const index = p.choices.findIndex((m) => m.value === p.value);
     return { choices: p.choices, index: Math.max(0, index), effort: p.effort, efforts: (v) => p.efforts(v), apply: (model, effort) => p.apply(model, effort) };
   }
