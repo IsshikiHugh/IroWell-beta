@@ -111,7 +111,7 @@ if (process.argv[2] === '--prepare-codex') {
     const root = path.join(DIR, 'runtimes');
     if (fs.existsSync(root) && fs.readdirSync(root).some(n => n.startsWith('codex-'))) {
       const runtime = codexInstallation(DIR);
-      if (!runtime.status().installed) await runtime.install();
+      if (runtime.status().source !== 'pinned') await runtime.install(); // (an earlier pinned one: the new version too)
       await runtime.check();
     }
     process.exit(0);

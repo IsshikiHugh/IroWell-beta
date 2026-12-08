@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -7,20 +8,40 @@ import { lines } from './shared.mjs';
 export const CODEX_RUNTIME = JSON.parse(fs.readFileSync(new URL('./codex-runtime.json', import.meta.url), 'utf8'));
 const run = (cmd, args, options = {}) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 120000, maxBuffer: 2 << 20, ...options }, (e, out, err) => e ? reject(new Error(String(err || e.message).trim())) : resolve(out.trim())));
 
+// The Codex this host runs: the version IroWell pins (installed under $IRO_DIR/runtimes by Install on this host),
+// else the user's own `codex` (on PATH, or ~/.local/bin), whatever its version: the account panel says when it
+// isn't the one IroWell is tested with. (IRO_NO_LOCAL_CODEX=1: never the user's own, as in the tests.)
 export function codexInstallation(dir) {
   const root = path.join(dir, 'runtimes', `codex-${CODEX_RUNTIME.version}-${process.platform}-${process.arch}`);
   const bin = path.join(root, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-  let installing = null, error = '';
-  const status = () => ({ version: CODEX_RUNTIME.version, installed: fs.existsSync(process.env.IRO_TEST_CODEX_BIN || bin), installing: !!installing, error, platform: `${process.platform}/${process.arch}` });
+  let installing = null, error = '', localVersion = '';
+  function local() {
+    if (process.env.IRO_NO_LOCAL_CODEX === '1') return null;
+    const name = process.platform === 'win32' ? 'codex.exe' : 'codex';
+    for (const d of [...(process.env.PATH || '').split(path.delimiter).filter(Boolean), path.join(os.homedir(), '.local', 'bin')]) {
+      const f = path.join(d, name);
+      try { fs.accessSync(f, fs.constants.X_OK); if (fs.statSync(f).isFile()) return f; } catch {}
+    }
+    return null;
+  }
+  const source = () => process.env.IRO_TEST_CODEX_BIN ? 'test' : fs.existsSync(bin) ? 'pinned' : local() ? 'local' : null;
+  const status = () => {
+    const from = source();
+    return { version: from === 'local' ? localVersion || 'unknown version' : CODEX_RUNTIME.version, pinned: CODEX_RUNTIME.version, source: from,
+      path: from === 'local' ? local() : from === 'pinned' ? bin : null, installed: !!from, installing: !!installing, error, platform: `${process.platform}/${process.arch}` };
+  };
   const command = () => {
     // A separate test executable keeps protocol tests independent of accounts and network access.
     if (process.env.IRO_TEST_CODEX_BIN) return { cmd: process.execPath, args: [process.env.IRO_TEST_CODEX_BIN] };
-    if (!fs.existsSync(bin)) throw new Error(`Codex ${CODEX_RUNTIME.version} is not installed. Open Codex account → Install on this host.`);
-    return { cmd: process.execPath, args: [bin] };
+    if (fs.existsSync(bin)) return { cmd: process.execPath, args: [bin] };
+    const own = local();
+    if (own) return { cmd: own, args: [] };
+    throw new Error(`Codex is not installed on this host. Open Codex account → Install on this host (Codex ${CODEX_RUNTIME.version}).`);
   };
   async function check() {
     const { cmd, args } = command();
     const version = await run(cmd, [...args, '--version'], { timeout: 15000 });
+    if (source() === 'local') { localVersion = version.split(/\s+/).pop(); return; } // (the user's own: any version)
     if (!version.endsWith(` ${CODEX_RUNTIME.version}`)) throw new Error(`Expected Codex ${CODEX_RUNTIME.version}; found ${version}`);
   }
   function install() {

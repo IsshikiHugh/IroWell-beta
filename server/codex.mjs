@@ -446,7 +446,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       if (!mime || fs.statSync(file).size > 10 * 1024 * 1024) throw new Error('Image preview unavailable');
       return { media_type: mime, data: fs.readFileSync(file).toString('base64') };
     },
-    codexInfo() { return { ...installation.status(), home }; },
+    async codexInfo() { await installation.check().catch(() => {}); return { ...installation.status(), home }; }, // (the version of the user's own Codex, asked)
     codexInstall() {
       void installation.install().then(() => partial('', { op: 'codex-install', ...installation.status() }), () => partial('', { op: 'codex-install', ...installation.status() }));
       return installation.status();

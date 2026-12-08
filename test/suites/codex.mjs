@@ -246,6 +246,13 @@ try {
    const r=await daemonAsk(isolated,{type:'new',engine:'codex',cwd:work,text:'Codex only'});
    check(!!r?.data?.sid&&!r.error,'Codex works in a release with no Claude SDK installed');
  } finally {killDaemon(isolated);daemon.kill();}
+ // No Codex installed by IroWell: the one on PATH runs, whatever its version.
+ {const bin=path.join(work,'own-bin'),dir=path.join(work,'own-iro');fs.mkdirSync(bin,{recursive:true});
+  fs.writeFileSync(path.join(bin,'codex'),`#!/bin/sh\necho "codex-cli 0.1.0"\n`,{mode:0o755});
+  const probe=`import {codexInstallation} from ${JSON.stringify(path.join(REPO,'server/codex-rpc.mjs'))};const i=codexInstallation(${JSON.stringify(dir)});await i.check();console.log(JSON.stringify({...i.status(),cmd:i.command().cmd}));`;
+  const env={...process.env,PATH:`${bin}:/usr/bin:/bin`,HOME:work};delete env.IRO_TEST_CODEX_BIN;delete env.IRO_NO_LOCAL_CODEX;
+  const out=JSON.parse(await new Promise(r=>{let o='';const c=spawn(process.execPath,['--input-type=module','-e',probe],{env});c.stdout.on('data',d=>o+=d);c.on('close',()=>r(o||'{}'));}));
+  check(out.source==='local'&&out.version==='0.1.0'&&out.cmd===path.join(bin,'codex')&&out.installed&&!out.error,`with no pinned runtime, the codex on PATH is used at its own version (${JSON.stringify(out)})`);}
  await page.reload();await page.locator('#conn .dot.up').waitFor();
  check(!pageErrors.length,`browser has no script errors: ${pageErrors.join('; ')}`);
  check(T.dupes===0,'transport has no duplicate event sequences');

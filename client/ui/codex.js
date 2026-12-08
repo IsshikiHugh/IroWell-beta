@@ -247,6 +247,9 @@ function approvalCard(e, send) {
 }
 
 // `mount(el)`: puts the controls in the status line (they are there only while a Codex session is open).
+// Which Codex this host runs: the one IroWell installed, or the user's own (its path), and its version.
+export const codexRuntimeLabel = info => `${info.source === 'local' ? `Your Codex (${info.path})` : 'Codex'} ${info.version} · ${info.platform || ''}`;
+
 export function createCodexControls({ call, session, host, defaults, mount, redraw, openModal, onClose, ask, modeView, modeItem }) {
   const controls = h('div', 'codex-controls');
   const model = h('select'), effort = h('select'), mode = h('select'), permissions = h('select');
@@ -336,8 +339,11 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
     async function draw() {
       const info = await call('codexInfo');
       if (!info || !body.isConnected) return;
-      body.replaceChildren(h('div', 'muted', `Codex ${info.version} · ${info.platform || ''}`), h('div', 'muted', info.home));
-      if (!info.installed || info.error) {
+      body.replaceChildren(h('div', 'muted', codexRuntimeLabel(info)), h('div', 'muted', info.home));
+      const own = info.source === 'local' && !info.installing; // (the user's own Codex works whatever its version)
+      if (own && (info.version !== info.pinned || info.error)) body.append(h('p', 'muted', info.error || `IroWell is tested with Codex ${info.pinned}.`),
+        button(`Install ${info.pinned} on this host`, async () => { await call('codexInstall'); draw(); }));
+      if (!own && (!info.installed || info.error || info.installing)) {
         body.append(h('p', null, info.error || 'Install the pinned Codex runtime on this host. Your global Codex installation is kept.'), button(info.installing ? 'Installing…' : 'Install on this host', async () => { await call('codexInstall'); draw(); }, 'primary'));
         body.querySelector('button').disabled = info.installing;
         if (info.installing) timer = setTimeout(draw, 1500);

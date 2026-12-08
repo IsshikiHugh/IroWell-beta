@@ -6,7 +6,7 @@
 import { h } from './render.js';
 import { ask } from './dialog.js';
 import { textArea } from './skills.js';
-import { codexPermissionOptions, codexPermissionValue, codexPermissionSettings, codexAuthLabel } from './codex.js';
+import { codexPermissionOptions, codexPermissionValue, codexPermissionSettings, codexAuthLabel, codexRuntimeLabel } from './codex.js';
 
 export function openSettings(ctx) {
   let st = ctx.getSettings();
@@ -171,7 +171,7 @@ export function openSettings(ctx) {
       }
     };
     const runtime = details('Configuration & runtime');
-    runtime.append(note(`Codex ${info.version} · ${info.platform}`), h('code', 'set-path', info.home),
+    runtime.append(note(codexRuntimeLabel(info)), h('code', 'set-path', info.home),
       note('New sessions resolve native configuration for their own project. This does not change existing sessions or write to Codex configuration.'),
       button('Re-read native configuration ↻', async () => { ctx.refreshCodex(); await show('codex'); }));
     pane.append(environment, runtime, footer);
