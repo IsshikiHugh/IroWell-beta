@@ -2021,7 +2021,7 @@ function refreshModelBtn() {
   let name, v, label;
   if (s0?.engine === 'codex') {
     const c = codexControls.label();
-    ({ name, effort: v } = c); label = v || 'Default';
+    ({ name, effort: v } = c); label = (v || 'Default') + (c.plan ? ' · Plan' : '');
     btn.disabled = c.disabled;
   } else {
     v = $('effort').value;
@@ -2031,8 +2031,8 @@ function refreshModelBtn() {
     btn.disabled = $('model').disabled;
   }
   // (redrawn only when it changes: the bars stay as they are while a turn streams, so Ultra's runs its course)
-  if (btn.dataset.shown === `${name}\n${v}`) return;
-  btn.dataset.shown = `${name}\n${v}`;
+  if (btn.dataset.shown === `${name}\n${v}\n${label}`) return;
+  btn.dataset.shown = `${name}\n${v}\n${label}`;
   const eff = h('span', 'dd-effort');
   eff.append(effortBars(v), h('span', 'dd-label', label));
   btn.replaceChildren(h('span', 'dd-label mb-name', name), eff);
@@ -2115,7 +2115,8 @@ async function openModelPanel() {
     const p = await codexControls.picker(s);
     if (!p?.choices) return { choices: [], empty: p?.error || 'Codex is not available on this host', fix: ['Install or diagnose Codex', () => { closeFloating(false); codexControls.showAccount(); }] };
     const index = p.choices.findIndex((m) => m.value === p.value);
-    return { choices: p.choices, index: Math.max(0, index), effort: p.effort, efforts: (v) => p.efforts(v), fallback: p.fallback, apply: (model, effort) => p.apply(model, effort) };
+    return { choices: p.choices, index: Math.max(0, index), effort: p.effort, efforts: (v) => p.efforts(v), fallback: p.fallback, mode: p.mode, modes: p.modes,
+      apply: (model, effort, _start, mode) => p.apply(model, effort, mode) };
   }
   async function show(engine) {
     if (view?.engine === engine) return;
@@ -2153,6 +2154,22 @@ async function openModelPanel() {
     };
     v.renderEffort();
     body.replaceChildren(list, h('div', 'mp-sep'), effortBox);
+    if (v.modes) { // (Codex: Execute / Plan, with the effort it runs at)
+      const seg = h('div', 'seg mp-mode'), desc = h('div', 'eff-desc');
+      v.setMode = (m) => {
+        v.mode = m;
+        seg.replaceChildren(...v.modes.map(([value, label]) => {
+          const b = h('button', value === m ? 'active' : null, label);
+          b.type = 'button'; b.dataset.mode = value;
+          b.onmousedown = (ev) => ev.preventDefault();
+          b.onclick = () => v.setMode(value);
+          return b;
+        }));
+        desc.textContent = v.modes.find((x) => x[0] === m)?.[2] || '';
+      };
+      v.setMode(v.mode);
+      body.append(seg, desc);
+    }
     v.mark();
     if (pop.isConnected) placeNear(pop, $('modelBtn').getBoundingClientRect(), { gap: 8, above: true }); // (the other provider's list: another height)
     v.rows[v.index].scrollIntoView({ block: 'nearest' });
@@ -2164,6 +2181,7 @@ async function openModelPanel() {
       const act = actionFor(ev, 'model'), v = view;
       if (v?.rows && (act === 'model.next' || act === 'model.prev')) { v.index = (v.index + (act === 'model.next' ? 1 : v.choices.length - 1)) % v.choices.length; v.mark(); v.renderEffort(); v.rows[v.index].scrollIntoView({ block: 'nearest' }); return true; }
       if (v?.rows && (act === 'effort.down' || act === 'effort.up')) { v.effort = v.slider.step(act === 'effort.down' ? -1 : 1); return true; }
+      if (v?.setMode && ev.key === 'Tab' && ev.shiftKey) { v.setMode(v.modes[(v.modes.findIndex((x) => x[0] === v.mode) + 1) % v.modes.length][0]); return true; } // (⇧Tab, as outside the panel)
       if (ev.key === 'Enter') { closeFloating(true); return true; }
       if (ev.key === 'Escape') { closeFloating(false); return true; }
       return false;
@@ -2172,7 +2190,7 @@ async function openModelPanel() {
       const v = view;
       if (!apply || !v?.rows) return;
       if (v.engine !== own) switchEngine(s, v.engine);
-      await v.apply(v.choices[v.index].value, v.effort, v.start); // (each redraws the controls when it changes something)
+      await v.apply(v.choices[v.index].value, v.effort, v.start, v.mode); // (each redraws the controls when it changes something)
     },
   });
   view?.rows?.[view.index].scrollIntoView({ block: 'nearest' });

@@ -259,13 +259,13 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
   const accountButton = button('Codex account', () => showAccount(), 'sb-act'); accountButton.id = 'codexAccount';
   const option = (select, value, label) => { const o = h('option', null, label); o.value = value; select.append(o); return o; };
   for (const [el, title] of [[model, 'Model'], [effort, 'Reasoning effort'], [mode, 'Work mode'], [permissions, 'Permissions']]) { el.title = title; el.setAttribute('aria-label', title); }
-  option(mode, 'default', 'Execute').title = 'Make changes and run commands';
-  option(mode, 'plan', 'Plan').title = 'Discuss a plan before implementation';
-  model.className = effort.className = 'dd-native';
-  // (the model and effort have no button of their own: the status line's Model & effort button shows them, as a
-  // Claude session's, and its panel picks them; these hold the values)
+  const MODES = [['default', 'Execute', 'Make changes and run commands'], ['plan', 'Plan', 'Discuss a plan before implementation']];
+  for (const [value, label] of MODES) option(mode, value, label);
+  model.className = effort.className = mode.className = 'dd-native';
+  // (the model, the effort and Execute / Plan have no button of their own: the status line's Model & effort button
+  // shows them, as a Claude session's, and its panel picks them; these hold the values)
   controls.append(model, effort, mode, permissions, accountButton);
-  const menus = [mode, permissions].map(el => enhanceSelect(el, { className: 'dd-modepick', button: modeView, item: modeItem }));
+  const menus = [permissions].map(el => enhanceSelect(el, { className: 'dd-modepick', button: modeView, item: modeItem }));
   const catalogs = new Map();
   let key = '', loaded = null, error = null, refreshAccount = null;
   function reset() { catalogs.clear(); key = ''; loaded = error = null; }
@@ -412,10 +412,10 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
     label() {
       const { s } = session(), models = loaded?.models || [];
       const m = models.find(m => m.value === (s.modelChoice || s.model || loaded?.options.model));
-      return { name: m?.displayName || s.modelChoice || s.model || loaded?.options.model || 'Model', effort: s.effortChoice || s.effort || nativeEffort(loaded, s.modelChoice || s.model || ''), disabled: model.disabled };
+      return { name: m?.displayName || s.modelChoice || s.model || loaded?.options.model || 'Model', effort: s.effortChoice || s.effort || nativeEffort(loaded, s.modelChoice || s.model || ''), plan: s.mode === 'plan', disabled: model.disabled };
     },
     // The model panel's Codex side for session `s` (one that runs Codex, or a draft that would): its models,
-    // the efforts each takes, what is picked, and how a pick is applied (to the open session). Null when Codex
+    // the efforts each takes, Execute / Plan, what is picked, and how a pick is applied (to the open session). Null when Codex
     // can't be asked on this host (not installed, say).
     async picker(s) {
       const data = await catalog(s.cwd);
@@ -425,14 +425,16 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
       const value = codex ? s.modelChoice || '' : def.model || '';
       // (no "Default" effort: the one Codex would run is shown as picked; only a model it lists no efforts for keeps Default)
       const effort = (codex ? s.effortChoice || s.effort : def.effort) || nativeEffort(data, value);
+      const work = (codex && s.mode) || 'default';
       return { choices: [{ value: '', displayName: 'Default · ' + (data.options.model || 'Native model'), description: 'Use the native Codex model configuration' }, ...data.models],
-        value, effort, fallback: v => nativeEffort(data, v), efforts(value) {
+        value, effort, mode: work, modes: MODES, fallback: v => nativeEffort(data, v), efforts(value) {
           const m = data.models.find(m => m.value === (value || data.options.model));
           const levels = (m?.supportedReasoningEfforts || []).map(e => [e.reasoningEffort, e.reasoningEffort, e.description || '']);
           return levels.length ? levels : [['', 'Default', 'Use native reasoning effort']];
-        }, async apply(next, reasoning) {
+        }, async apply(next, reasoning, to = work) {
           if (next !== value) await change('setModel', { model: next, modelChoice: next, effort: '', effortChoice: '' });
           if (reasoning !== effort || next !== value) await change('setEffort', { effort: reasoning, effortChoice: reasoning });
+          if (to !== work) await change('setMode', { mode: to, modeSet: true });
         } };
     }, catalog,
     onPartial(d) {

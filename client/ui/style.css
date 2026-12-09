@@ -1154,6 +1154,7 @@ select { font: inherit; font-size: 12px; color: inherit; background: var(--card)
 .mp-list { max-height: 45vh; overflow-y: auto; margin: 0 -6px; }
 .mp-sep { height: 1px; background: var(--line); margin: 10px 0 12px; }
 .mp-tabs { margin-bottom: 12px; }
+.mp-mode { margin: 12px 0 6px; }
 .mp-note { font-size: 13px; color: var(--muted); padding: 6px 0; }
 .mp-fix { margin-top: 6px; }
 .eff-slider { display: flex; flex-direction: column; gap: 6px; }

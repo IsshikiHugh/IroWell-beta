@@ -70,7 +70,11 @@ try {
  await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button.active').waitFor();
  const fixed=await page.locator('.model-pop .mp-tabs button').evaluateAll(b=>b.map(x=>`${x.dataset.engine}:${x.classList.contains('active')}:${x.disabled}`));
  check(fixed.join()==='claude:false:true,codex:true:false',`a started session stays with its provider: the other tab is off (${fixed})`);
- await page.keyboard.press('Escape');
+ check(await page.locator('#codexMode + .dd-btn').count()===0&&await page.locator('.model-pop .mp-mode button.active').innerText()==='Execute','Execute / Plan is in the Model & effort panel: the status line has no button for it');
+ await page.locator('.model-pop .mp-mode button[data-mode="plan"]').click();await page.keyboard.press('Enter');
+ await page.waitForFunction(()=>document.querySelector('#codexMode').value==='plan'&&/Plan/.test(document.querySelector('#modelBtn').innerText));
+ check((await ask('stats',{sid:A})).mode==='plan','Plan picked there reaches the session, and the button says so');
+ await cmd({type:'setMode',sid:A,engine:'codex',mode:'default'});
  // IroWell's own layer is the same as Claude's: the UI prompt and IroWell's skills.
  const started=wire().find(x=>x.method==='thread/start').params;
  check(started.developerInstructions.includes('Keep native instructions.')&&started.developerInstructions.includes('# IroWell UI')&&started.developerInstructions.includes(':::reply'),'a Codex session gets the UI prompt Claude gets, after its own developer instructions');
