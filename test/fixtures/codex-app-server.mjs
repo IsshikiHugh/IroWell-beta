@@ -12,6 +12,7 @@ const read = id => JSON.parse(fs.readFileSync(file(id),'utf8'));
 const save = t => fs.writeFileSync(file(t.id),JSON.stringify(t));
 const write = obj => process.stdout.write(JSON.stringify(obj)+'\n');
 const notify = (method,params) => write({method,params});
+log({method:'launched',argv:process.argv.slice(2)});
 const loaded = new Set(), requests = new Map(), timers = new Map();
 let requestId = 100;
 const response = t => ({thread:t,model:'fixture-model',cwd:t.cwd,reasoningEffort:'medium',sandbox:{type:'readOnly'},approvalPolicy:'on-request',activePermissionProfile:{id:':read-only'}});
@@ -45,7 +46,7 @@ async function handle(method,p) {
  if (method==='account/login/start') return {type:'chatgptDeviceCode',loginId:'fixture-login',verificationUrl:'https://example.invalid/login',userCode:'TEST-CODE'};
  if (method==='account/login/cancel') return {};
  if (method==='account/read') return {account:providerMode==='env'?null:providerMode==='key'?{type:'apiKey'}:{type:'chatgpt',email:'fixture@example.invalid',planType:'plus'},requiresOpenaiAuth:providerMode!=='env'};
- if (method==='account/rateLimits/read') return {rateLimitsByLimitId:{codex:{primary:{usedPercent:25,windowDurationMins:300,resetsAt:2000000000}}}};
+ if (method==='account/rateLimits/read') { if (providerMode==='key') throw Error('chatgpt authentication required to read rate limits'); return {rateLimitsByLimitId:{codex:{primary:{usedPercent:25,windowDurationMins:300,resetsAt:2000000000}}}}; }
  if (method==='thread/start' || method==='thread/fork') {
   const source=method==='thread/fork'?read(p.threadId):null;
   let turns=source?.turns||[];

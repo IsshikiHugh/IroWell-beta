@@ -73,7 +73,9 @@ export class CodexRpc extends EventEmitter {
   async open() {
     await this.installation.check();
     const { cmd, args } = this.installation.command();
-    const proc = this.proc = spawn(cmd, [...args, 'app-server', '--listen', 'stdio://'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    // (thread_unload_delay_secs=0: a thread no one is subscribed to any more is unloaded at once, not about a minute
+    // later, so a detach, an archive or a handover to the next daemon never waits for it. This process only.)
+    const proc = this.proc = spawn(cmd, [...args, '-c', 'thread_unload_delay_secs=0', 'app-server', '--listen', 'stdio://'], { stdio: ['pipe', 'pipe', 'pipe'] });
     proc.stdout.setEncoding('utf8');
     proc.stderr.resume();
     proc.stdin.on('error', () => {}); // exit closes the pending requests

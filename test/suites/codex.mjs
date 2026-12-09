@@ -164,6 +164,7 @@ try {
  fs.writeFileSync(path.join(state,'block-unload'),'');
  const held=await cmd({type:'close',sid:A});
  check(!!held.error && T.state(A)!=='ended','unload timeout keeps the existing runtime attached');
+ check(wire().filter(x=>x.method==='launched').every(x=>x.argv.join(' ').includes('-c thread_unload_delay_secs=0 app-server')),'IroWell\'s Codex unloads a thread as soon as no one is subscribed (not a minute later)');
  // Archived (/clear): let go of at once, though Codex unloads an idle thread only about a minute later.
  {const B=(await ask('new',{cwd:work,text:'archive me'})).sid;await until(()=>T.state(B)==='idle',5000,'session to archive answers');
   const t0=Date.now(),r=await cmd({type:'archive',sid:B});
