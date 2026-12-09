@@ -66,15 +66,15 @@ const active = () => page.evaluate(() => document.querySelector('.sess.active .s
   await rpc({ type: 'send', sid: B, text: 'after the clear' });
   check(await until(() => of(B).some((e) => e.kind === 'queue' && e.items.map((i) => i.text).join() === '/clear,after the clear'), 5000), 'a /clear and the message after it wait in the queue, in order');
   await until(() => has(B, 'archived'), 15000, 'the queued /clear');
-  const next = T.events.find((e) => e.kind === 'created' && e.seq > at(B, isResult) && e.title === 'after the clear');
+  const next = T.events.find((e) => e.kind === 'created' && e.seq > at(B, isResult) && e.title === 'queue-clear');
   check(at(B, isResult) > 0 && at(B, (e) => e.kind === 'archived') > at(B, isResult) && texts(B).length === 1,
     'the /clear archives the session once the turn is over; the message behind it was not sent there');
   check(next?.cwd === WORK && texts(next.sid).map((e) => e.text).join() === 'after the clear',
-    `that message starts a fresh session in the folder (${JSON.stringify(next && { cwd: next.cwd, title: next.title })})`);
+    `that message starts a fresh session in the folder with the original title (${JSON.stringify(next && { cwd: next.cwd, title: next.title })})`);
   // (the page hears it on its own stream, which can be behind the test's)
-  await page.waitForFunction(() => document.querySelector('.sess.active .sess-title')?.textContent === 'after the clear' && document.getElementById('input').value === 'half typed'
-    && ![...document.querySelectorAll('.sess-title')].some((t) => t.textContent.includes('queue-clear')), null, { timeout: 5000 }).catch(() => {});
-  check(await active() === 'after the clear' && await page.$eval('#input', (e) => e.value) === 'half typed' && await page.locator('.sess-title', { hasText: 'queue-clear' }).count() === 0,
+  await page.waitForFunction(({ old, next }) => document.querySelector('.sess.active')?.dataset.sid === next && document.getElementById('input').value === 'half typed'
+    && !document.querySelector(`.sess[data-sid="${old}"]`), { old: B, next: next.sid }, { timeout: 5000 }).catch(() => {});
+  check(await active() === 'queue-clear' && await page.$eval('#input', (e) => e.value) === 'half typed' && await page.locator(`.sess[data-sid="${B}"]`).count() === 0,
     `the page that had it open shows the fresh session, with what was typed (${await active()}, ${JSON.stringify(await page.$eval('#input', (e) => e.value))})`);
   await page.fill('#input', '');
   await until(() => results(next.sid).length === 1, 15000, 'the fresh session\'s answer');
@@ -85,7 +85,8 @@ const active = () => page.evaluate(() => document.querySelector('.sess.active .s
   await rpc({ type: 'queue', sid: C, op: 'add', text: '/clear' });
   await until(() => has(C, 'archived'), 15000, 'the second queued /clear');
   await page.waitForFunction(() => document.querySelector('.draft-intro') && ![...document.querySelectorAll('.sess-title')].some((t) => t.textContent.includes('queue-clear2')), null, { timeout: 5000 }).catch(() => {});
-  check(await page.locator('.draft-intro').count() === 1 && await page.locator('.sess-title', { hasText: 'queue-clear2' }).count() === 0, 'a queued /clear with nothing behind it leaves a new draft open');
+  check(await page.locator('.draft-intro').count() === 1 && await page.locator('#title').textContent() === 'queue-clear2'
+    && await page.locator('.sess-title', { hasText: 'queue-clear2' }).count() === 0, 'a queued /clear with nothing behind it leaves a new draft with the original title');
 
   // typed with nothing going on: at once, and /detach asks nothing
   const D = await blankSession(rpc, WORK, 'queue-idle', page);
@@ -288,8 +289,10 @@ const active = () => page.evaluate(() => document.querySelector('.sess.active .s
   const pending = () => page.waitForFunction(() => document.querySelector('#feed .pending-note'), null, { timeout: 5000 }).catch(() => {});
   const settled = () => page.waitForFunction(() => !document.querySelector('.pending-note'), null, { timeout: 15000 }).catch(() => {});
 
+  const fresh = workDir('pending-session');
+  await addFolder(page, fresh);
   let unroute = await slow('new', true);
-  await page.click(`${FOLDER} .folder-new`);
+  await page.click(`.folder[data-dir="${fresh}"] .folder-new`);
   await page.locator('.draft-intro').waitFor({ timeout: 5000 });
   await page.fill('#input', 'shown at once');
   await page.press('#input', 'Enter');

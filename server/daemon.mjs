@@ -752,6 +752,10 @@ function addMessage(s, m) {
     s.turnText = (s.turnText || '') + msg.message.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   }
   if (m.type !== 'result') return;
+  if (s.persistTitle) {
+    s.persistTitle = false;
+    renameSession(s.claudeSessionId, s.title, { dir: s.cwd }).catch((e) => log('rename failed', e));
+  }
   touchRecent(s);
   s.sentSinceResult = false;
   s.turnShown = false;
@@ -1886,14 +1890,14 @@ function shownEvents(sid, before = events.length) {
 const isAnswer = (e) => e.kind === 'msg' && e.msg.type === 'assistant' && !e.msg.parent_tool_use_id && e.msg.uuid && e.msg.message?.model !== '<synthetic>';
 const QUEUED = {
   // The session is archived. What was queued behind it goes on in a fresh session of the folder, with
-  // the same model and mode (a command right behind it has nothing to act on there, and is dropped).
+  // the same title, model and mode (a command right behind it has nothing to act on there, and is dropped).
   clear(s) {
     const rest = s.outbox.splice(0);
     while (rest[0]?.command) rest.shift();
     let next = null;
     if (rest.length) {
       try {
-        next = sessions.get(handlers.new(null, { cwd: s.cwd, text: rest[0].text, images: rest[0].images, model: s.model, mode: s.mode, effort: settings.defaults?.effort || undefined }).sid);
+        next = sessions.get(handlers.new(null, { cwd: s.cwd, title: s.title, text: rest[0].text, images: rest[0].images, model: s.model, mode: s.mode, effort: settings.defaults?.effort || undefined }).sid);
         letGo(next); // (a queued message: never held)
       } catch (e) {
         s.outbox = rest; // (the folder is gone, say: they stay here)
@@ -3144,14 +3148,16 @@ const handlers = {
     recheckAuth(); // (the UI's connection: not a skill's script, nor a one-off command's)
   },
   // `blank`: start without a first message (e.g. /clear).
-  new(c, { cwd, text, nonce, model, mode, effort, images, blank, shown }) {
+  new(c, { cwd, title, text, nonce, model, mode, effort, images, blank, shown }) {
     if (!blank && (typeof text !== 'string' || !text.trim())) throw new Error('First message is empty');
     const dir = resolveDir(cwd);
     if (!dir) throw new Error(`Not a directory on this host: ${cwd}`);
-    const s = newSession({ cwd: dir, title: blank ? 'New session' : titleLine(text).slice(0, 60) || 'New session', model, mode });
+    title = typeof title === 'string' ? title.trim() : '';
+    const s = newSession({ cwd: dir, title: title || (!blank && titleLine(text).slice(0, 60)) || 'New session', model, mode });
+    s.persistTitle = !!title;
     if (effort) s.effort = effort;
     addFolder(dir);
-    emit(s.id, { kind: 'created', cwd: dir, title: s.title, nonce, model: s.model, mode: s.mode, effort: s.effort });
+    emit(s.id, { kind: 'created', cwd: dir, title: s.title, ...(title ? { keepTitle: true } : {}), nonce, model: s.model, mode: s.mode, effort: s.effort });
     run(s);
     if (!blank) sendText(s, text, images, { first: true }, undefined, shown); // (taken back, the session goes too: see interrupt)
     return { sid: s.id };

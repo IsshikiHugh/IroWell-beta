@@ -159,6 +159,9 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       effective(s, result);
       if (!args.permissions) s.nativePermissionSettings = { permissions: s.nativePermissions, approvalPolicy: result.approvalPolicy, approvalsReviewer: result.approvalsReviewer };
       if (method !== 'thread/resume') claim(s.nativeSessionId);
+      if (method === 'thread/start' && args.title) {
+        await rpc.call('thread/name/set', { threadId: s.nativeSessionId, name: s.title }).catch(() => {}); // save(s) already kept it for IroWell.
+      }
       addFolder(s.cwd);
       event(s, { kind: 'created', cwd: s.cwd, title: s.title, nonce: args.nonce, model: s.model, modelChoice: s.modelChoice, mode: s.mode, effort: s.effort, effortChoice: s.effortChoice,
         color: s.color, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, historyMode: s.historyMode, resumed: method !== 'thread/start', fromUi: true });
@@ -466,7 +469,8 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       if (changingAccount) throw new Error('Complete or cancel Codex sign-in before starting a conversation');
       if (!args.blank && !args.text?.trim()) throw new Error('First message is empty');
       if (args.nonce && nonces.has(args.nonce)) return nonces.get(args.nonce);
-      const work = (async () => { const s = await open(args); if (!args.blank) await send(s, args).catch(() => {}); return { sid: s.id }; })();
+      const title = typeof args.title === 'string' ? args.title.trim() : '';
+      const work = (async () => { const s = await open({ ...args, title }); if (!args.blank) await send(s, args).catch(() => {}); return { sid: s.id }; })();
       if (args.nonce) nonces.set(args.nonce, work);
       return work;
     },
@@ -486,7 +490,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     async history(_c, args) {
       const result = await rpc.call('thread/list', { cwd: args.cwd, cursor: args.cursor, limit: 50, sourceKinds: ['cli', 'vscode', 'appServer', ...(args.all ? ['exec', 'unknown'] : [])] });
       const saved = records();
-      return { data: result.data.filter(t => t.id && !t.parentThreadId).map(t => ({ engine: 'codex', nativeSessionId: t.id, title: t.name || t.preview || 'Codex session', cwd: t.cwd,
+      return { data: result.data.filter(t => t.id && !t.parentThreadId).map(t => ({ engine: 'codex', nativeSessionId: t.id, title: t.name || saved[t.id]?.title || t.preview || 'Codex session', cwd: t.cwd,
         lastModified: t.updatedAt * 1000, fromUi: !!saved[t.id]?.managed, source: 'Codex', openAs: find(t.id)?.id, historyMode: t.historyMode })), nextCursor: result.nextCursor };
     },
     send: (_c, args) => send(requireSession(args.sid), args),

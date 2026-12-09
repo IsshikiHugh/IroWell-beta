@@ -467,7 +467,7 @@ function apply(e) {
   if (e.kind === 'created') {
     sessions[e.sid] = { engine: e.engine || 'claude', nativeSessionId: e.nativeSessionId || e.claudeSessionId, modelChoice: e.modelChoice, effortChoice: e.effortChoice, fromUi: e.fromUi, historyMode: e.historyMode, permissions: e.permissions, approvalsReviewer: e.approvalsReviewer,
       cwd: e.cwd, title: e.title, state: 'idle', model: e.model, mode: e.mode, effort: e.effort, effortChoice: e.effortChoice, claudeSessionId: e.claudeSessionId, events: [],
-      dormant: !!e.dormant, lastActive: e.lastActive || e.ts, color: e.color, own: e.own };
+      dormant: !!e.dormant, lastActive: e.lastActive || e.ts, color: e.color, own: e.own, keepTitle: e.keepTitle };
     if (wantNonce && e.nonce === wantNonce) {
       wantNonce = null;
       // A session shown before the server had it (a new one, a branch) becomes this one once its first
@@ -623,7 +623,8 @@ function failPending(stand, back) {
   if (!d?.pending) return;
   if (d.pending.kind === 'new') {
     const { typed: text, attachments: sent, skills = [] } = d.pending; // what you typed (not the stand-in text an image alone is sent with)
-    d.pending = null; d.title = d.own ? 'Away agent' : 'New session';
+    d.pending = null;
+    if (!d.keepTitle) d.title = d.own ? 'Away agent' : 'New session';
     if (current === stand) {
       const m = mergeRefs(sent, attachments, input.value);
       input.value = joinText(text, m.text);
@@ -1308,13 +1309,13 @@ function askClaudeDefaults(d) {
     if (sessions[current] === d) renderControls();
   });
 }
-function newDraft(dir, from) {
+function newDraft(dir, from, title) {
   const engine = from?.engine || appSettings?.defaultEngine || localStorage.getItem(`iro-engine:${serverId}:${dir}`) || 'claude';
   const picks = { mode: from?.mode, modeSet: !!from?.mode, modelChoice: from?.modelChoice, modelSet: !!from?.modelChoice,
     effortSet: false,
     ...(engine === 'codex' ? { modelSet: !!from, effortChoice: from?.effortChoice, effortSet: !!from, permissions: from?.permissions, approvalsReviewer: from?.approvalsReviewer, permissionsSet: !!from } : {}) };
   let sid = Object.keys(sessions).find((k) => sessions[k].draft && !sessions[k].pending && sessions[k].cwd === dir && (sessions[k].engine || 'claude') === engine);
-  // The folder's draft (one at most) is reused, its text kept; cleared from a session, it takes that one's mode and model.
+  // The folder's draft (one at most) is reused, with its text. /clear carries over the session's title and settings.
   if (sid && from && sessions[sid] !== from) { Object.assign(sessions[sid], picks); fillDraft(sessions[sid]); }
   if (!sid) {
     sid = 'draft-' + nonce().slice(0, 8);
@@ -1322,6 +1323,7 @@ function newDraft(dir, from) {
     fillDraft(sessions[sid]);
     if (engine === 'claude') askClaudeDefaults(sessions[sid]);
   }
+  if (title) Object.assign(sessions[sid], { title, keepTitle: true });
   if (collapsedDirs.delete(dir)) saveCollapsed();
   select(sid);
 }
@@ -4505,7 +4507,7 @@ function queuedRan(d) {
   if (d.op === 'branched') { if (sessions[d.to]) select(d.to); return; }
   const text = input.value, images = attachments, skills = selectedSkills;
   clearComposer();
-  if (sessions[d.next]) select(d.next); else newDraft(s.cwd, s);
+  if (sessions[d.next]) select(d.next); else newDraft(s.cwd, s, s.title);
   putBack(text, images, undefined, skills);
 }
 
@@ -5054,13 +5056,13 @@ async function branchSession(title, at) {
     model: s.stats?.model || s.model, mode: s.mode, effort: s.stats?.model ? s.stats.effort || undefined : s.effort }, src);
 }
 
-// A fresh draft in the same folder, with the same mode and model; the session it clears is archived
+// A fresh draft in the same folder, with the same title and settings; the session it clears is archived
 // (Past sessions can still reopen it). A busy one is only archived if you say so.
 async function clearSession() {
   const sid = current, s = sessions[sid];
   if (!s) return;
   if (!s.draft && sessionStatus(s) === 'busy' && !await ask(null, { ok: 'Clear' })) return;
-  newDraft(s.cwd, s);
+  newDraft(s.cwd, s, s.draft ? undefined : s.title);
   if (!s.draft) await call('archive', { sid, claudeSessionId: s.claudeSessionId || null });
 }
 
@@ -5263,12 +5265,13 @@ async function send() {
       const stand = current;
       if (isCommand(body)) pendingCommand = { sid: null, text: body.trim() };
       s.pending = { kind: 'new', text: body, typed: text, images, shown, attachments: sent, skills, at: Date.now() };
-      s.title = requestTitle(body).slice(0, 60);
+      const title = s.keepTitle ? s.title : undefined;
+      if (!title) s.title = requestTitle(body).slice(0, 60);
       s.lastActive = Date.now();
       clearComposer();
       renderList(); renderFeed();
       const codex = s.engine === 'codex';
-      await startPending(stand, 'new', { engine: s.engine || 'claude', cwd: s.cwd, text: body, images, shown, skills, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer,
+      await startPending(stand, 'new', { engine: s.engine || 'claude', cwd: s.cwd, title, text: body, images, shown, skills, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer,
         mode: codex ? s.mode : s.modeSet || appSettings?.defaults.mode ? s.mode : undefined, // else settings.json decides
         model: s.modelChoice || undefined, effort: codex ? s.effortChoice : s.effortSet || appSettings?.defaults.effort ? s.effort : undefined });
       return;
@@ -5315,7 +5318,7 @@ holdToRun($('send'), () => toggleForward(), { ms: 1000, ring: true, keys: false,
 // then Stop takes it back instead, out of the conversation and into the input again.
 $('stop').onclick = async () => {
   const sid = current, s = sessions[sid];
-  const from = s && { cwd: s.cwd, mode: s.mode, modelChoice: s.modelChoice || s.model }; // (a new session's: the model it was started with)
+  const from = s && { cwd: s.cwd, title: s.keepTitle ? s.title : undefined, mode: s.mode, modelChoice: s.modelChoice || s.model };
   const r = await call('interrupt', { sid, reclaim: true });
   if (r?.unsent) gotUnsent(sid, r.unsent, from);
 };
@@ -5327,7 +5330,7 @@ function gotUnsent(sid, { text = '', images = [], first, parts }, from) {
   if (!first || !from) return putBackInto(sid, text, images, [], parts);
   let typed = '', typedImages = [];
   if (current === sid || current == null) { typed = input.value; typedImages = attachments; clearComposer(); }
-  newDraft(from.cwd, from);
+  newDraft(from.cwd, from, from.title);
   putBackInto(current, text, images, [], parts);
   if (typed.trim() || typedImages.length) putBack(typed, typedImages); // (what was typed since: after it)
 }

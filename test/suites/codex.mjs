@@ -1,5 +1,5 @@
 // Protocol + browser + handover regression, using the pinned protocol peer; no model calls.
-import {startSuite,startClient,eventStream,addFolder,check,until,finish,outDir,REPO,wait,onFail,daemonAsk,killDaemon,openFolderHistory,PORT} from '../lib.mjs';
+import {startSuite,startClient,eventStream,addFolder,check,until,finish,outDir,REPO,wait,onFail,daemonAsk,killDaemon,openFolderHistory,command,reloadPage,PORT} from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
@@ -230,6 +230,38 @@ try {
   const t0=Date.now(),r=await cmd({type:'archive',sid:B});
   check(!r.error&&Date.now()-t0<5000&&T.state(B)==='ended',`archiving does not wait for Codex to unload the thread (${r.error||Date.now()-t0+' ms'})`);}
  fs.rmSync(path.join(state,'block-unload'));
+ {
+   const source = await ask('new', { cwd: work, text: 'Conversation before clearing' });
+   await until(() => turns(source.sid).length === 1 && T.state(source.sid) === 'idle', 5000, 'the conversation to clear');
+   const title = 'A renamed Codex session';
+   await ask('rename', { sid: source.sid, title });
+   const row = page.locator(`.sess[data-sid="${source.sid}"]`);
+   await row.getByText(title, { exact: true }).click();
+   await command(page, '/clear');
+   await page.locator('.draft-intro').waitFor();
+   await row.waitFor({ state: 'hidden' });
+   check(await page.locator('#title').textContent() === title && await page.locator('.turn').count() === 0,
+     '/clear opens an empty Codex draft with the original title');
+
+   await command(page, 'Different first message after clearing');
+   const completed = page.locator('.turn-foot').getByText('Completed');
+   await completed.waitFor();
+   const newSid = await page.locator('.sess.active').getAttribute('data-sid');
+   await until(() => T.of(newSid).some(e => e.kind === 'created'), 5000, 'the fresh Codex session');
+   const next = T.of(newSid).find(e => e.kind === 'created');
+   check(next.title === title && newSid !== source.sid && await page.locator('#title').textContent() === title,
+     'the first message creates a separate Codex session with the original title');
+   check(wire().some(x => x.method === 'thread/name/set' && x.params.threadId === next.nativeSessionId && x.params.name === title),
+     'the fresh native Codex thread receives the original title');
+   await reloadPage(page, title);
+   await completed.waitFor();
+   check(await page.locator('#title').textContent() === title && await page.locator('.turn').count() === 1,
+     'the new Codex conversation and its title survive a reload');
+   await ask('archive', { sid: newSid });
+   const history = await ask('history', { cwd: work });
+   check(history.data.find(entry => entry.nativeSessionId === next.nativeSessionId)?.title === title,
+     'the new Codex conversation keeps the original title in History');
+ }
  const before=turns(A).length;
  await ask('send',{sid:A,text:'after upgrade',messageId:'after-upgrade'});await until(()=>turns(A).length>before,5000,'same sid sends after upgrade');
  await ask('send',{sid:A,text:'stream-hold',messageId:'stream'});

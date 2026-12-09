@@ -42,12 +42,20 @@ await reloadPage(page, 'Reply with just');
 await page.locator('.turn-foot .meta.result').first().waitFor({ timeout: 10000 });
 check(await turns() === 1, 'after a reload, still no command turns');
 
-// /clear: a fresh draft in the same folder, and the cleared session archived
+// /clear: a fresh draft in the same folder, with the title it had before.
 const nSess = await page.locator('.sess').count();
+const title = await page.locator('#title').textContent();
 await command(page, '/clear');
-await expectSoon(async () => await page.locator('.draft-intro').isVisible() && await page.locator('.sess.active').count() === 0 && await turns() === 0,
-  '/clear starts a fresh session in the same directory');
+await expectSoon(async () => await page.locator('.draft-intro').isVisible() && await page.locator('#title').textContent() === title
+  && await page.locator('.sess.active').count() === 0 && await turns() === 0,
+  '/clear starts a fresh draft in the same directory with the original title');
 await expectSoon(async () => await page.locator('.sess').count() === nSess - 1 && await page.locator('.sess .sess-title', { hasText: 'Reply with just' }).count() === 0,
   '/clear archives the session it cleared');
+await command(page, 'A new request after clearing');
+check(await waitResults(page, 1, { timeout: 30000 }), 'the first turn after clearing completes');
+await reloadPage(page, title);
+await page.locator('.turn-foot .meta.result').first().waitFor({ timeout: 10000 });
+check(await page.locator('#title').textContent() === title && await turns() === 1,
+  'the new Claude session keeps its title after the first message and a reload');
 
 await endSuite(suite);
