@@ -77,6 +77,17 @@ async function handle(method,p) {
   setTimeout(()=>{const t=read(p.threadId),turn=t.turns.at(-1);turn.items.push(item);turn.status='completed';save(t);notify('item/completed',{threadId:t.id,turnId:turn.id,item});notify('turn/completed',{threadId:t.id,turn});},80);
   return {};
  }
+ if (method==='thread/sample') { // (answers from the thread as it is, and adds nothing to it)
+  const t=read(p.threadId);
+  if (!loaded.has(t.id)) throw Error('Thread is not loaded');
+  if (t.turns.at(-1)?.id!==p.expectedTurnId) throw Error('expectedTurnId is not the latest turn');
+  return {sourceTurnId:p.expectedTurnId,responseId:'resp-fixture',text:'Aside: '+p.prompt.split('\n').at(-1)};
+ }
+ if (method==='thread/prediction/request') { // (as 0.173 and 0.174 answer, unless the test asks for one)
+  if (!fs.existsSync(path.join(dir,'prediction'))) throw Error('thread/prediction/request is not implemented yet');
+  setTimeout(()=>notify('thread/prediction/updated',{threadId:p.threadId,sourceTurnId:p.sourceTurnId,result:{type:'completed',text:'Run the tests'}}),30);
+  return {};
+ }
  if (method==='turn/interrupt') {finish(p.threadId,'interrupted');return {};}
  if (method==='turn/start') {
   if (!loaded.has(p.threadId)) throw Error('Thread is not loaded');

@@ -49,6 +49,8 @@ A turn's menu can branch through a finished turn or **Revert conversation to her
 
 Native plans are read-only. The progress list and the workplace work as in a Claude session: their scripts find a Codex session by `CODEX_THREAD_ID`. What a Claude session's hooks tell it, a Codex one gets with its next turn (`turn/start`'s `additionalContext`): your changes to the progress list, and the reminder to say which worktree it works in. In a read-only sandbox these scripts can't reach IroWell's socket; they say so, for Codex to ask to run them outside it. Cross-session scripts read Claude transcripts only. Generic file browsing, Markdown/Mermaid, terminals, ports and UI plugins remain available.
 
+`/btw` asks Codex's model a side question from the conversation as it is (`thread/sample`), while a turn runs too; nothing of it enters the conversation, and the btw tab keeps the side threads. The grey next-prompt suggestion is Codex's own prediction (`thread/prediction/request`): Codex 0.173 and 0.174 answer that it is not implemented yet, so a Codex session shows none until a version makes them.
+
 `/compact` has Codex summarize the conversation so far (`thread/compact/start`). The context meter in the status line follows Codex's token usage; click it for the context window's breakdown (cached input, new input, reasoning, output). Managed background terminals appear in Tasks as they start and end, each with **Stop**; detaching stops them all.
 
 ## Recovery and updates

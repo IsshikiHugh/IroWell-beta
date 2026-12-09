@@ -70,6 +70,7 @@ try {
  await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button.active').waitFor();
  const fixed=await page.locator('.model-pop .mp-tabs button').evaluateAll(b=>b.map(x=>`${x.dataset.engine}:${x.classList.contains('active')}:${x.disabled}`));
  check(fixed.join()==='claude:false:true,codex:true:false',`a started session stays with its provider: the other tab is off (${fixed})`);
+ check(await page.locator('#railtabs [data-tab="btw"]').isVisible(),'a Codex session has the btw tab');
  check(await page.locator('#codexMode + .dd-btn').count()===0&&await page.locator('.model-pop .mp-mode button.active').innerText()==='Execute','Execute / Plan is in the Model & effort panel: the status line has no button for it');
  await page.locator('.model-pop .mp-mode button[data-mode="plan"]').click();await page.keyboard.press('Enter');
  await page.waitForFunction(()=>document.querySelector('#codexMode').value==='plan'&&/Plan/.test(document.querySelector('#modelBtn').innerText));
@@ -180,6 +181,15 @@ try {
   check(note?.kind==='application'&&/Added by the user/.test(note.value),`the user's change to the progress list goes with their next message to Codex (${JSON.stringify(note)?.slice(0,80)})`);
   n=turns(C).length;await ask('send',{sid:C,text:'again',messageId:'notes-2'});await until(()=>turns(C).length>n,5000,'turn without notes');
   check(JSON.stringify(starts().at(-1).params.additionalContext)==='{}','and is said once: the next turn clears it');
+  // /btw: Codex answers from the conversation as it is (thread/sample), and the conversation gets no turn of it.
+  const asides=()=>wire().filter(x=>x.method==='thread/sample'&&x.params.threadId===nat), done=bid=>T.msgs.filter(m=>m.type==='partial'&&m.op==='btw-done'&&m.bid===bid);
+  const sentBefore=starts().length, side=await ask('btw',{sid:C,text:'What is this about?'});
+  await until(()=>done(side.bid).length===1,5000,'the side answer');
+  check(done(side.bid)[0].text==='Aside: What is this about?'&&asides()[0].params.allowInProgressTurn===true&&asides()[0].params.expectedTurnId===turns(C).at(-1).turn.id&&starts().length===sentBefore,
+   `/btw in a Codex session: its model answers aside, with no turn in the conversation (${done(side.bid)[0].text||done(side.bid)[0].error})`);
+  await ask('btw',{sid:C,text:'And then?',bid:side.bid});await until(()=>done(side.bid).length===2,5000,'the second side answer');
+  const thread=(await ask('btwList',{sid:C})).find(t=>t.bid===side.bid);
+  check(thread?.messages.map(m=>m.role).join()==='user,assistant,user,assistant'&&/Earlier in this side discussion:\nQ: What is this about\?\nA: Aside: What is this about\?/.test(asides()[1].params.prompt),'a follow-up goes with the side thread\'s earlier questions, and the thread is kept');
   const before=starts().length;n=turns(C).length;
   await ask('send',{sid:C,text:'/compact',messageId:'compact-1'});await until(()=>turns(C).length>n&&T.state(C)==='idle',5000,'compaction ends');
   check(wire().some(x=>x.method==='thread/compact/start'&&x.params.threadId===nat)&&starts().length===before,'/compact asks Codex to compact the conversation: no turn of the model\'s');
@@ -194,6 +204,13 @@ try {
   const tasks=(await ask('activity',{sid:C})).tasks;const stopped=await cmd({type:'stopTask',sid:C,taskId:tasks[0]?.id});
   await until(()=>pushed()?.length===0,5000,'the Tasks tab is told the terminal is gone');
   check(tasks.length===1&&!stopped.error&&!(await ask('activity',{sid:C})).tasks.length,`a Codex session's background terminal stops from the Tasks tab (${stopped.error||'ok'})`);
+  // The grey next prompt: Codex's own prediction, when its version makes them (0.173 and 0.174 do not yet).
+  check(!T.of(C).some(e=>e.kind==='suggest'),'no suggestion from a Codex without predictions');
+  fs.writeFileSync(path.join(state,'prediction'),'');
+  n=turns(C).length;await ask('send',{sid:C,text:'what next',messageId:'notes-4'});
+  await until(()=>T.of(C).some(e=>e.kind==='suggest'),5000,'Codex\'s prediction').catch(()=>{});
+  fs.rmSync(path.join(state,'prediction'));
+  check(T.of(C).find(e=>e.kind==='suggest')?.text==='Run the tests'&&wire().some(x=>x.method==='thread/prediction/request'&&x.params.sourceTurnId===turns(C).at(-1).turn.id),'Codex\'s prediction of the next prompt shows as the input\'s suggestion');
   await cmd({type:'archive',sid:C});}
  // Archived (/clear): let go of at once, though Codex unloads an idle thread only about a minute later.
  {const B=(await ask('new',{cwd:work,text:'archive me'})).sid;await until(()=>T.state(B)==='idle',5000,'session to archive answers');

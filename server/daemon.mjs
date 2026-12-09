@@ -478,6 +478,7 @@ const codex = createCodex({ dir: DIR, sessions, remote: () => remote, emit, part
   // (what a Claude session's hooks say, see run(): the same texts)
   turnNotes: (s) => ({ 'irowell:progress': progressNews(s.nativeSessionId).hookSpecificOutput?.additionalContext }),
   toolRan: (s, input) => workplaceCheck(s, input).hookSpecificOutput?.additionalContext || '',
+  suggests: () => settings.suggest && subscribers.size > 0, // (as predictNext: not while no page is open)
   closeShells(sid) { for (const t of shellsOf(sid)) closeShell(t); },
   resetEvents(sid) {
     const removed = events.filter(e => e.sid === sid && !['created', 'init'].includes(e.kind)).map(e => e.seq);
@@ -2460,13 +2461,14 @@ async function predictNext(s) {
 // now, and a thread not in use here (no process, no question running) is read from the file again when it is
 // asked or listed.
 const BTW_FILE = path.join(DIR, 'btw.json');
-// bid -> { bid, claudeSessionId, cwd, created, messages: [{ role, text }], busy, proc }
+// bid -> { bid, claudeSessionId, cwd, created, messages: [{ role, text }], busy, proc }; a Codex conversation's has
+// its thread id as `claudeSessionId` and `engine: 'codex'`, and no process (see btwAsk).
 const btwThreads = new Map(readJson(BTW_FILE, []).filter((t) => t?.bid).map((t) => [t.bid, t]));
 function saveBtw(t) {
-  const { bid, claudeSessionId, cwd, created, messages } = t;
+  const { bid, claudeSessionId, cwd, created, messages, engine } = t;
   updateJson(BTW_FILE, [], (saved) => {
     const all = new Map(saved.map((x) => [x.bid, x])); // the other threads stay as saved (by either daemon)
-    all.set(bid, { bid, claudeSessionId, cwd, created, messages });
+    all.set(bid, { bid, claudeSessionId, cwd, created, messages, ...(engine ? { engine } : {}) });
     return [...all.values()].sort((a, b) => b.created - a.created).slice(0, 300);
   });
 }
@@ -2491,14 +2493,31 @@ const btwSessionId = (id) => (typeof id === 'string' && /^[\w-]{8,64}$/.test(id)
 function btwAsk(t, text) {
   const out = (p) => partial(t.sid, { bid: t.bid, ...p });
   // (the live copy of the session first: one whose CLI ended is still listed before its reattached copy)
-  const same = (x) => x.claudeSessionId === t.claudeSessionId;
+  const same = (x) => (x.claudeSessionId || x.nativeSessionId) === t.claudeSessionId;
   t.sid = ([...sessions.values()].find((x) => same(x) && alive(x)) || [...sessions.values()].find((x) => same(x) && !x.closed))?.id || t.sid;
   const PREFIX = '(Side question. Answer briefly from what you already know in this conversation; do not use tools.)\n\n';
+  const earlier = t.messages.slice(0, -1);
+  const recap = earlier.length
+    ? 'Earlier in this side discussion:\n' + earlier.map((m) => `${m.role === 'user' ? 'Q' : 'A'}: ${m.text}`).join('\n') + '\n\nNext question: '
+    : '';
+  // A Codex conversation's: its own model answers from the thread as it is (codex.sample), a question at a time,
+  // each with the thread's earlier ones (as a Claude thread whose process has gone).
+  if (t.engine === 'codex') {
+    const s = sessions.get(t.sid);
+    codex.sample(s?.engine === 'codex' && same(s) ? s : null, PREFIX + recap + text).then((answer) => {
+      t.messages.push({ role: 'assistant', text: answer, at: Date.now() });
+      t.busy = false;
+      saveBtw(t);
+      out({ op: 'btw-done', text: answer });
+    }, (e) => {
+      t.busy = false;
+      t.messages.pop(); // the question never got an answer; let it be asked again
+      saveBtw(t);
+      out({ op: 'btw-done', error: String(e?.message || e) });
+    });
+    return;
+  }
   if (!t.proc) {
-    const earlier = t.messages.slice(0, -1);
-    const recap = earlier.length
-      ? 'Earlier in this side discussion:\n' + earlier.map((m) => `${m.role === 'user' ? 'Q' : 'A'}: ${m.text}`).join('\n') + '\n\nNext question: '
-      : '';
     const box = inbox();
     const proc = t.proc = { q: null, box, answer: '' };
     (async () => {
@@ -3524,14 +3543,14 @@ const handlers = {
   // asked about by the Claude session id and folder the page has for it.
   btw(c, { sid, text, bid, claudeSessionId, cwd }) {
     const s = sessions.get(sid);
-    const id = s?.claudeSessionId || btwSessionId(claudeSessionId);
+    const id = s?.claudeSessionId || s?.nativeSessionId || btwSessionId(claudeSessionId);
     const dir = s?.cwd || (typeof cwd === 'string' && cwd ? resolveDir(cwd) : null);
     if (!id || !dir) throw new Error('/btw needs a conversation to ask about: send a message first');
     if (typeof text !== 'string' || !text.trim()) throw new Error('Usage: /btw <question>');
     let t = bid && btwThread(bid);
     if (bid && !t) throw new Error('That side thread is gone');
     if (!t) {
-      t = { bid: randomUUID().slice(0, 8), sid: s?.id || sid, claudeSessionId: id, cwd: dir, created: Date.now(), messages: [] };
+      t = { bid: randomUUID().slice(0, 8), sid: s?.id || sid, claudeSessionId: id, cwd: dir, created: Date.now(), messages: [], ...(s?.engine === 'codex' ? { engine: 'codex' } : {}) };
       btwThreads.set(t.bid, t);
     }
     if (t.busy) throw new Error('Still answering the previous question');
@@ -3542,7 +3561,7 @@ const handlers = {
     return { bid: t.bid };
   },
   btwList(c, { sid, claudeSessionId }) {
-    const id = sessions.get(sid)?.claudeSessionId || btwSessionId(claudeSessionId);
+    const id = sessions.get(sid)?.claudeSessionId || sessions.get(sid)?.nativeSessionId || btwSessionId(claudeSessionId);
     if (id) for (const t of readJson(BTW_FILE, [])) if (t.claudeSessionId === id) btwFresh(t); // (some may be from the other daemon)
     return [...btwThreads.values()]
       .filter((t) => id && t.claudeSessionId === id)

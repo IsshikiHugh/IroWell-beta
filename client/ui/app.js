@@ -500,9 +500,10 @@ function apply(e) {
   if (s.streams) dropStreams(s, e);
   if (e.kind === 'state') s.state = e.state;
   if (e.kind === 'suggest') { s.suggestion = e.text; if (e.sid === current) updateGhost(); return; }
-  if (e.kind === 'stats') { const { type, seq, sid: _, ts, kind, ...st } = e; s.stats = st; if (e.sid === current) renderControls(); return; }
+  if (e.kind === 'stats') { const { type, seq, sid: _, ts, kind, ...st } = e; s.stats = st; s.statsTold = (s.statsTold || 0) + 1; if (e.sid === current) renderControls(); return; }
   if (e.kind === 'queue') { s.queue = e.items; if (e.sid === current) renderQueue(); return; }
   if (e.kind === 'user_text') { s.suggestion = null; s.lastActive = e.ts; s.unsentAt = 0; }
+  if (e.kind === 'codex_item' && e.item.type === 'userMessage') s.suggestion = null;
   if (e.kind === 'msg' && e.msg.type === 'result') s.lastActive = e.ts;
   countWaits(s, e);
   if (e.kind === 'init') {
@@ -1603,7 +1604,6 @@ function renderControls() {
   if (live && s.engine !== 'codex') loadModels();
   const isCodex = s?.engine === 'codex';
   dd.mode.button.hidden = $('mode').hidden = isCodex; // (Codex: its work mode and permissions, codexControls)
-  document.querySelector('[data-tab="btw"]').hidden = isCodex;
   document.getElementById('loginNotice')?.classList.toggle('codex-hidden', isCodex);
   codexControls.render();
   renderCodexPlan(s);
@@ -2465,8 +2465,10 @@ async function pollStats() {
   const sid = current;
   const s = sessions[sid];
   if (!connected || !alive(s)) return renderStatus();
+  const told = s.statsTold;
   const st = await call('stats', { sid }, { quiet: true });
-  if (st && sessions[sid]) { sessions[sid].stats = st; if (sid === current) renderControls(); }
+  // (not over stats the server sent meanwhile: this answer may be from before them, a turn's end say)
+  if (st && sessions[sid] && sessions[sid].statsTold === told) { sessions[sid].stats = st; if (sid === current) renderControls(); }
 }
 setInterval(() => { if (current) renderStatus(); }, 30000); // countdowns
 
@@ -4332,7 +4334,7 @@ document.addEventListener('keydown', (ev) => {
 // Ask aside (btw) on a selection: a side question with the selection quoted in its box, for you to ask about.
 function askAside(text, code) {
   const s = sessions[current];
-  if (!s || s.draft || !s.claudeSessionId) return void tell('/btw needs a conversation to ask about: send a message first');
+  if (!s || s.draft || !nativeId(s)) return void tell('/btw needs a conversation to ask about: send a message first');
   openBtwCard({});
   const f = btw.els.follow;
   f.value = quoteBlock({ quote: text.replace(/\s+$/, ''), code }) + '\n\n';
@@ -4394,7 +4396,7 @@ const LOCAL_COMMANDS = {
     desc: 'Grey next-prompt suggestions on or off', hint: 'on|off',
     run: async (args) => {
       const r = await call('setSuggest', { on: args.trim().toLowerCase() !== 'off' });
-      if (r) showOutput('Suggestions', `Next-prompt suggestions are now **${r.suggest ? 'on' : 'off'}**. They come from a small model that sees only the last exchange.`);
+      if (r) showOutput('Suggestions', `Next-prompt suggestions are now **${r.suggest ? 'on' : 'off'}**. ${sessions[current]?.engine === 'codex' ? 'In a Codex conversation they are Codex’s own prediction.' : 'They come from a small model that sees only the last exchange.'}`);
     },
   },
 };
@@ -4406,7 +4408,6 @@ const LOCAL_COMMANDS = {
 function localCommand(text) {
   const m = /^\/([\w:.-]+)\s*([\s\S]*)$/.exec(text.trim());
   if (sessions[current]?.engine === 'codex' && m?.[1] === 'skills') return () => { setInput('$' + m[2].trim()); input.focus(); updateCompletion(); };
-  if (sessions[current]?.engine === 'codex' && m && ['btw', 'suggest'].includes(m[1])) return () => tell('This command is available for Claude conversations.');
   const c = m && LOCAL_COMMANDS[m[1]];
   if (!c || (c.when && !c.when(m[2].trim()))) return null;
   return async () => {
@@ -4795,13 +4796,13 @@ async function btwSend(text) {
 // the server started, or opened from Past sessions), its Claude session id and folder.
 function btwWhom(sid) {
   const s = sessions[sid];
-  return { sid, claudeSessionId: s?.claudeSessionId || undefined, cwd: s?.cwd || undefined };
+  return { sid, claudeSessionId: nativeId(s) || undefined, cwd: s?.cwd || undefined };
 }
 
 function askBtw(question) {
   if (!question) { showRailTab('btw'); return; }
   const s = sessions[current];
-  if (!s || s.draft || !s.claudeSessionId) { tell('/btw needs a conversation to ask about: send a message first'); return; }
+  if (!s || s.draft || !nativeId(s)) { tell('/btw needs a conversation to ask about: send a message first'); return; }
   openBtwCard({});
   btwSend(question);
 }
@@ -4844,7 +4845,6 @@ function btwCard(d) {
 async function refreshBtwList() {
   const box = $('btwlist'), sid = current;
   if (!sid) { box.replaceChildren(meta('Open a session first.')); return; }
-  if (sessions[sid]?.engine === 'codex') { box.replaceChildren(); return; }
   if (sessions[sid]?.draft) { box.replaceChildren(h('div', 'side-empty', 'None yet. Side questions need a started session.')); return; }
   const threads = (await call('btwList', btwWhom(sid), { quiet: true })) || [];
   if (current !== sid) return; // another session was opened meanwhile: its own list is on its way

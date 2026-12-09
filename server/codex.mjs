@@ -39,7 +39,7 @@ const nativePermissions = config => config.default_permissions || { 'read-only':
 // `turnNotes(s)`: { name: text } to go with the user's message (their changes to the progress list);
 // `toolRan(s, input)`: text about a tool that just ran ('' for none: it ran in another worktree than the one shown).
 export function createCodex({ dir, sessions, remote, emit, partial, resetEvents, resolveDir, addFolder, closeShells = () => {}, uiPrompt = () => '', skillsDir = null, workOf = () => null,
-  turnNotes = () => ({}), toolRan = () => '' }) {
+  turnNotes = () => ({}), toolRan = () => '', suggests = () => false }) {
   const home = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'));
   const stateDir = path.join(dir, 'codex', createHash('sha256').update(home).digest('hex').slice(0, 12));
   const recordsDir = path.join(stateDir, 'threads');
@@ -152,6 +152,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       event(s, { kind: 'init', model: s.model, effort: s.effort, mode: s.mode, permissionLabel: s.permissionLabel, effectiveReviewer: s.effectiveReviewer, historyMode: s.historyMode });
       if (method !== 'thread/start') {
         const page = await history(s.nativeSessionId).catch(e => { event(s, { kind: 'error', text: e.message }); return { turns: [], cursor: null }; });
+        s.finishedTurn ||= page.turns.at(-1)?.id; // (what a side question is asked after, until a turn of this daemon's ends)
         event(s, { kind: 'codex_history', ...page });
         event(s, { kind: 'sys', subtype: method === 'thread/fork' ? 'branched' : 'resumed' });
       }
@@ -219,7 +220,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
         ...permissionSettings(s), model: s.modelChoice || s.model };
       params.collaborationMode = { mode: s.mode, settings: { model: s.modelChoice || s.model, reasoning_effort: s.effortChoice || s.effort || null, developer_instructions: null } };
       // /compact: Codex's own summary of the conversation so far, in place of a turn of the model's.
-      const compact = message.text.trim() === '/compact' && input.length === 1;
+      const compact = s.compacting = message.text.trim() === '/compact' && input.length === 1;
       // What IroWell has to tell Codex with this message (a map replaces the last turn's: none of it is said twice).
       if (!compact) {
         const notes = { ...turnNotes(s), ...(s.notes?.length ? { 'irowell:workplace': s.notes.join('\n\n') } : {}) };
@@ -240,6 +241,22 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       s.starting = false;
       if (!s.recovering && !s.turnId) void drain(s).catch(() => {});
     }
+  }
+  // The next prompt, as Codex itself guesses it after a turn: the input's grey suggestion, as a Claude session's
+  // (there a small model's guess, predictNext). A Codex without predictions gives none.
+  function predict(s, turnId) {
+    if (!suggests() || s.outbox.length) return;
+    rpc.call('thread/prediction/request', { threadId: s.nativeSessionId, sourceTurnId: turnId }).catch(() => {});
+  }
+  // A question about the conversation that leaves it as it is (/btw): Codex's model answers from the thread's
+  // context, while a turn runs too, and nothing of it is added to the thread.
+  async function sample(s, prompt) {
+    if (!s || s.closed || !s.nativeSessionId) throw new Error('Reattach this conversation to ask about it');
+    const turn = s.turnId || s.finishedTurn;
+    if (!turn) throw new Error('/btw needs a conversation to ask about: send a message first');
+    const r = await rpc.call('thread/sample', { threadId: s.nativeSessionId, expectedTurnId: turn, prompt, allowInProgressTurn: true }, 180000);
+    if (!r.text) throw new Error('Codex gave no answer to the side question');
+    return r.text;
   }
   // The session's managed background terminals, as the Tasks tab lists a Claude session's background tasks.
   async function tasksOf(s) {
@@ -288,6 +305,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       event(s, { kind: 'codex_turn', turn: p.turn });
       state(s, 'idle'); save(s);
       void showTasks(s);
+      if (p.turn.status === 'completed' && !s.compacting) predict(s, p.turn.id);
       void drain(s).catch(() => {});
     } else if (method === 'item/started' || method === 'item/completed') {
       s.items.set(p.item.id, p.item);
@@ -307,7 +325,10 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     else if (method === 'turn/plan/updated') event(s, { kind: 'codex_plan', ...p });
     else if (method === 'turn/diff/updated') event(s, { kind: 'codex_diff', ...p });
     else if (method === 'thread/tokenUsage/updated') { s.tokenUsage = p.tokenUsage; event(s, { kind: 'stats', ...stats(s) }); } // (the page's context meter, as a Claude session's stats)
-    else if (method === 'serverRequest/resolved') {
+    else if (method === 'thread/prediction/updated') {
+      const text = p.result?.type === 'completed' ? (p.result.text || '').trim().split('\n')[0] : '';
+      if (text && p.sourceTurnId === s.finishedTurn && s.state === 'idle' && !s.outbox.length) event(s, { kind: 'suggest', text: text.slice(0, 200) }); // (else: the user moved on)
+    } else if (method === 'serverRequest/resolved') {
       s.pending.delete(requestKey(p.requestId));
       event(s, { kind: 'codex_approval_done', rid: requestKey(p.requestId) });
       if (!s.pending.size) state(s, s.turnId ? 'running' : 'idle');
@@ -575,7 +596,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       ctx: usage && max ? { used: usage.totalTokens, max, pct: usage.totalTokens / max * 100 } : null, tokenUsage: s.tokenUsage, work: workOf(s) };
   }
   return {
-    handlers, rpc, installation, release, validatePermissions,
+    handlers, rpc, installation, release, validatePermissions, sample,
     canMove: s => !busy(s),
     async handover(s) {
       if (!await release(s)) return null;
