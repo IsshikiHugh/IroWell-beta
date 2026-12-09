@@ -32,6 +32,9 @@ for (const id of ids) opened.push(await cmd({ type: 'resume', claudeSessionId: i
 check(opened.every((r) => r.data?.sid), `the three sessions reopen from their transcripts (${opened.map((r) => r.error || 'ok')})`);
 const rows = () => page.locator(`.folder[data-dir="${DIR}"] .sess`);
 await until(async () => (await page.locator(`.folder[data-dir="${DIR}"] .sess.idle`).count()) === 3, 15000, 'all three live');
+await openFolderHistory(page, DIR);
+await page.locator('.hlist').getByText('No past sessions in this folder.').waitFor();
+await page.keyboard.press('Escape');
 
 // Each row opens its own conversation: the question in its feed carries its word.
 async function bindings() {

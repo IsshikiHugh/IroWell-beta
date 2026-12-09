@@ -3975,19 +3975,19 @@ async function openHistory(dir) {
   const draw = () => {
     rows.innerHTML = '';
     const q = filter.value.toLowerCase();
+    const open = new Set(Object.values(sessions).filter(s => alive(s) && nativeId(s)).map(identity));
+    const past = list.filter(x => !open.has(identity(x)) && !(x.openAs && (!sessions[x.openAs] || alive(sessions[x.openAs]))));
     let shown = 0;
-    for (const x of list) {
+    for (const x of past) {
       if (q && !`${x.title} ${x.cwd}`.toLowerCase().includes(q)) continue;
       shown++;
       const row = h('div', 'hrow');
       const t = h('div', 't', x.title);
-      if (x.openAs) t.prepend(h('span', 'tag', 'open'));
       const src = x.source === 'terminal' ? 'terminal' : x.fromUi ? 'this UI' : x.source;
       if (src) t.prepend(h('span', 'tag', src));
       row.append(t, h('div', 'm', [dir ? null : x.cwd || '(unknown directory)', x.gitBranch, ago(x.lastModified)].filter(Boolean).join(' · ')));
       row.onclick = () => {
-        if (x.openAs && sessions[x.openAs] && !sessions[x.openAs].closed) { closeModal(); select(x.openAs); }
-        else if (x.engine === 'codex') {
+        if (x.engine === 'codex') {
           const sid = `past-codex-${x.nativeSessionId}`;
           sessions[sid] = { ...x, state: 'ended', closed: true, dormant: true, events: [{ kind: 'created' }, { kind: 'closed' }] };
           closeModal(); select(sid);
@@ -3996,7 +3996,7 @@ async function openHistory(dir) {
       rows.append(row);
     }
     if (cursor) { const more = h('button', null, 'Load more'); more.onclick = () => load(true); rows.append(more); }
-    if (!shown) rows.append(meta(list.length ? 'Nothing matches.' : dir ? 'No past sessions in this folder.' : 'No past sessions.'));
+    if (!shown) rows.append(meta(past.length ? 'Nothing matches.' : dir ? 'No past sessions in this folder.' : 'No past sessions.'));
   };
   filter.oninput = draw;
   all.onchange = engine.onchange = () => load();

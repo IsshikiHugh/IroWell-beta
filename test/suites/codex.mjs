@@ -1,5 +1,5 @@
 // Protocol + browser + handover regression, using the pinned protocol peer; no model calls.
-import {startSuite,startClient,eventStream,addFolder,check,until,finish,outDir,REPO,wait,onFail,daemonAsk,killDaemon,PORT} from '../lib.mjs';
+import {startSuite,startClient,eventStream,addFolder,check,until,finish,outDir,REPO,wait,onFail,daemonAsk,killDaemon,openFolderHistory,PORT} from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
@@ -67,6 +67,9 @@ try {
  await cmd({type:'setSettings',engine:'codex',defaults:{effort:null,permissions:null,approvalsReviewer:null}});
  check(await page.inputValue('#codexEffort')==='high','changing defaults leaves existing Codex sessions unchanged');
  check(native && native!=='tree-id','branch identity uses thread.id');
+ await openFolderHistory(page,work);
+ await page.locator('.hlist').getByText('No past sessions in this folder.').waitFor();
+ await page.keyboard.press('Escape');
  await page.locator('#sb-5h').getByText('25%', { exact: true }).waitFor();
  check((await page.locator('#sb-5h').innerText()).includes('5-hour window') && await page.locator('#sb-7d').isHidden(), 'sidebar shows the Codex limit and omits the missing secondary window');
  await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button.active').waitFor();
