@@ -1926,7 +1926,7 @@ function renderRunList() {
   rows[0].classList.add('main-' + (inTurn(s) ? 'busy' : st));
   for (const t of a.tasks || []) {
     row(kindOf(t), t.description || t.id, taskFacts(t),
-      alive(s) && s.engine !== 'codex' ? { title: 'Stop this task', run: () => call('stopTask', { sid: current, taskId: t.id }) } : null);
+      alive(s) ? { title: 'Stop this task', run: () => call('stopTask', { sid: current, taskId: t.id }) } : null);
   }
   for (const p of a.procs || []) {
     row('process', procTitle(p), procFacts(p),
@@ -4606,7 +4606,7 @@ async function panelModal(title, type, draw) {
   if (data) body.replaceChildren(draw(data)); else if (body.isConnected) closeModal();
 }
 function showUsage() { if (sessions[current]?.engine === 'codex') return codexControls.showAccount(); return panelModal('Usage', 'usage', (u) => usagePanel(u, { forecast: lastForecast?.week })); }
-function showContext() { if (sessions[current]?.engine === 'codex') return tell(JSON.stringify(sessions[current].stats?.ctx || 'Context usage unavailable')); return panelModal('Context window', 'context', contextPanel); }
+function showContext() { return panelModal('Context window', 'context', contextPanel); }
 // The context meter under the composer opens the same panel as /context.
 $('sb-ctx').onclick = () => { if (alive(sessions[current])) showContext(); };
 
@@ -5461,9 +5461,9 @@ function acceptPopup() {
 
 async function commandsFor(sid) {
   const s = sessions[sid];
-  if (!s || s.engine === 'codex') return [];
-  if (s.draft) { // not running yet: borrow the list from a running session
-    const other = Object.keys(sessions).find((k) => alive(sessions[k]) && sessions[k].engine !== 'codex');
+  if (!s) return [];
+  if (s.draft) { // not running yet: borrow the list from a running session of its engine
+    const other = Object.keys(sessions).find((k) => alive(sessions[k]) && (sessions[k].engine || 'claude') === (s.engine || 'claude'));
     return other ? commandsFor(other) : [];
   }
   if (!s.commands) s.commands = (await call('commands', { sid }, { quiet: true })) || null;

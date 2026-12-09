@@ -25,6 +25,8 @@ function finish(threadId,status='completed') {
  notify('item/agentMessage/delta',{threadId,turnId:turn.id,itemId:item.id,delta:item.text.slice(8)});
  turn.items.push(item);turn.status=status;t.status={type:'idle'};save(t);
  notify('item/completed',{threadId,turnId:turn.id,item});
+ const used={totalTokens:42000,inputTokens:40000,cachedInputTokens:30000,outputTokens:2000,reasoningOutputTokens:500};
+ notify('thread/tokenUsage/updated',{threadId,turnId:turn.id,tokenUsage:{last:used,total:used,modelContextWindow:200000}});
  notify('turn/completed',{threadId,turn});
 }
 async function handle(method,p) {
@@ -68,6 +70,13 @@ async function handle(method,p) {
  }
  if (method==='thread/backgroundTerminals/list') return {data:fs.existsSync(path.join(dir,'background-'+p.threadId))?[{itemId:'bg',command:'fixture background process',processId:'42',cwd:read(p.threadId).cwd}]:[],nextCursor:null};
  if (method==='thread/backgroundTerminals/clean') {fs.rmSync(path.join(dir,'background-'+p.threadId),{force:true});return {};}
+ if (method==='thread/backgroundTerminals/terminate') {if(p.processId!=='42')throw Error('No such terminal');fs.rmSync(path.join(dir,'background-'+p.threadId),{force:true});return {};}
+ if (method==='thread/compact/start') { // (as 0.173 does: a turn of its own, with one contextCompaction item, told only by notifications)
+  const t=read(p.threadId), turn={id:randomUUID(),status:'inProgress',items:[]}, item={id:randomUUID(),type:'contextCompaction'};
+  t.turns.push(turn);save(t);notify('turn/started',{threadId:t.id,turn});notify('item/started',{threadId:t.id,turnId:turn.id,item});
+  setTimeout(()=>{const t=read(p.threadId),turn=t.turns.at(-1);turn.items.push(item);turn.status='completed';save(t);notify('item/completed',{threadId:t.id,turnId:turn.id,item});notify('turn/completed',{threadId:t.id,turn});},80);
+  return {};
+ }
  if (method==='turn/interrupt') {finish(p.threadId,'interrupted');return {};}
  if (method==='turn/start') {
   if (!loaded.has(p.threadId)) throw Error('Thread is not loaded');

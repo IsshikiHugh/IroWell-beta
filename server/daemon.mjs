@@ -475,6 +475,9 @@ function emit(sid, ev, replay = false) {
 const sessions = new Map();
 const codex = createCodex({ dir: DIR, sessions, remote: () => remote, emit, partial, resolveDir, addFolder: dir => addFolder(dir),
   uiPrompt: () => uiPrompt(), skillsDir: SKILLS_DIR ? path.resolve(SKILLS_DIR) : null, workOf: (s) => workplace(s),
+  // (what a Claude session's hooks say, see run(): the same texts)
+  turnNotes: (s) => ({ 'irowell:progress': progressNews(s.nativeSessionId).hookSpecificOutput?.additionalContext }),
+  toolRan: (s, input) => workplaceCheck(s, input).hookSpecificOutput?.additionalContext || '',
   closeShells(sid) { for (const t of shellsOf(sid)) closeShell(t); },
   resetEvents(sid) {
     const removed = events.filter(e => e.sid === sid && !['created', 'init'].includes(e.kind)).map(e => e.seq);
@@ -4553,7 +4556,7 @@ function workplaceCheck(s, input) {
     else if (input.tool_name === 'Bash') {
       dir = input.cwd; // where the shell is now
       // a checkout, a new worktree: the branch beside the title follows at once
-      if (/\bgit\b.*\b(checkout|switch|worktree)\b/.test(ti.command || '')) { gitCache.clear(); refreshStats(s); }
+      if (/\bgit\b.*\b(checkout|switch|worktree)\b/.test(ti.command || '')) { gitCache.clear(); if (s.engine !== 'codex') refreshStats(s); } // (the page asks for a Codex session's)
     } else if (input.tool_name === 'EnterWorktree' || input.tool_name === 'ExitWorktree') { gitCache.clear(); dir = input.tool_response?.worktreePath || input.cwd; }
     const at = dir && fs.existsSync(dir) && gitPlace(dir);
     const shown = at && workplace(s);

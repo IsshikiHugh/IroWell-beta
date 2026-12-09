@@ -38,7 +38,7 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
   const turns = new Map(), items = new Map(), pending = new Map(), images = new Set();
   function ensure(id, item) {
     if (!turns.has(id)) {
-      const text = item?.content?.filter(x => x.type === 'text').map(x => x.text).join('\n') || 'Codex';
+      const text = item?.content?.filter(x => x.type === 'text').map(x => x.text).join('\n') || (item?.type === 'contextCompaction' ? '/compact' : 'Codex');
       startTurn({ text, turnId: id, uuid: item?.id, engine: 'codex' });
       const t = turn(); t.codexId = id; turns.set(id, t);
     } else if (item?.type === 'userMessage') {
@@ -75,6 +75,8 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
       el.classList.toggle('codex-commentary', item.phase === 'commentary');
       const text = markdown(item.text || ''); text.classList.add('assistant');
       el.replaceChildren(text);
+    } else if (item.type === 'contextCompaction') {
+      el.replaceChildren(h('div', 'meta divider', 'context compacted')); // (as in a Claude conversation)
     } else if (item.type === 'reasoning') {
       const open = el.querySelector('details')?.open;
       const detail = h('details', 'thinking');
@@ -368,12 +370,13 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
         if (p.baseUrl) body.append(h('p', null, 'API endpoint: ' + p.baseUrl));
       }
       body.append(h('p', null, codexAuthLabel(a)));
-      if (p?.custom) body.append(h('p', 'muted', 'Uses this host’s native Codex provider settings, including changes made by cc-switch. Balance and usage are managed by your provider.'));
       const buckets = a.limits?.rateLimitsByLimitId || (a.limits?.rateLimits ? { codex: a.limits.rateLimits } : {});
+      const limited = Object.keys(buckets).length > 0;
+      if (p?.custom) body.append(h('p', 'muted', 'Uses this host’s native Codex provider settings, including changes made by cc-switch.' + (limited ? ' The limits below are those of the host’s ChatGPT login.' : ' Balance and usage are managed by your provider.')));
       for (const [name, bucket] of Object.entries(buckets)) for (const w of [bucket.primary, bucket.secondary].filter(Boolean)) {
         body.append(h('div', 'codex-limit', `${bucket.limitName || name} · ${w.windowDurationMins ?? '?'} min · ${w.usedPercent ?? '?'}% used${w.resetsAt ? ' · resets ' + new Date(w.resetsAt * 1000).toLocaleString() : ''}`));
       }
-      if (!p?.custom && !Object.keys(buckets).length) body.append(h('div', 'muted', 'Subscription limits unavailable'));
+      if (!p?.custom && !limited) body.append(h('div', 'muted', 'Subscription limits unavailable'));
       const startLogin = async params => {
         if (a.account && !await ask('This changes the native Codex login on this host, including other Codex clients.', { ok: 'Change login' })) return;
         const r = await call('authLogin', { engine: 'codex', ...params });

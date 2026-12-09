@@ -47,7 +47,9 @@ Text, attached images, command output, changes/diffs, native plans, MCP calls, s
 
 A turn's menu can branch through a finished turn or **Revert conversation to here**. Revert requires confirmation and removes that turn and later conversation history. It does not restore files. Legacy native histories can be read; conversation revert is offered only for paginated histories. Sidebar archive hides the IroWell row and retains native history.
 
-Native plans are read-only. The progress list and the workplace work as in a Claude session: their scripts find a Codex session by `CODEX_THREAD_ID`. The progress list's changes reach Codex when it next runs the script (Claude also gets them with your next message). Cross-session scripts read Claude transcripts only. Generic file browsing, Markdown/Mermaid, terminals, ports and UI plugins remain available. Managed background terminals appear in Tasks; detaching stops them.
+Native plans are read-only. The progress list and the workplace work as in a Claude session: their scripts find a Codex session by `CODEX_THREAD_ID`. What a Claude session's hooks tell it, a Codex one gets with its next turn (`turn/start`'s `additionalContext`): your changes to the progress list, and the reminder to say which worktree it works in. In a read-only sandbox these scripts can't reach IroWell's socket; they say so, for Codex to ask to run them outside it. Cross-session scripts read Claude transcripts only. Generic file browsing, Markdown/Mermaid, terminals, ports and UI plugins remain available.
+
+`/compact` has Codex summarize the conversation so far (`thread/compact/start`). The context meter in the status line follows Codex's token usage; click it for the context window's breakdown (cached input, new input, reasoning, output). Managed background terminals appear in Tasks as they start and end, each with **Stop**; detaching stops them all.
 
 ## Recovery and updates
 

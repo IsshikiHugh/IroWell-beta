@@ -15,7 +15,10 @@ export function ask(cmds, { unreachable, onReply, ms = 20000 }) {
   return new Promise((resolve) => {
     const sock = net.connect(SOCK);
     sock.setEncoding('utf8');
-    sock.on('error', (e) => fail(unreachable(e.code || e.message)));
+    // (EPERM, EACCES: a sandbox keeps this command from the daemon's socket, e.g. Codex's read-only one. Not a session without IroWell.)
+    sock.on('error', (e) => fail(['EPERM', 'EACCES'].includes(e.code)
+      ? `The sandbox this command runs in blocks the IroWell daemon's socket (${e.code}: ${SOCK}). Run the same command again outside the sandbox (ask for the permission to).`
+      : unreachable(e.code || e.message)));
     const timer = setTimeout(() => fail('The IroWell daemon did not answer.'), ms);
     let left = cmds.length, buf = '';
     sock.on('data', (d) => {

@@ -165,6 +165,32 @@ try {
  const held=await cmd({type:'close',sid:A});
  check(!!held.error && T.state(A)!=='ended','unload timeout keeps the existing runtime attached');
  check(wire().filter(x=>x.method==='launched').every(x=>x.argv.join(' ').includes('-c thread_unload_delay_secs=0 app-server')),'IroWell\'s Codex unloads a thread as soon as no one is subscribed (not a minute later)');
+ // What a Claude session's hooks tell it, a Codex one gets with its next turn; /compact, /context and a task's Stop.
+ {const C=(await ask('new',{cwd:work,text:'notes'})).sid;await until(()=>T.state(C)==='idle',5000,'session for notes answers');
+  const nat=T.of(C).find(e=>e.kind==='created').nativeSessionId, starts=()=>wire().filter(x=>x.method==='turn/start'&&x.params.threadId===nat);
+  const script=(...args)=>new Promise((res)=>{const p=spawn(process.execPath,[path.join(REPO,'skills/progress/progress.mjs'),...args],{env:{...process.env,CLAUDE_CODE_SESSION_ID:'',CODEX_THREAD_ID:nat}});let o='';p.stdout.on('data',d=>o+=d);p.stderr.on('data',d=>o+=d);p.on('close',()=>res(o));});
+  await script('add','First step');
+  const edit=await cmd({type:'progressEdit',claudeSessionId:nat,op:'add',texts:['Added by the user']});if(edit.error)throw Error('progressEdit: '+edit.error);
+  let n=turns(C).length;await ask('send',{sid:C,text:'go on',messageId:'notes-1'});await until(()=>turns(C).length>n,5000,'turn with notes');
+  const note=starts().at(-1).params.additionalContext?.['irowell:progress'];
+  check(note?.kind==='application'&&/Added by the user/.test(note.value),`the user's change to the progress list goes with their next message to Codex (${JSON.stringify(note)?.slice(0,80)})`);
+  n=turns(C).length;await ask('send',{sid:C,text:'again',messageId:'notes-2'});await until(()=>turns(C).length>n,5000,'turn without notes');
+  check(JSON.stringify(starts().at(-1).params.additionalContext)==='{}','and is said once: the next turn clears it');
+  const before=starts().length;n=turns(C).length;
+  await ask('send',{sid:C,text:'/compact',messageId:'compact-1'});await until(()=>turns(C).length>n&&T.state(C)==='idle',5000,'compaction ends');
+  check(wire().some(x=>x.method==='thread/compact/start'&&x.params.threadId===nat)&&starts().length===before,'/compact asks Codex to compact the conversation: no turn of the model\'s');
+  check((await ask('commands',{sid:C})).some(c=>c.name==='compact'),'a Codex session lists /compact');
+  const ctx=await ask('context',{sid:C});
+  check(ctx.totalTokens===42000&&ctx.maxTokens===200000&&ctx.categories.map(k=>k.tokens).join()==='30000,10000,500,1500,158000',`/context: a Codex session's context window, as the panel draws a Claude one's (${ctx.categories.map(k=>k.tokens)})`);
+  check(T.of(C).some(e=>e.kind==='stats'&&e.ctx?.used===42000&&e.ctx.max===200000),'the context meter follows Codex\'s token usage, turn by turn');
+  const pushed=()=>T.msgs.filter(m=>m.type==='partial'&&m.sid===C&&m.op==='tasks').at(-1)?.tasks;
+  fs.writeFileSync(path.join(state,'background-'+nat),'');
+  n=turns(C).length;await ask('send',{sid:C,text:'left running',messageId:'notes-3'});await until(()=>turns(C).length>n&&pushed()?.length===1,5000,'the Tasks tab is told of the background terminal');
+  check(pushed()[0].description==='fixture background process'&&pushed()[0].background,'a turn that leaves a terminal running shows it in the Tasks tab, without reopening the session');
+  const tasks=(await ask('activity',{sid:C})).tasks;const stopped=await cmd({type:'stopTask',sid:C,taskId:tasks[0]?.id});
+  await until(()=>pushed()?.length===0,5000,'the Tasks tab is told the terminal is gone');
+  check(tasks.length===1&&!stopped.error&&!(await ask('activity',{sid:C})).tasks.length,`a Codex session's background terminal stops from the Tasks tab (${stopped.error||'ok'})`);
+  await cmd({type:'archive',sid:C});}
  // Archived (/clear): let go of at once, though Codex unloads an idle thread only about a minute later.
  {const B=(await ask('new',{cwd:work,text:'archive me'})).sid;await until(()=>T.state(B)==='idle',5000,'session to archive answers');
   const t0=Date.now(),r=await cmd({type:'archive',sid:B});

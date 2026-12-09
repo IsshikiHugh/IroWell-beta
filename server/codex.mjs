@@ -35,7 +35,11 @@ const nativePermissions = config => config.default_permissions || { 'read-only':
 // `uiPrompt()`: the system prompt IroWell gives its sessions (skills/system-prompt.md and the remote machine's
 // note), Claude's and Codex's alike; `skillsDir`: IroWell's skills (skills/), offered to Codex beside its own;
 // `workOf(s)`: the worktree a session works in (shown beside its title).
-export function createCodex({ dir, sessions, remote, emit, partial, resetEvents, resolveDir, addFolder, closeShells = () => {}, uiPrompt = () => '', skillsDir = null, workOf = () => null }) {
+// What a Claude session is told through its hooks, a Codex one gets as its next turn's additional context:
+// `turnNotes(s)`: { name: text } to go with the user's message (their changes to the progress list);
+// `toolRan(s, input)`: text about a tool that just ran ('' for none: it ran in another worktree than the one shown).
+export function createCodex({ dir, sessions, remote, emit, partial, resetEvents, resolveDir, addFolder, closeShells = () => {}, uiPrompt = () => '', skillsDir = null, workOf = () => null,
+  turnNotes = () => ({}), toolRan = () => '' }) {
   const home = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'));
   const stateDir = path.join(dir, 'codex', createHash('sha256').update(home).digest('hex').slice(0, 12));
   const recordsDir = path.join(stateDir, 'threads');
@@ -214,11 +218,19 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const params = { threadId: s.nativeSessionId, input, clientUserMessageId: message.qid,
         ...permissionSettings(s), model: s.modelChoice || s.model };
       params.collaborationMode = { mode: s.mode, settings: { model: s.modelChoice || s.model, reasoning_effort: s.effortChoice || s.effort || null, developer_instructions: null } };
+      // /compact: Codex's own summary of the conversation so far, in place of a turn of the model's.
+      const compact = message.text.trim() === '/compact' && input.length === 1;
+      // What IroWell has to tell Codex with this message (a map replaces the last turn's: none of it is said twice).
+      if (!compact) {
+        const notes = { ...turnNotes(s), ...(s.notes?.length ? { 'irowell:workplace': s.notes.join('\n\n') } : {}) };
+        s.notes = []; s.workplaceAsked?.clear();
+        params.additionalContext = Object.fromEntries(Object.entries(notes).filter(([, text]) => text).map(([name, value]) => [name, { kind: 'application', value }]));
+      }
       // Remove only after dispatch. An unknown result is never retried automatically.
-      const response = rpc.request('turn/start', params);
+      const response = compact ? rpc.request('thread/compact/start', { threadId: s.nativeSessionId }) : rpc.request('turn/start', params);
       s.outbox.shift(); queueChanged(s);
-      const { turn } = await response;
-      if (s.finishedTurn !== turn.id) s.turnId = turn.id;
+      const { turn } = await response; // (a compaction answers with none: its turn is told as it starts)
+      if (turn && s.finishedTurn !== turn.id) s.turnId = turn.id;
     } catch (e) {
       s.recovering = true;
       state(s, 'idle');
@@ -227,6 +239,29 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     } finally {
       s.starting = false;
       if (!s.recovering && !s.turnId) void drain(s).catch(() => {});
+    }
+  }
+  // The session's managed background terminals, as the Tasks tab lists a Claude session's background tasks.
+  async function tasksOf(s) {
+    const r = await rpc.call('thread/backgroundTerminals/list', { threadId: s.nativeSessionId });
+    s.tasks = new Map(r.data.map(t => [t.itemId, { id: t.itemId, description: t.command, status: 'running', type: 'local_bash', background: true }]));
+    return [...s.tasks.values()];
+  }
+  // Told to the page when they may have changed: a command has ended (it may have left one running), a turn has, one was stopped.
+  async function showTasks(s) {
+    if (s.closed) return;
+    const had = s.tasks.size;
+    try { const tasks = await tasksOf(s); if (tasks.length || had) partial(s.id, { op: 'tasks', tasks, procs: [] }); } catch {}
+  }
+  // A command or an edit of the session's own (not a subagent's) is done: what there is to say about it goes with the next turn.
+  function ran(s, p) {
+    const item = p.item, sub = p.threadId !== s.nativeSessionId;
+    if (item.type === 'commandExecution') void showTasks(s);
+    const inputs = item.type === 'commandExecution' ? [{ tool_name: 'Bash', cwd: item.cwd, tool_input: { command: item.command } }]
+      : item.type === 'fileChange' ? (item.changes || []).map(c => ({ tool_name: 'Write', cwd: s.cwd, tool_input: { file_path: c.path } })) : [];
+    for (const input of inputs) {
+      const text = toolRan(s, { ...input, ...(sub ? { agent_id: p.threadId } : {}) });
+      if (text) (s.notes ||= []).push(text);
     }
   }
   function clearApprovals(s) {
@@ -252,10 +287,12 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       clearApprovals(s);
       event(s, { kind: 'codex_turn', turn: p.turn });
       state(s, 'idle'); save(s);
+      void showTasks(s);
       void drain(s).catch(() => {});
     } else if (method === 'item/started' || method === 'item/completed') {
       s.items.set(p.item.id, p.item);
       event(s, { kind: 'codex_item', item: p.item, turnId: p.turnId, sourceThreadId: p.sourceThreadId, completed: method === 'item/completed' });
+      if (method === 'item/completed') ran(s, p);
     } else if (method.startsWith('item/') && /delta$/i.test(method)) {
       const item = s.items.get(p.itemId);
       if (item) {
@@ -269,7 +306,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     } else if (method === 'item/mcpToolCall/progress') event(s, { kind: 'codex_progress', itemId: p.itemId, turnId: p.turnId, message: p.message });
     else if (method === 'turn/plan/updated') event(s, { kind: 'codex_plan', ...p });
     else if (method === 'turn/diff/updated') event(s, { kind: 'codex_diff', ...p });
-    else if (method === 'thread/tokenUsage/updated') { s.tokenUsage = p.tokenUsage; event(s, { kind: 'codex_usage', tokenUsage: p.tokenUsage }); }
+    else if (method === 'thread/tokenUsage/updated') { s.tokenUsage = p.tokenUsage; event(s, { kind: 'stats', ...stats(s) }); } // (the page's context meter, as a Claude session's stats)
     else if (method === 'serverRequest/resolved') {
       s.pending.delete(requestKey(p.requestId));
       event(s, { kind: 'codex_approval_done', rid: requestKey(p.requestId) });
@@ -490,13 +527,30 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     },
     stats: (_c, { sid }) => stats(requireSession(sid)),
     async activity(_c, { sid }) {
-      const s = requireSession(sid), r = await rpc.call('thread/backgroundTerminals/list', { threadId: s.nativeSessionId });
-      s.tasks = new Map(r.data.map(t => [t.itemId, { id: t.itemId, description: t.command, status: 'running', type: 'local_bash', background: true }]));
-      return { state: s.state, turnStart: s.turnStart, tasks: [...s.tasks.values()], procs: [] };
+      const s = requireSession(sid);
+      return { state: s.state, turnStart: s.turnStart, tasks: await tasksOf(s), procs: [] };
     },
-    commands: () => [],
+    // (the page's own commands aside: what a Codex session takes as a message)
+    commands: () => [{ name: 'compact', description: 'Summarize the conversation so far, to free its context window' }],
+    // A managed background terminal of the session, stopped (the Tasks tab).
+    async stopTask(_c, { sid, taskId }) {
+      const s = requireSession(sid), r = await rpc.call('thread/backgroundTerminals/list', { threadId: s.nativeSessionId });
+      const t = r.data.find(t => t.itemId === taskId);
+      if (!t) throw new Error('That task is no longer running');
+      await rpc.call('thread/backgroundTerminals/terminate', { threadId: s.nativeSessionId, processId: t.processId });
+      void showTasks(s);
+    },
     usage: () => handlers.engineAccount(),
-    context: (_c, { sid }) => stats(requireSession(sid)),
+    // The context window as the page's panel draws it (Claude's getContextUsage): Codex tells what the last request took.
+    context(_c, { sid }) {
+      const s = requireSession(sid), u = s.tokenUsage?.last, max = s.tokenUsage?.modelContextWindow;
+      if (!u || !max) throw new Error('Codex has not reported this conversation\'s context usage yet: it does after a turn');
+      const cached = u.cachedInputTokens || 0, reasoning = u.reasoningOutputTokens || 0;
+      const part = (name, tokens, color) => ({ name, tokens: Math.max(0, tokens), color, kind: 'used' });
+      return { totalTokens: u.totalTokens, maxTokens: max, percentage: u.totalTokens / max * 100, model: s.modelChoice || s.model || '',
+        categories: [part('Input, cached', cached, 'blue'), part('Input, new', (u.inputTokens || 0) - cached, 'cyan'), part('Reasoning', reasoning, 'purple'),
+          part('Output', (u.outputTokens || 0) - reasoning, 'claude'), { name: 'Free space', tokens: Math.max(0, max - u.totalTokens), kind: 'free' }] };
+    },
     async rename(_c, args) {
       const s = sessions.get(args.sid) || { ...read(recordPath(args.nativeSessionId)), nativeSessionId: args.nativeSessionId, id: args.sid };
       s.title = String(args.title).trim().slice(0, 120);
