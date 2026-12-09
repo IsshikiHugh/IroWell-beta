@@ -21,7 +21,7 @@ import { richInput, REF } from './richinput.js';
 import { initDiagrams } from './diagram.js';
 import { logoSvg } from './logo.js';
 import { LogoMotion } from './logo-motion.js';
-import { createCodexFeed, createCodexControls } from './codex.js';
+import { codexReplay, createCodexFeed, createCodexControls } from './codex.js';
 import { ACTIONS, SCOPES, keyOf, isDefault, setKey, resetKey, resetAll, onKeysChange, comboOf, matches, actionFor, problem, keyLabel, label } from './keys.js';
 
 // The local client's token: a restarted client has a new one, which the page takes from it (newToken).
@@ -2696,13 +2696,13 @@ function renderFeed() {
   // A long session opens on its last turns: drawing thousands (Markdown, highlighting, diffs) froze the page
   // for seconds on every switch. "Show earlier turns" at the top draws more.
   const from = feedStart(s, s.feedTurns || FEED_TURNS);
-  if (from.index > 0) {
+  if (from.hidden > 0) {
     const btn = h('button', 'feed-earlier', `Show ${Math.min(from.hidden, FEED_MORE)} earlier turn${Math.min(from.hidden, FEED_MORE) > 1 ? 's' : ''} (${from.hidden} not shown)`);
     btn.onclick = () => showEarlier(s);
     f.append(btn);
   }
   f.append(view.preamble);
-  if (s.engine === 'codex' && s.codexCursor) {
+  if (s.engine === 'codex' && s.codexCursor && !from.hidden) {
     const more = h('button', 'feed-earlier', 'Load earlier Codex turns');
     more.onclick = async () => {
       more.disabled = true;
@@ -2710,14 +2710,21 @@ function renderFeed() {
       if (!page) { more.disabled = false; return; }
       s.codexCursor = page.cursor;
       const index = s.events.findIndex(e => e.kind === 'codex_history' || e.kind === 'codex_reset' || e.kind === 'codex_item');
-      s.events.splice(Math.max(0, index), 0, { kind: 'codex_history', ...page, sid: current });
-      renderFeed();
+      s.events.splice(Math.max(0, index), 0, { kind: 'codex_history', ...page, sid: s.events[0]?.sid });
+      s.feedTurns = (s.feedTurns || FEED_TURNS) + page.turns.length;
+      if (sessions[current] === s) renderFeed();
     };
     f.prepend(more);
   }
   if (s.dormant && !s.transcript) loadTranscript(current);
   if (from.index > 0 && s.events[0]?.kind === 'created') appendEvent(s.events[0]);
-  for (let i = from.index; i < s.events.length; i++) appendEvent(s.events[i]);
+  if (s.engine === 'codex') {
+    const events = codexReplay(s.events, from.index);
+    if (from.offset) events[0] = { ...events[0], turns: events[0].turns.slice(from.offset) };
+    for (const e of events) appendEvent(e);
+  } else {
+    for (let i = from.index; i < s.events.length; i++) appendEvent(s.events[i]);
+  }
   resumeLive(s);
   if (s.pending?.kind === 'new' && !isCommand(s.pending.text)) startTurn({ text: s.pending.text, images: s.pending.images, shown: s.pending.shown, ts: s.pending.at });
   if (s.pending) putText(meta(s.pending.waits ? 'the away agent starts with this ten minutes after Away…' : s.pending.kind === 'new' ? 'starting the session…' : 'starting the branch…', 'note pending-note'));
@@ -2727,21 +2734,37 @@ function renderFeed() {
   renderControls();
 }
 
-// Where the feed starts drawing for the last `n` turns: { index into s.events, hidden: turns left out }.
+// Where the feed starts drawing for the last `n` turns. A Codex history event may contain many turns.
 // Never after a question or approval still waiting for an answer (its card must be there to answer it).
 const FEED_TURNS = 60, FEED_MORE = 100;
 function feedStart(s, n) {
-  const starts = [], open = new Map();
+  const starts = [], open = new Map(), codexOpen = new Set();
+  let total = 0;
   s.events.forEach((e, i) => {
-    if (e.kind === 'notify' || (e.kind === 'user_text' && !isCommand(e.text))) starts.push(i);
+    if (e.kind === 'codex_history' || e.kind === 'codex_reset') {
+      const count = e.turns?.length || 0;
+      if (count) starts.push({ index: i, count });
+      total += count;
+    } else if (e.kind === 'notify' || (e.kind === 'user_text' && !isCommand(e.text))) {
+      starts.push({ index: i, count: 1 });
+      total++;
+    }
     else if (e.kind === 'approval') open.set(e.rid, i);
     else if (e.kind === 'approval_done') open.delete(e.rid);
+    else if (e.kind === 'codex_approval') codexOpen.add(e.rid);
+    else if (e.kind === 'codex_approval_done') codexOpen.delete(e.rid);
   });
-  if (starts.length <= n) return { index: 0, hidden: 0 };
-  let k = starts.length - n;
+  if (total <= n || codexOpen.size) return { index: 0, hidden: 0 };
   const waiting = Math.min(...open.values());
-  while (k > 0 && starts[k] > waiting) k--;
-  return k > 0 ? { index: starts[k], hidden: k } : { index: 0, hidden: 0 };
+  const hidden = total - n;
+  let skipped = 0, cutoff;
+  for (const { index, count } of starts) {
+    if (index > waiting || skipped > hidden) break;
+    const offset = Math.min(hidden - skipped, count - 1);
+    cutoff = { index, offset, hidden: skipped + offset };
+    skipped += count;
+  }
+  return cutoff?.hidden ? cutoff : { index: 0, hidden: 0 };
 }
 // More of the earlier conversation, keeping the turn that was first on screen where it was. It is found
 // counted from the end (a transcript's turns, a detached session's, have no seq to find it by).

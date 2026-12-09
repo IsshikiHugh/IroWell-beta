@@ -44,6 +44,31 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
       const t = turn(); t.codexId = id; turns.set(id, t);
     } else if (item?.type === 'userMessage') {
       turns.get(id).sec.querySelector('.turn-q-text').textContent = item.content.filter(x => x.type === 'text').map(x => x.text).join('\n');
+// Keep the first fragment's position in the replay, but render the accumulated text once
+// per run of deltas for an item. A snapshot of that item starts a new run.
+export function codexReplay(events, from) {
+  const fragments = new Map(), replay = [];
+  for (let i = from; i < events.length; i++) {
+    const e = events[i];
+    if (e.kind === 'codex_delta') {
+      const key = e.itemId;
+      const fragment = fragments.get(key);
+      if (fragment?.method === e.method) {
+        fragment.delta += e.delta;
+        continue;
+      }
+      const copy = { ...e };
+      fragments.set(key, copy);
+      replay.push(copy);
+      continue;
+    }
+    if (e.kind === 'codex_item') fragments.delete(e.item.id);
+    if (e.kind === 'codex_turn') fragments.clear();
+    replay.push(e);
+  }
+  return replay;
+}
+
     }
     return turns.get(id);
   }
