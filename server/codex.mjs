@@ -50,6 +50,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     return prompt ? `${prompt}\n\n(In this session the \`irowell:*\` skills are the skills in ${skillsDir}, listed by their names without the \`irowell:\` prefix.)` : UI_INSTRUCTIONS;
   };
   const starting = new Map(), nonces = new Map(), closing = new Map(), children = new Map();
+  const dropped = new Map(); // (threads let go of without waiting for Codex to unload them: their leases go when it does)
   const requestKey = id => `${process.pid}:${id}`;
   let loginId = null, changingAccount = false, account = null, limits = null;
   const own = () => [...sessions.values()].filter(s => s.engine === 'codex');
@@ -237,7 +238,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     if (method === 'account/updated') { account = null; partial('', { op: 'codex-account' }); return; }
     if (method === 'account/rateLimits/updated') { limits = p; partial('', { op: 'codex-limits', limits }); return; }
     if (method === 'thread/started' && p.thread.parentThreadId) { children.set(p.thread.id, children.get(p.thread.parentThreadId) || p.thread.parentThreadId); return; }
-    if (method === 'thread/closed') { closing.get(p.threadId)?.(); children.delete(p.threadId); return; }
+    if (method === 'thread/closed') { closing.get(p.threadId)?.(); dropped.get(p.threadId)?.(); children.delete(p.threadId); return; }
     const child = children.get(p.threadId);
     const s = find(child || p.threadId);
     if (!s) return;
@@ -287,14 +288,21 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     changingAccount = false; loginId = null;
     children.clear();
     for (const id of [...leases]) unclaim(id);
-    for (const done of closing.values()) done();
-    closing.clear();
+    for (const done of [...closing.values(), ...dropped.values()]) done();
+    closing.clear(); dropped.clear();
     for (const s of own().filter(s => !s.closed)) {
       clearApprovals(s); s.recovering = true; s.turnId = null; s.onStopped?.();
       event(s, { kind: 'error', text: `${why}. Reattach to read the saved conversation; no input was resent.` });
       state(s, 'ended'); s.closed = true; s.finished(); save(s);
     }
   });
+  async function drop(s) {
+    const id = s.nativeSessionId;
+    clearApprovals(s);
+    if (leases.has(id)) dropped.set(id, () => { dropped.delete(id); unclaim(id); });
+    const r = await rpc.call('thread/unsubscribe', { threadId: id });
+    if (r.status === 'notLoaded') dropped.get(id)?.();
+  }
   async function release(s) {
     if (s.turnId || s.pending.size || s.starting || s.outbox.length || s.releasing) return false;
     s.releasing = true;
@@ -315,7 +323,10 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       return ok;
     } finally { clearTimeout(timer); closing.delete(s.nativeSessionId); s.releasing = false; }
   }
-  async function close(s) {
+  // Ends the session here. unload: wait until Codex has unloaded the thread (another runtime may take it over next);
+  // without, it is only unsubscribed (archived: nobody takes it over), as Codex unloads an idle thread only about a
+  // minute after its last subscriber leaves, and its lease goes then.
+  async function close(s, { unload = true } = {}) {
     s.detaching = true;
     let timer;
     try {
@@ -329,7 +340,8 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       }
       if (s.closed) return;
       await rpc.call('thread/backgroundTerminals/clean', { threadId: s.nativeSessionId });
-      if (!await release(s)) throw new Error('Codex still has background work; the session remains attached.');
+      if (!unload) await drop(s);
+      else if (!await release(s)) throw new Error('Codex still has background work; the session remains attached.');
       s.closed = true; state(s, 'ended'); s.finished(); event(s, { kind: 'closed' });
     } finally { clearTimeout(timer); delete s.onStopped; s.detaching = false; }
   }
@@ -438,7 +450,9 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const [result, { config }] = await Promise.all([rpc.call('account/read'), rpc.call('config/read', { cwd })]);
       const provider = providerInfo(config);
       account = result.account;
-      limits = provider.id === 'openai' && account?.type === 'chatgpt' ? await rpc.call('account/rateLimits/read').catch(() => null) : null;
+      // (asked whatever the provider: a provider defined in config.toml may still run on the host's ChatGPT login,
+      // e.g. a local proxy, and account/read then says no account; without a ChatGPT login Codex answers an error)
+      limits = await rpc.call('account/rateLimits/read').catch(() => null);
       return { account, limits, provider, requiresOpenaiAuth: result.requiresOpenaiAuth, home, ...installation.status() };
     },
     codexImage(_c, { path: file }) {
@@ -495,7 +509,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     close: (_c, { sid }) => close(requireSession(sid)),
     async archive(_c, args) {
       const s = sessions.get(args.sid) || { ...read(recordPath(args.nativeSessionId)), id: args.sid, nativeSessionId: args.nativeSessionId };
-      if (s.pending && !s.closed) await close(s);
+      if (s.pending && !s.closed) await close(s, { unload: false });
       closeShells(args.sid);
       save(s, { hidden: true }); event(s, { kind: 'archived' });
     },

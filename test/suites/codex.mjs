@@ -96,7 +96,6 @@ try {
  await page.click('#codexAccount');await page.getByText('fixture@example.invalid',{exact:false}).waitFor();
  check((await page.locator('body').innerText()).includes('25% used'),'subscription limits from account endpoint');
  await page.keyboard.press('Escape');
- const quotaReads=wire().filter(x=>x.method==='account/rateLimits/read').length;
  for(const [mode,auth] of [['env','Authentication: environment variable GATEWAY_API_KEY'],['key','Native Codex credential: API key'],['chatgpt','Native Codex credential: ChatGPT']]) {
    fs.writeFileSync(path.join(state,'provider-mode'),mode);
    await page.reload();await page.locator('.sess').filter({hasText:'approve'}).first().click();
@@ -105,10 +104,12 @@ try {
    check((await page.locator('body').innerText()).includes(auth)&&!(await page.locator('body').innerText()).includes('Not signed in'),'custom '+mode+' authentication is separate from provider status');
    await page.getByText('API endpoint: https://gateway.example.invalid/v1',{exact:true}).waitFor();
    const info=await ask('engineAccount',{cwd:work});
-   check(info.provider.id==='custom'&&!JSON.stringify(info).includes('fixture-secret')&&!info.limits,'custom provider exposes display fields without secrets or subscription quota');
+   check(info.provider.id==='custom'&&!JSON.stringify(info).includes('fixture-secret'),'custom provider exposes display fields without secrets');
+   // (a provider of config.toml may run on the host's ChatGPT login, a local proxy say, though account/read names no account)
+   const text=await page.locator('body').innerText(),quota=mode!=='key';
+   check(!!info.limits===quota&&text.includes('25% used')===quota&&text.includes('managed by your provider')===!quota,`custom ${mode}: the ChatGPT login's limits show when Codex has them (${text.includes('25% used')})`);
    await page.keyboard.press('Escape');
  }
- check(wire().filter(x=>x.method==='account/rateLimits/read').length===quotaReads,'custom providers never query ChatGPT subscription limits');
  fs.rmSync(path.join(state,'provider-mode'));
  await page.click('#codexPermissions + .dd-btn');
  check(await page.locator('.dd-menu .dd-item.disabled').filter({hasText:'Full access'}).count()===1,'policy-forbidden full access is disabled in the shared menu');
@@ -163,6 +164,10 @@ try {
  fs.writeFileSync(path.join(state,'block-unload'),'');
  const held=await cmd({type:'close',sid:A});
  check(!!held.error && T.state(A)!=='ended','unload timeout keeps the existing runtime attached');
+ // Archived (/clear): let go of at once, though Codex unloads an idle thread only about a minute later.
+ {const B=(await ask('new',{cwd:work,text:'archive me'})).sid;await until(()=>T.state(B)==='idle',5000,'session to archive answers');
+  const t0=Date.now(),r=await cmd({type:'archive',sid:B});
+  check(!r.error&&Date.now()-t0<5000&&T.state(B)==='ended',`archiving does not wait for Codex to unload the thread (${r.error||Date.now()-t0+' ms'})`);}
  fs.rmSync(path.join(state,'block-unload'));
  const before=turns(A).length;
  await ask('send',{sid:A,text:'after upgrade',messageId:'after-upgrade'});await until(()=>turns(A).length>before,5000,'same sid sends after upgrade');
