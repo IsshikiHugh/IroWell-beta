@@ -1,6 +1,6 @@
 ---
 name: session-context
-description: Bring in context from another Claude Code session (another folder, another conversation, or another server the user's IroWell is connected to) by having a subagent, or a reader on that server, read its transcript and report only what is needed. Use when the user asks what another session did, decided, found or is doing, or wants its results, numbers, paths or conclusions brought into this one ("看看那个 session", "check what the training session found", "pull the context from the paper session"). A session id in the user's message means a session too, even with no word "session" beside it: a UUID like 4f1e9a2b-7c3d-4e8f-9a1b-2c3d4e5f6a7b, or its first 8 hex characters like 4f1e9a2b ("4f1e9a2b 里那个结论", "参考 4f1e9a2b-7c3d…").
+description: Bring in context from another Claude or Codex session (another folder, another conversation, or another server the user's IroWell is connected to) by having a subagent, or a reader on that server, read its transcript and report only what is needed. Use when the user asks what another session did, decided, found or is doing, or wants its results, numbers, paths or conclusions brought into this one ("看看那个 session", "check what the training session found", "pull the context from the paper session"). A session id in the user's message means a session too, even with no word "session" beside it: a UUID like 4f1e9a2b-7c3d-4e8f-9a1b-2c3d4e5f6a7b, or its first 8 hex characters like 4f1e9a2b ("4f1e9a2b 里那个结论", "参考 4f1e9a2b-7c3d…").
 ---
 
 # Context from another session
@@ -25,7 +25,7 @@ Ask the user only when they can't mean any single session and the brief can't sa
 Call the Agent tool (`general-purpose`) with a prompt built from the template below. Fill in the brief, and give `sessions.mjs` (next to this file, in this skill's base directory) as an absolute path.
 
 ```
-Read another Claude Code session's transcript and report what this brief asks for. Read only: change no files, run nothing but the reader below and read-only commands.
+Read another Claude or Codex session's transcript and report what this brief asks for. Read only: change no files, run nothing but the reader below and read-only commands.
 
 Brief
 - Target: <...>
@@ -37,7 +37,7 @@ Reader: node <abs path>/sessions.mjs
   outline <id>                         one line per turn: time, request, tool count, start of the answer
   show <id> [--turns A-B | --last N] [--tools none|brief|full]
   grep <id> <regex>                    matching lines with turn numbers
-Another host: ssh <host> "\$SHELL -lc 'node --input-type=module - <args>'" < <abs path>/sessions.mjs
+For Codex, run the installed script on the host with its IroWell daemon. For Claude without IroWell on another host: ssh <host> "\$SHELL -lc 'node --input-type=module - <args>'" < <abs path>/sessions.mjs
 
 Steps
 1. If the target gives a session id or the start of one, use it as it is with outline (any unique start works). Otherwise find the session with list (try the folder or title words). If several fit, choose by the brief and name the others in the report.

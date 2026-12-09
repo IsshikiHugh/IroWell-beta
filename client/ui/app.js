@@ -274,7 +274,7 @@ function onStream(d) {
     else if (d.target && pickerOpen()?.dataset.required) closePicker();
     // Only as it comes up: a status comes for every step of a deploy, a port change and more, and the
     // progress list drawn again would drop an item being reworded or dragged.
-    if (d.up && !was) { recheckBtw(); setTimeout(loadOverview, 500); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadAway(); loadForward(); }
+    if (d.up && !was) { recheckBtw(); setTimeout(loadOverview, 500); loadFolders(); loadLimits(); codexLimitsRead = null; loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadAway(); loadForward(); }
     // (the log replayed meanwhile: the open session is drawn now, once, from its last turns)
     if (replaying) { replaying = false; if (current && sessions[current]) opened(current); else renderFeed(); }
   } else if (d.type === 'seen') {
@@ -291,7 +291,15 @@ function onStream(d) {
     else if (d.op === 'settings') gotSettings(d.settings);
     else if (d.op === 'btw' || d.op === 'btw-done') btwPartial(d);
     else if (d.op === 'login') loginEnded(d);
-    else if (d.op?.startsWith('codex-')) codexControls.onPartial(d);
+    else if (d.op?.startsWith('codex-')) {
+      if (d.op === 'codex-limits' || d.op === 'codex-account' || d.op === 'codex-login') {
+        codexLimitsRead = null;
+        codexLimits = d.limits || null;
+        if (!codexLimits && sessions[current]?.engine === 'codex') loadCodexLimits();
+        renderUsageCard();
+      }
+      codexControls.onPartial(d);
+    }
     else if (d.op === 'shell' || d.op === 'shells') shell.onPartial(d);
     else if (d.op === 'progress') progress.onPartial(d);
     else if (d.op === 'todo') todo.onPartial(d);
@@ -442,7 +450,7 @@ function forgetServer() {
   current = null; restoreSid = null; restoreClaude = null; wantNonce = null; wantDraft = null;
   lastSeq = 0; folders = null; foldersGen++; remoteHome = null; skew = 0;
   modelList = []; defaultModel = ''; modelsAsked = null; $('model').length = 1; appSettings = null;
-  lastLimits = null; lastLimitsAt = 0; lastForecast = null;
+  lastLimits = null; lastLimitsAt = 0; lastForecast = null; codexLimits = null; codexLimitsRead = null;
   // Away and forward mode are the old server's: until the new one says otherwise (loadAway, loadForward), none. Kept,
   // the page stayed dimmed over a server that never came up, its picker and Start server under the dim.
   away = null; forward = null; beforeAway = null; awaitingReport = null;
@@ -945,13 +953,13 @@ function sessionRow(sid, s) {
   row.onclick = () => select(sid);
   row.onkeydown = (ev) => { if (ev.target === row && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); row.onclick(); } };
   row.oncontextmenu = (ev) => { ev.preventDefault(); if (!s.pending) sessionMenu(sid, pointer(ev)); };
-  if (awayPicking && !s.own && s.claudeSessionId && alive(s)) {
+  if (awayPicking && !s.own && nativeId(s) && alive(s)) {
     const box = h('input', 'box');
     box.type = 'checkbox';
-    box.checked = !!away?.on && away.sessions.some((x) => x.cid === s.claudeSessionId);
+    box.checked = !!away?.on && away.sessions.some((x) => x.cid === nativeId(s));
     box.setAttribute('aria-label', `Watch "${s.title}" while away`);
     box.onclick = (ev) => ev.stopPropagation();
-    box.onchange = () => { row.classList.toggle('picked', box.checked); awayPick(s.claudeSessionId, box.checked); };
+    box.onchange = () => { row.classList.toggle('picked', box.checked); awayPick(nativeId(s), box.checked); };
     row.classList.toggle('picked', box.checked);
     t.prepend(box);
     row.onclick = () => { box.checked = !box.checked; box.onchange(); };
@@ -1166,7 +1174,7 @@ let forward = null; // the server's: { sessions: [{ cid, sid, uid, since }], sla
 let fwdBack = null, fwdLogo = null;
 // (Slack's mark, from send's own icon, for the messages sent from Slack: style.css, .turn-q-slack)
 document.documentElement.style.setProperty('--slack-mask', `url("data:image/svg+xml,${encodeURIComponent($('send').querySelector('.ic-slack').outerHTML.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" '))}")`);
-const forwarded = (s) => !!(s?.claudeSessionId && !s.draft && forward?.sessions.some((x) => x.cid === s.claudeSessionId));
+const forwarded = (s) => !!(nativeId(s) && !s.draft && forward?.sessions.some((x) => x.cid === nativeId(s)));
 async function loadForward() {
   const f = await call('forwardState', {}, { quiet: true });
   if (f) gotForward(f);
@@ -1179,7 +1187,7 @@ function gotForward(f) {
 // Whether send held now turns forward mode on or off: a session of yours that has started (detached: it is reattached first).
 function canForward() {
   const s = sessions[current];
-  return !!(connected && forward && s && !s.draft && !s.own && !s.pending && s.claudeSessionId);
+  return !!(connected && forward && s && !s.draft && !s.own && !s.pending && nativeId(s));
 }
 function renderForward(s, live) {
   const on = forwarded(s);
@@ -1205,7 +1213,7 @@ async function toggleForward() {
   let sid = current;
   const s = sessions[sid];
   if (!canForward()) return;
-  if (forwarded(s)) return void gotForwardOr(await call('forwardStop', { cid: s.claudeSessionId }));
+  if (forwarded(s)) return void gotForwardOr(await call('forwardStop', { cid: nativeId(s) }));
   if (!forward.slack.set) await loadForward(); // (set up since the page last heard)
   if (!forward.slack.set) {
     tell('Set up Slack first: Settings → Slack');
@@ -2329,12 +2337,47 @@ function usageMeter(el, label, pct, extra, title, elapsed, level) {
   el.append(top, bar, time);
   el.title = [title, extra && `resets in ${extra}`].filter(Boolean).join('\n');
 }
+let codexLimits = null, codexLimitsRead = null;
+function loadCodexLimits() {
+  if (codexLimitsRead || !connected) return;
+  const read = call('codexLimits', {}, { quiet: true });
+  codexLimitsRead = read;
+  read.then(limits => {
+    if (codexLimitsRead !== read) return;
+    codexLimits = limits;
+    renderUsageCard();
+  });
+}
 const FIVE_MS = 5 * 3600e3, WEEK_MS = 7 * 86400e3;
 function renderUsageCard() {
   const s = sessions[current];
   const codex = s?.engine === 'codex';
   $('usageBtn').querySelector('.uc-head > span').textContent = codex ? 'Codex usage' : 'Claude usage';
-  if (codex) { $('sb-5h').textContent = 'Provider and account'; $('sb-7d').replaceChildren(); return; }
+  if (codex) {
+    if (!codexLimits) loadCodexLimits();
+    const limits = codexLimits?.rateLimitsByLimitId?.codex || codexLimits?.rateLimits;
+    const windows = [limits?.primary, limits?.secondary].filter(w => w && Number.isFinite(w.usedPercent));
+    for (const [index, id] of ['sb-5h', 'sb-7d'].entries()) {
+      const el = $(id), window = windows[index];
+      el.hidden = index > 0 && !window;
+      if (!window) {
+        el.className = 'uc-meter';
+        el.textContent = 'Provider and account';
+        el.title = '';
+        continue;
+      }
+      const minutes = window.windowDurationMins;
+      const label = minutes === 10080 ? 'Weekly' : minutes >= 60 && minutes % 60 === 0 ? minutes / 60 + '-hour window'
+        : minutes ? minutes + '-minute window' : index ? 'Secondary limit' : 'Primary limit';
+      const duration = minutes * 60_000;
+      const reset = Number.isFinite(window.resetsAt) ? new Date(window.resetsAt * 1000) : null;
+      const w = windowNow({ pct: window.usedPercent, resets: reset }, clockNow);
+      usageMeter(el, label, w.pct, countdown(w.resets, duration >= WEEK_MS), label,
+        duration ? windowElapsed(w.resets, duration) : null, limitLevel(w, duration, { now: clockNow }));
+    }
+    return;
+  }
+  $('sb-7d').hidden = false;
   // A server from before the account-wide level (no `limits` call) leaves the open session's numbers.
   const limits = lastLimits || s?.stats?.limits;
   // (a window whose reset time has passed is over: nothing used in it yet, until a new number arrives)

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Read other Claude Code sessions' transcripts (~/.claude/projects/<project>/<id>.jsonl) as plain text.
+// Read other Claude or Codex sessions as plain text.
 // No dependencies: on another host run it as  ssh <host> "\$SHELL -lc 'node --input-type=module - list'" < sessions.mjs
 //
 //   list [filter] [--limit N]         sessions, most recently active first (filter: id, folder or title)
@@ -15,7 +15,7 @@ import path from 'node:path';
 
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const IRO_DIR = process.env.IRO_DIR || path.join(os.homedir(), '.iro-coding');
-const SELF = process.env.CLAUDE_CODE_SESSION_ID || '';
+const SELF = process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_THREAD_ID || '';
 
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 const oneLine = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
@@ -104,9 +104,32 @@ function promptText(content) {
   return text;
 }
 
-function resolve(prefix) {
+async function codexRead(type, args) {
+  // The standalone SSH reader still works for Claude without an IroWell daemon.
+  if (!import.meta.url.startsWith('file:') || !fs.existsSync(path.join(IRO_DIR, 'daemon.sock'))) return null;
+  const { ask } = await import('../daemon.mjs');
+  let page;
+  await ask([{ type, ...args }], { ms: 30_000, unreachable: why => 'Cannot reach IroWell: ' + why,
+    onReply: reply => { if (reply.error == null) page = reply.data; } });
+  return page;
+}
+
+async function codexSessions() {
+  const found = [];
+  let cursor;
+  do {
+    const page = await codexRead('codexContextList', { cursor });
+    if (!page) break;
+    for (const row of page.data) found.push({ ...row, id: row.nativeSessionId, mtime: row.lastModified, codex: true });
+    cursor = page.nextCursor;
+  } while (cursor);
+  return found;
+}
+
+async function resolve(prefix) {
   if (!prefix) die('Give a session id (see `list`)');
-  const hits = transcripts().filter((t) => t.id.startsWith(prefix));
+  const hits = transcripts().filter(t => t.id.startsWith(prefix));
+  if (!hits.length) hits.push(...(await codexSessions()).filter(t => t.id.startsWith(prefix)));
   if (!hits.length) die(`No session id starts with "${prefix}"`);
   if (hits.length > 1) die(`"${prefix}" matches ${hits.length} sessions: ${hits.map((t) => t.id).join(', ')}`);
   return hits[0];
@@ -114,7 +137,18 @@ function resolve(prefix) {
 
 // The conversation as the session sees it: the chain of parentUuid links back from its last message
 // (a rewind or a branch leaves abandoned entries in the file), through compactions (logicalParentUuid).
-function conversation(t) {
+async function conversation(t) {
+  if (t.codex) {
+    const pages = [];
+    let cursor;
+    do {
+      const page = await codexRead('codexContextTurns', { nativeSessionId: t.id, cursor });
+      if (!page) die('Codex history is unavailable for ' + t.id);
+      pages.unshift(page.turns);
+      cursor = page.cursor;
+    } while (cursor);
+    return pages.flat().map((turn, i) => ({ ...turn, n: i + 1 }));
+  }
   const byId = new Map();
   let last;
   for (const l of fs.readFileSync(t.file, 'utf8').split('\n')) {
@@ -212,20 +246,20 @@ if (cmd === 'list') {
   const q = (args[0] || '').toLowerCase();
   const ui = uiTitles();
   const rows = [];
-  for (const t of transcripts().sort((a, b) => b.mtime - a.mtime)) {
+  for (const t of [...transcripts(), ...await codexSessions()].sort((a, b) => b.mtime - a.mtime)) {
     let m;
-    try { m = peekMeta(t.file, t.size); } catch { continue; } // unreadable (EACCES, EIO): skipped
+    try { m = t.codex ? t : peekMeta(t.file, t.size); } catch { continue; } // unreadable (EACCES, EIO): skipped
     if (!m.first && !m.title) continue; // nothing was ever said in it
     const title = ui.get(t.id)?.title || m.title || m.first;
     const cwd = m.cwd || ui.get(t.id)?.cwd || '?';
     if (q && ![t.id, cwd, title, m.first].some((x) => String(x || '').toLowerCase().includes(q))) continue;
-    rows.push(`${t.id}  ${ago(t.mtime).padEnd(8)} ${sourceOf(t.id, m.entry).padEnd(8)} ${cwd}\n    ${oneLine(title, 110)}${t.id === SELF ? '   ← this session' : ''}`);
+    rows.push(`${t.id}  ${ago(t.mtime).padEnd(8)} ${(t.codex ? 'Codex' : sourceOf(t.id, m.entry)).padEnd(8)} ${cwd}\n    ${oneLine(title, 110)}${t.id === SELF ? '   ← this session' : ''}`);
     if (rows.length >= limit) break;
   }
   console.log(rows.length ? rows.join('\n') : 'No sessions match.');
 } else if (cmd === 'outline') {
-  const t = resolve(args[0]);
-  const all = conversation(t);
+  const t = await resolve(args[0]);
+  const all = await conversation(t);
   console.log(`${t.id} · ${all.length} turns · last written ${stamp(t.mtime)} (${ago(t.mtime)})\n`);
   for (const x of all) {
     const tools = x.items.filter((i) => i.kind === 'tool').length;
@@ -236,8 +270,8 @@ if (cmd === 'list') {
   const tools = flag(args, '--tools', 'brief');
   const range = flag(args, '--turns');
   const lastN = Number(flag(args, '--last', 3));
-  const t = resolve(args[0]);
-  const all = conversation(t);
+  const t = await resolve(args[0]);
+  const all = await conversation(t);
   let pick;
   if (range) {
     const [a, b = a] = range.split('-').map(Number);
@@ -246,11 +280,11 @@ if (cmd === 'list') {
   console.log(`${t.id} · turns ${pick[0]?.n ?? '-'}–${pick.at(-1)?.n ?? '-'} of ${all.length} · last written ${stamp(t.mtime)} (${ago(t.mtime)})\n`);
   console.log(pick.map((x) => render(x, tools)).join('\n\n'));
 } else if (cmd === 'grep') {
-  const t = resolve(args[0]);
+  const t = await resolve(args[0]);
   if (!args[1]) die('Give a regex to search for');
   const re = new RegExp(args[1], 'i');
   let hits = 0;
-  scan: for (const x of conversation(t)) {
+  scan: for (const x of await conversation(t)) {
     const lines = render(x, 'full').split('\n').filter((l) => re.test(l));
     for (const l of lines) { console.log(`#${x.n}  ${oneLine(l, 240)}`); if (++hits >= 200) break scan; }
   }

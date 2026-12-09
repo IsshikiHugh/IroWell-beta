@@ -25,6 +25,7 @@
 // `summaryModel`), and what was decided, waited for, refused. From it, the report when the user is back (a Markdown file).
 // It runs in the main daemon only: a retiring one (an update) leaves it to the new one, which sees the old
 // one's events relayed and acts through the same commands as a page (call(): forwarded there).
+import { codexTurnItems, isTurnEnd, sessionIdOf, turnStatus } from './shared.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -157,7 +158,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   const work = new Map();
   const settledRids = new Set(); // the requests whose Slack message was settled lately (a late click on one is no news)
   const said = []; // what the user wrote on Slack: { t, text } (for every watched session)
-  const blockedOf = new Map(); // sid -> what was refused since its last turn summary (the next one says what Claude did instead)
+  const blockedOf = new Map(); // sid -> what was refused since its last turn summary (the next one says what the session did instead)
   const rowOf = (sid) => rows.get(sid) || rows.set(sid, { cid: null, mode: undefined, title: '', cwd: '', closed: false }).get(sid);
   const watched = (cid) => !!(state.on && cid && state.sessions[cid]);
   const acting = () => state.on && !retiring();
@@ -173,11 +174,11 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     const r = rowOf(e.sid);
     switch (e.kind) {
       case 'created':
-        Object.assign(r, { cid: e.claudeSessionId || r.cid, mode: e.mode, title: e.title || r.title, cwd: e.cwd || r.cwd, closed: false, own: e.own });
+        Object.assign(r, { cid: sessionIdOf(e) || r.cid, engine: e.engine || 'claude', mode: e.mode, title: e.title || r.title, cwd: e.cwd || r.cwd, closed: false, own: e.own });
         if (e.own === 'away' && acting() && !replay) later(() => { for (const x of state.posts) emit(e.sid, { kind: 'away_post', ...x }); }); // (what Slack got before it started)
         break;
       case 'init':
-        r.cid = e.claudeSessionId || r.cid;
+        r.cid = sessionIdOf(e) || r.cid;
         r.mode = e.mode;
         if (r.own === 'away' && r.cid && state.agent?.cid !== r.cid) { state.agent = { cid: r.cid }; save(); }
         if (watched(r.cid)) later(() => toAuto(e.sid)); // (a watched session reattached, or taken over in an update)
@@ -215,9 +216,10 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
         break;
       }
       case 'msg':
+      case 'codex_turn':
         if (replay) break;
-        if (e.msg.type === 'result' && watched(r.cid) && acting()) later(() => { summarize(e); turnEnded(e); });
-        if (e.msg.type === 'result' && r.own === 'away') later(() => { agentSaid(e); agentDone(e); });
+        if (isTurnEnd(e) && watched(r.cid) && acting()) later(() => { summarize(e); turnEnded(e); });
+        if (e.msg?.type === 'result' && r.own === 'away') later(() => { agentSaid(e); agentDone(e); });
         break;
       case 'error':
         if (watched(r.cid) && !replay) note({ type: 'error', sid: e.sid, cid: r.cid, title: r.title, text: String(e.text || '').slice(0, 1000) });
@@ -235,7 +237,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   async function toAuto(sid) {
     const r = rows.get(sid);
     const w = r && state.sessions[r.cid];
-    if (!w || !acting() || r.closed || !TO_AUTO.has(r.mode) || w.autoFailed) return;
+    if (!w || !acting() || r.closed || r.engine === 'codex' || !TO_AUTO.has(r.mode) || w.autoFailed) return;
     const before = r.mode;
     try {
       await call({ type: 'setMode', sid, mode: 'auto' });
@@ -278,7 +280,8 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   function turnEnded(end, before = false) {
     const r = rows.get(end.sid);
     if (!r || !watched(r.cid) || !acting()) return;
-    const how = (end.msg.subtype === 'success' ? '' : ` (${end.msg.subtype})`) + (before ? ', before you were given it' : '');
+    const status = turnStatus(end);
+    const how = (status === 'success' ? '' : ` (${status})`) + (before ? ', before you were given it' : '');
     tellAgent(`Session ${tag(r.cid)} ended its turn${how}. Its last message:\n${lastText(end).slice(-8000) || '(no text)'}`).catch((e) => log('away: the agent cannot take it', e.message));
   }
   const requestText = (a) => (a.kind === 'question' ? `a question (request ${a.rid}):\n${JSON.stringify(a.input?.questions || [], null, 1).slice(0, 12000)}`
@@ -379,7 +382,9 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   // The user's messages to the session (every row of it: a reattach replays the earlier ones), newest last.
   function userWords(cid, sid) {
     const sids = new Set([sid, ...[...rows].filter(([, r]) => cid && r.cid === cid).map(([x]) => x)]);
-    const texts = events.filter((e) => e.kind === 'user_text' && sids.has(e.sid) && typeof e.text === 'string' && e.text.trim()).map((e) => e.text);
+    const texts = events.filter(e => sids.has(e.sid) && (e.kind === 'user_text' || e.kind === 'codex_turn'))
+      .map(e => e.kind === 'user_text' ? e.engine !== 'codex' && e.text : (e.summary || codexTurnItems(e.turn.items)).prompt)
+      .filter(text => typeof text === 'string' && text.trim());
     // and what they wrote on Slack while away (in this session's thread, or to all of them)
     for (const x of said) if (x.t >= state.since && (!x.cid || x.cid === cid)) texts.push(x.text);
     const out = [];
@@ -440,6 +445,11 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   }
   // The turn that ended with result event `end`: what started it, the tools it ran, Claude's words in it.
   function turnOf(end) {
+    if (end.kind === 'codex_turn') {
+      const turn = end.summary || codexTurnItems(end.turn.items);
+      return { asked: turn.prompt ? ['The user: ' + turn.prompt] : [], tools: turn.tools.map(toolLine),
+        said: turn.replies.map(reply => reply.text).join('\n'), start: end.turn.startedAt ? end.turn.startedAt * 1000 : end.ts };
+    }
     const evs = events.filter((e) => e.sid === end.sid);
     const i = evs.indexOf(end);
     let j = i - 1;
@@ -458,16 +468,15 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     const lang = languageOf(userWords(r.cid, end.sid).slice(-3));
     const refused = (blockedOf.get(end.sid) || []).splice(0);
     const prompt = `Below is one turn of a coding session that ran while its user was away. In "summary", say in one to three short lines `
-      + `what happened: what was done (files, commands, results) and what failed or is left. Facts only. Write it in ${lang}.${refused.length ? ' Some requests were refused during the turn (listed below): in "instead", say in one line what Claude did instead of each, or that it stopped.' : ''}\n`
+      + `what happened: what was done (files, commands, results) and what failed or is left. Facts only. Write it in ${lang}.${refused.length ? ' Some requests were refused during the turn (listed below): in "instead", say in one line what the session did instead of each, or that it stopped.' : ''}\n`
       + `Reply with one JSON object: {"summary": "..."${refused.length ? ', "instead": "..."' : ''}}\n\n`
-      + `## What started the turn\n${t.asked.join('\n').slice(-4000) || '(Claude went on by itself)'}\n\n`
+      + `## What started the turn\n${t.asked.join('\n').slice(-4000) || '(the session went on by itself)'}\n\n`
       + `## Tools it ran (${t.tools.length})\n${t.tools.slice(-60).join('\n') || '(none)'}\n\n`
-      + `## What Claude wrote\n${t.said.slice(-6000) || '(nothing)'}`
+      + `## What the session wrote\n${t.said.slice(-6000) || '(nothing)'}`
       + (refused.length ? `\n\n## Refused\n${refused.map((b) => `- ${b.tool}: ${JSON.stringify(b.input || {}).slice(0, 300)}${b.by === 'timeout' ? ' (the user did not answer in time)' : ' (the auto-mode classifier)'}`).join('\n')}` : '');
     let v = null;
     try { v = jsonIn(await summaries(() => askModel(summaryModel, prompt, 120_000, 'IRO_TEST_AWAY_SUMMARY'))); } catch (e) { log('away: turn summary', e.message); }
-    const res = end.msg;
-    note({ type: 'turn', sid: end.sid, cid: r.cid, title: r.title, start: t.start, ok: res.subtype === 'success', tools: t.tools.length,
+    note({ type: 'turn', sid: end.sid, cid: r.cid, title: r.title, start: t.start, ok: turnStatus(end) === 'success', tools: t.tools.length,
       summary: squash(v?.summary).slice(0, 1500) || squash(t.said).slice(-300) || '(no summary)',
       ...(refused.length ? { instead: squash(v?.instead).slice(0, 800) || undefined, blocked: refused.map((b) => b.id) } : {}) });
   }
@@ -509,8 +518,12 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     const out = [];
     for (const e of events) {
       if (!sids.has(e.sid) || e.ts >= since) continue;
-      if (e.kind === 'user_text') out.push(`The user: ${e.text}`);
-      else if (e.kind === 'msg' && e.msg.type === 'assistant' && !e.msg.parent_tool_use_id) {
+      if (e.kind === 'user_text' && e.engine !== 'codex') out.push(`The user: ${e.text}`);
+      else if (e.kind === 'codex_turn') {
+        const turn = e.summary || codexTurnItems(e.turn.items);
+        if (turn.prompt) out.push(`The user: ${turn.prompt}`);
+        if (turn.text) out.push(`Codex: ${turn.text}`);
+      } else if (e.kind === 'msg' && e.msg.type === 'assistant' && !e.msg.parent_tool_use_id) {
         const t = e.msg.message.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
         if (t.trim()) out.push(`Claude: ${t}`);
       }
@@ -915,8 +928,13 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     const out = [];
     for (const e of events) {
       if (!sids.has(e.sid)) continue;
-      if (e.kind === 'user_text') out.push(`User: ${e.text}`);
-      else if (e.kind === 'notify') out.push(`(report: ${e.title || ''})`);
+      if (e.kind === 'user_text' && e.engine !== 'codex') out.push(`User: ${e.text}`);
+      else if (e.kind === 'codex_turn') {
+        const turn = e.summary || codexTurnItems(e.turn.items);
+        if (turn.prompt) out.push('User: ' + turn.prompt);
+        for (const tool of turn.tools) out.push('  [' + toolLine(tool) + ']');
+        if (turn.text) out.push('Codex: ' + turn.text);
+      } else if (e.kind === 'notify') out.push(`(report: ${e.title || ''})`);
       else if (e.kind === 'msg' && e.msg.type === 'assistant' && !e.msg.parent_tool_use_id) {
         for (const b of e.msg.message.content) {
           if (b.type === 'text') out.push(`Claude: ${b.text}`);
@@ -931,7 +949,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     const text = (t) => ({ content: [{ type: 'text', text: String(t) }] });
     const session = z.string().describe('The session: its 4-character ID (K7Q2) when watched, else its id as `sessions` lists it');
     return createSdkMcpServer({ name: 'away', version: '1.0.0', tools: [
-      tool('sessions', 'The Claude Code sessions running on this machine: id, title, which are watched while the user is away, state, and the requests waiting for the user.', {}, async () => text(sessionsText())),
+      tool('sessions', 'The coding sessions running on this machine: id, title, which are watched while the user is away, state, and the requests waiting for the user.', {}, async () => text(sessionsText())),
       tool('session_log', 'What happened in a session since away mode went on: a summary of each turn, what was answered for the user, what waited for them, what was not allowed, problems.',
         { session, last: z.number().int().min(1).max(200).optional().describe('How many entries, newest last (default 40)') }, async ({ session: x, last }) => text(logText(cidOf(x), last))),
       tool('session_text', 'The recent conversation of a session: the user\'s messages, Claude\'s replies, and the tools it ran (one line each).',
@@ -1121,6 +1139,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   }
   // The last words of the turn that ended with `end` ('' when it wrote none: never an earlier turn's).
   const lastText = (end) => {
+    if (end.kind === 'codex_turn') return (end.summary || codexTurnItems(end.turn.items)).text;
     const evs = events.filter((e) => e.sid === end.sid && e.seq < end.seq && e.kind === 'msg');
     for (let i = evs.length - 1; i >= 0; i--) {
       const m = evs[i].msg;
@@ -1171,7 +1190,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     if (sid) later(() => toAuto(sid));
     // (idle already: its last turn's end goes to the agent, which sees whether it waits on the user)
     if (sid && rows.get(sid).state !== 'running' && rows.get(sid).state !== 'waiting') {
-      const end = events.findLast((e) => e.sid === sid && e.kind === 'msg' && e.msg.type === 'result');
+      const end = events.findLast((e) => e.sid === sid && isTurnEnd(e));
       if (end) later(() => turnEnded(end, true));
     }
     for (const a of open.values()) if (rows.get(a.sid)?.cid === cid) later(() => route(a.rid));

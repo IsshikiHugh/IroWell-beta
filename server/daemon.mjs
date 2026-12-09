@@ -17,7 +17,7 @@ import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 // The tests' stand-in for Claude Code (test/fakeclaude/claude.mjs): started in place of the real CLI, by every query.
 const FAKE_CLAUDE = process.env.IRO_FAKE_CLAUDE || '';
 const query = FAKE_CLAUDE ? (args) => sdkQuery({ ...args, options: { ...args.options, pathToClaudeCodeExecutable: FAKE_CLAUDE } }) : sdkQuery;
-import { CODE_FILES, fingerprint, lines, reading, olderReading, weekForecast } from './shared.mjs';
+import { CODE_FILES, conversationEvent, fingerprint, lines, reading, olderReading, weekForecast } from './shared.mjs';
 import { createAway } from './away.mjs';
 import { createForward } from './forward.mjs';
 import { machine } from './machine.mjs';
@@ -449,7 +449,7 @@ const subscribers = new Set(); // clients that have synced and get live events
 const taps = []; // what else reads every event as it is logged (away mode)
 // (`replay`: an event of the past logged again — a transcript's history, the previous daemon's log in an update —
 // not something happening now: it is read, never acted on)
-const tap = (e, replay = false) => { for (const t of taps) try { t(e, replay); } catch (err) { log('event tap', err); } };
+const tap = (raw, replay = false) => { const e = conversationEvent(raw); if (!e) return; for (const t of taps) try { t(e, replay); } catch (err) { log('event tap', err); } };
 
 const line = (obj) => JSON.stringify(obj) + '\n';
 // (lines: a 'data' listener that calls its function with each complete line, from ./shared.mjs)

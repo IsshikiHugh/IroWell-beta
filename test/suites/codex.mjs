@@ -67,6 +67,8 @@ try {
  await cmd({type:'setSettings',engine:'codex',defaults:{effort:null,permissions:null,approvalsReviewer:null}});
  check(await page.inputValue('#codexEffort')==='high','changing defaults leaves existing Codex sessions unchanged');
  check(native && native!=='tree-id','branch identity uses thread.id');
+ await page.locator('#sb-5h').getByText('25%', { exact: true }).waitFor();
+ check((await page.locator('#sb-5h').innerText()).includes('5-hour window') && await page.locator('#sb-7d').isHidden(), 'sidebar shows the Codex limit and omits the missing secondary window');
  await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button.active').waitFor();
  const fixed=await page.locator('.model-pop .mp-tabs button').evaluateAll(b=>b.map(x=>`${x.dataset.engine}:${x.classList.contains('active')}:${x.disabled}`));
  check(fixed.join()==='claude:false:true,codex:true:false',`a started session stays with its provider: the other tab is off (${fixed})`);

@@ -14,6 +14,7 @@
 // The session itself runs as it did (its permission mode, no time limits). A session forwarded is never watched by
 // away mode (./away.mjs), and the other way round. Detached, archived or exited: forwarding ends.
 // It shares away mode's Slack connection (`link`), and runs in the main daemon only, like away mode.
+import { codexTurnItems, sessionIdOf, turnStatus } from './shared.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -293,7 +294,7 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     if (a.kind === 'plan') return `🙋 *Plan*\n\`\`\`\n${slackText(String(i.plan ?? '').replace(/```/g, "'''"), 40000)}\n\`\`\`\n\n_Or reply with what to change._`;
     const one = i.command || i.file_path || i.notebook_path || i.url || i.pattern;
     return `🙋 *${slackText(a.tool, 80)}*${one ? ` \`${slackText(String(one).replace(/`/g, "'"), 600)}\`` : ''}${a.description ? `\n${slackText(a.description, 300)}` : ''}`
-      + '\n\n_Or reply with what Claude should do instead (that denies it)._';
+      + '\n\n_Or reply with what the session should do instead (that denies it)._';
   }
   function requestButtons(a) {
     const qs = a.input?.questions || [];
@@ -324,7 +325,7 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     save();
     return slot;
   }
-  function claudeSaid(cid, text) {
+  function sessionSaid(cid, text) {
     const { text: t, files } = toSlack(text);
     if (!t.trim()) return;
     const parts = chunks(t);
@@ -367,14 +368,16 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
   function turnEnded(cid, end) {
     const f = on(cid);
     if (!f) return;
-    const sub = end.msg.subtype;
+    const sub = turnStatus(end);
     if (sub === 'success' || f.trouble) { if (f.ph) { enqueue(cid, { op: 'delete', slot: f.ph }); f.ph = null; } }
-    else put(cid, `⚠️ Stopped: ${sub === 'error_max_turns' ? 'the turn limit was reached' : sub === 'error_max_budget_usd' ? 'the budget was used up' : 'an error'}${end.msg.result ? ` · ${slackText(String(end.msg.result), 300)}` : ''}`);
+    else put(cid, `⚠️ Stopped: ${sub === 'error_max_turns' ? 'the turn limit was reached' : sub === 'error_max_budget_usd' ? 'the budget was used up' : sub === 'interrupted' ? 'interrupted' : 'an error'}${end.msg?.result ? ` · ${slackText(String(end.msg?.result), 300)}` : ''}`);
     f.trouble = false;
     save();
   }
   // The text of a turn's last answer (the main session's), before the event `end`.
   const lastText = (sid, before = Infinity) => {
+    const native = events.findLast(e => e.sid === sid && e.seq < before && e.kind === 'codex_turn');
+    if (native) return (native.summary || codexTurnItems(native.turn.items)).text;
     const evs = events.filter((e) => e.sid === sid && e.seq < before && e.kind === 'msg' && e.msg.type === 'assistant' && !e.msg.parent_tool_use_id);
     for (let i = evs.length - 1; i >= 0; i--) { const b = (evs[i].msg.message?.content || []).filter((x) => x.type === 'text'); if (b.length) return b.map((x) => x.text).join('\n'); }
     return '';
@@ -385,8 +388,8 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     const r = rowOf(e.sid);
     const live = !replay && acting();
     switch (e.kind) {
-      case 'created': Object.assign(r, { cid: e.claudeSessionId || r.cid, title: e.title || r.title, closed: false }); break;
-      case 'init': r.cid = e.claudeSessionId || r.cid; break;
+      case 'created': Object.assign(r, { cid: sessionIdOf(e) || r.cid, title: e.title || r.title, closed: false }); break;
+      case 'init': r.cid = sessionIdOf(e) || r.cid; break;
       case 'meta':
         if ('title' in e && e.title && e.title !== r.title) {
           r.title = e.title;
@@ -426,13 +429,20 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
         if (live && a) later(() => settled(a, e));
         break;
       }
+      case 'codex_turn': {
+        if (!live || !on(r.cid)) break;
+        const text = (e.summary || codexTurnItems(e.turn.items)).text;
+        if (text.trim()) sessionSaid(r.cid, text);
+        turnEnded(r.cid, e);
+        break;
+      }
       case 'msg': {
         if (!live || !on(r.cid) || e.msg.parent_tool_use_id) break;
         const m = e.msg;
         if (m.type === 'assistant') {
           const blocks = m.message?.content || [];
           const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-          if (text.trim()) claudeSaid(r.cid, text);
+          if (text.trim()) sessionSaid(r.cid, text);
           if (blocks.some((b) => b.type === 'tool_use') && r.state === 'running') working(r.cid);
         } else if (m.type === 'user' && r.state === 'running') working(r.cid); // (a tool's result: the turn goes on)
         else if (m.type === 'result') turnEnded(r.cid, e);
@@ -487,7 +497,7 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     save();
     // What waits on the user already: the last answer when it asks something, the requests open, the work going on.
     const busy = r.state === 'running' || r.state === 'waiting';
-    if (!busy) { const t = lastText(sid); if (roleParts(t).some((p) => p.kind === 'ask')) claudeSaid(cid, t); }
+    if (!busy) { const t = lastText(sid); if (roleParts(t).some((p) => p.kind === 'ask')) sessionSaid(cid, t); }
     for (const a of open.values()) if (rows.get(a.sid)?.cid === cid) request(a.rid);
     if (r.state === 'running') working(cid);
     changed();

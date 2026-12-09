@@ -35,15 +35,6 @@ export function codexAuthLabel(a) {
 
 // Native items retain their identities from streaming through history/reconnect.
 // Tool calls and thinking go in the turn's steps line, as a Claude session's (step, stepChanged: ui/app.js).
-export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadImage, completed, plan, step, stepChanged }) {
-  const turns = new Map(), items = new Map(), pending = new Map(), images = new Set();
-  function ensure(id, item) {
-    if (!turns.has(id)) {
-      const text = item?.content?.filter(x => x.type === 'text').map(x => x.text).join('\n') || (item?.type === 'contextCompaction' ? '/compact' : 'Codex');
-      startTurn({ text, turnId: id, uuid: item?.id, engine: 'codex' });
-      const t = turn(); t.codexId = id; turns.set(id, t);
-    } else if (item?.type === 'userMessage') {
-      turns.get(id).sec.querySelector('.turn-q-text').textContent = item.content.filter(x => x.type === 'text').map(x => x.text).join('\n');
 // Keep the first fragment's position in the replay, but render the accumulated text once
 // per run of deltas for an item. A snapshot of that item starts a new run.
 export function codexReplay(events, from) {
@@ -69,6 +60,15 @@ export function codexReplay(events, from) {
   return replay;
 }
 
+export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadImage, completed, plan, step, stepChanged }) {
+  const turns = new Map(), items = new Map(), pending = new Map(), images = new Set();
+  function ensure(id, item) {
+    if (!turns.has(id)) {
+      const text = item?.content?.filter(x => x.type === 'text').map(x => x.text).join('\n') || (item?.type === 'contextCompaction' ? '/compact' : 'Codex');
+      startTurn({ text, turnId: id, uuid: item?.id, engine: 'codex' });
+      const t = turn(); t.codexId = id; turns.set(id, t);
+    } else if (item?.type === 'userMessage') {
+      turns.get(id).sec.querySelector('.turn-q-text').textContent = item.content.filter(x => x.type === 'text').map(x => x.text).join('\n');
     }
     return turns.get(id);
   }

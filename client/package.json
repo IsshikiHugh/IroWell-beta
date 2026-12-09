@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "Local UI client for iro-coding",
+  "scripts": {
+    "build": "find ui -type f -name '*.js' -print0 | xargs -0 -n 1 node --check && node --check main.mjs"
+  },
   "dependencies": {
     "@highlightjs/cdn-assets": "^11.12.0",
     "@xterm/addon-fit": "^0.11.0",

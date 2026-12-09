@@ -78,3 +78,38 @@ export function weekForecast(samples) {
   const atReset = Math.min(100, pct + slope * Math.max(0, resets - last.t));
   return { week: { t: last.t, pct, resets: last.week.resets, slopePerHour: slope * 3600e3, hitAt: hitAt && hitAt <= resets ? hitAt : null, atReset } };
 }
+
+export function codexTurnItems(items = [], { outputs = true } = {}) {
+  const prompt = [], replies = [], tools = [];
+  for (const item of items) {
+    if (item.type === 'userMessage') {
+      prompt.push(...item.content.map(part => part.type === 'text' ? part.text : ['image', 'localImage'].includes(part.type) ? '[image]' : ''));
+    } else if (item.type === 'agentMessage' && item.text?.trim()) {
+      replies.push({ text: item.text, phase: item.phase });
+    } else if (item.type === 'commandExecution') {
+      tools.push({ name: 'Bash', input: { command: item.command }, ...(outputs && { result: { text: item.aggregatedOutput || '' } }) });
+    } else if (item.type === 'fileChange') {
+      for (const change of item.changes || []) tools.push({ name: 'Edit', input: { file_path: change.path }, ...(outputs && { result: { text: change.diff || '' } }) });
+    } else if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') {
+      tools.push({ name: item.tool, input: item.arguments || {} });
+    } else if (item.type === 'contextCompaction') prompt.push('/compact');
+  }
+  const last = replies.findLast(reply => reply.phase === 'final_answer') || replies.at(-1);
+  return { prompt: prompt.join('\n'), text: last?.text || '', replies, tools };
+}
+
+export const sessionIdOf = e => e.engine === 'codex' ? e.nativeSessionId : e.claudeSessionId;
+export const isTurnEnd = e => e.kind === 'codex_turn' || (e.kind === 'msg' && e.msg.type === 'result');
+export const turnStatus = e => e.kind === 'codex_turn' ? (e.turn.status === 'completed' ? 'success' : e.turn.status) : e.msg.subtype;
+
+export function conversationEvent(e) {
+  if (e.kind === 'codex_approval_done') return { ...e, kind: 'approval_done', cancelled: e.cancelled ?? true };
+  if (e.kind !== 'codex_approval') return e;
+  const { method, params } = e;
+  if (method === 'mcpServer/elicitation/request' || params.questions?.some(q => q.isSecret)) return null;
+  const tool = method === 'item/tool/requestUserInput' ? 'AskUserQuestion'
+    : method === 'item/commandExecution/requestApproval' ? 'Bash'
+    : method === 'item/fileChange/requestApproval' ? 'Edit' : 'Permissions';
+  return { ...e, kind: 'approval', tool, input: params, reason: params.reason, title: params.title,
+    description: params.reason || (tool === 'Permissions' ? JSON.stringify(params.permissions) : undefined) };
+}

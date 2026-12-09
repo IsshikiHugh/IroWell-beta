@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { codexTurnItems } from './shared.mjs';
 import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 
 const UI_INSTRUCTIONS = 'The user reads this conversation in IroWell, a web UI. Use Markdown links with absolute paths for local files. Use Markdown links for web URLs. Tool output, plans, progress messages and final answers have their own UI; no custom text markers are needed.';
@@ -64,6 +65,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     return prompt ? `${prompt}\n\n(In this session the \`irowell:*\` skills are the skills in ${skillsDir}, listed by their names without the \`irowell:\` prefix. `
       + `When you have the \`${SCRIPT_TOOL.name}\` tool, run their scripts with it, not in a shell: a sandboxed command may not reach IroWell.)` : UI_INSTRUCTIONS;
   };
+  const turnItems = new Map(); // session -> items of its current turn
   const starting = new Map(), nonces = new Map(), closing = new Map(), children = new Map();
   const dropped = new Map(); // (threads let go of without waiting for Codex to unload them: their leases go when it does)
   const requestKey = id => `${process.pid}:${id}`;
@@ -295,10 +297,11 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   function clearApprovals(s) {
     for (const rid of s.pending.keys()) event(s, { kind: 'codex_approval_done', rid });
     s.pending.clear();
+    turnItems.delete(s.id);
   }
   rpc.on('notification', ({ method, params: p }) => {
     if (method === 'account/login/completed') { loginId = null; changingAccount = false; partial('', { op: 'codex-login', ...p }); return; }
-    if (method === 'account/updated') { account = null; partial('', { op: 'codex-account' }); return; }
+    if (method === 'account/updated') { account = limits = null; partial('', { op: 'codex-account' }); return; }
     if (method === 'account/rateLimits/updated') { limits = p; partial('', { op: 'codex-limits', limits }); return; }
     if (method === 'thread/started' && p.thread.parentThreadId) { children.set(p.thread.id, children.get(p.thread.parentThreadId) || p.thread.parentThreadId); return; }
     if (method === 'thread/closed') { closing.get(p.threadId)?.(); dropped.get(p.threadId)?.(); children.delete(p.threadId); return; }
@@ -309,11 +312,14 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       if (method.startsWith('turn/') || method === 'thread/tokenUsage/updated') return;
       p = { ...p, nativeTurnId: p.turnId, turnId: s.turnId, sourceThreadId: p.threadId };
     }
-    if (method === 'turn/started') { s.turnId = p.turn.id; state(s, 'running'); }
+    if (method === 'turn/started') { s.turnId = p.turn.id; turnItems.set(s.id, new Map((p.turn.items || []).map(item => [item.id, item]))); state(s, 'running'); }
     else if (method === 'turn/completed') {
       s.turnId = null; s.finishedTurn = p.turn.id; s.onStopped?.();
+      const items = new Map(turnItems.get(s.id));
       clearApprovals(s);
-      event(s, { kind: 'codex_turn', turn: p.turn });
+      for (const item of p.turn.items || []) items.set(item.id, item);
+      const summary = codexTurnItems([...items.values()], { outputs: false });
+      event(s, { kind: 'codex_turn', turn: p.turn, summary });
       state(s, 'idle'); save(s);
       void showTasks(s);
       if (p.turn.status === 'completed' && !s.compacting) predict(s, p.turn.id);
@@ -321,6 +327,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     } else if (method === 'item/started' || method === 'item/completed') {
       s.items.set(p.item.id, p.item);
       event(s, { kind: 'codex_item', item: p.item, turnId: p.turnId, sourceThreadId: p.sourceThreadId, completed: method === 'item/completed' });
+      if (!child && (method === 'item/completed' || p.item.type === 'userMessage')) turnItems.get(s.id)?.set(p.item.id, p.item);
       if (method === 'item/completed') ran(s, p);
     } else if (method.startsWith('item/') && /delta$/i.test(method)) {
       const item = s.items.get(p.itemId);
@@ -340,8 +347,9 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const text = p.result?.type === 'completed' ? (p.result.text || '').trim().split('\n')[0] : '';
       if (text && p.sourceTurnId === s.finishedTurn && s.state === 'idle' && !s.outbox.length) event(s, { kind: 'suggest', text: text.slice(0, 200) }); // (else: the user moved on)
     } else if (method === 'serverRequest/resolved') {
-      s.pending.delete(requestKey(p.requestId));
-      event(s, { kind: 'codex_approval_done', rid: requestKey(p.requestId) });
+      const rid = requestKey(p.requestId);
+      if (!s.pending.delete(rid)) return;
+      event(s, { kind: 'codex_approval_done', rid });
       if (!s.pending.size) state(s, s.turnId ? 'running' : 'idle');
     } else if (method === 'error') event(s, { kind: 'error', text: p.error?.message || 'Codex reported an error' });
   });
@@ -423,9 +431,20 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       s.closed = true; state(s, 'ended'); s.finished(); event(s, { kind: 'closed' });
     } finally { clearTimeout(timer); delete s.onStopped; s.detaching = false; }
   }
-  function approve(s, { rid, result }) {
+  function approve(s, { rid, result, allow, answers, by }) {
     const p = s.pending.get(rid);
     if (!p) throw new Error('This request has already been answered or expired');
+    if (!result && typeof allow === 'boolean') {
+      if (p.method === 'item/tool/requestUserInput' && !p.params.questions.some(q => q.isSecret)) {
+        result = { answers: Object.fromEntries(p.params.questions.filter(q => allow && Object.hasOwn(answers || {}, q.question))
+          .map(q => [q.id, { answers: [answers[q.question]] }])) };
+      } else if (p.method === 'item/permissions/requestApproval') {
+        result = { scope: 'turn', permissions: allow ? p.params.permissions : {} };
+      } else if (p.method.endsWith('Execution/requestApproval') || p.method.endsWith('Change/requestApproval')) {
+        const offered = p.params.availableDecisions || ['accept', 'decline', 'cancel'];
+        result = { decision: allow ? 'accept' : offered.includes('decline') ? 'decline' : 'cancel' };
+      }
+    }
     if (p.method.endsWith('Execution/requestApproval') || p.method.endsWith('Change/requestApproval')) {
       const choices = p.params.availableDecisions || ['accept', 'acceptForSession', 'decline', 'cancel'];
       if (!choices.some(x => JSON.stringify(x) === JSON.stringify(result?.decision))) throw new Error('That decision was not offered by Codex');
@@ -435,7 +454,11 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     } else if (p.method === 'item/tool/requestUserInput' && (!result?.answers || typeof result.answers !== 'object')) throw new Error('Answers are required');
     else if (p.method === 'mcpServer/elicitation/request' && !['accept', 'decline', 'cancel'].includes(result?.action)) throw new Error('Invalid form response');
     rpc.answer(p.id, result);
-    s.pending.delete(rid); event(s, { kind: 'codex_approval_done', rid });
+    s.pending.delete(rid);
+    const answered = p.method === 'item/tool/requestUserInput' && Object.keys(result.answers).length > 0;
+    const accepted = answered || result.decision === 'accept' || result.decision === 'acceptForSession'
+      || result.action === 'accept' || Object.keys(result.permissions || {}).length > 0;
+    event(s, { kind: 'codex_approval_done', rid, cancelled: false, allow: !!accepted, by, answers });
     if (!s.pending.size) state(s, s.turnId ? 'running' : 'idle');
   }
   const handlers = {
@@ -448,11 +471,22 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       return work;
     },
     resume: (_c, args) => resume(args),
+    codexContextList: (c, args) => handlers.history(c, { all: true, cursor: args.cursor }),
+    async codexContextTurns(_c, { nativeSessionId, cursor }) {
+      const page = await history(nativeSessionId, cursor);
+      return { cursor: page.cursor, turns: page.turns.map(turn => {
+        const { prompt, replies, tools } = codexTurnItems(turn.items);
+        return { at: turn.startedAt ? turn.startedAt * 1000 : 0, prompt, items: [
+          ...replies.map(reply => ({ kind: 'text', text: reply.text })),
+          ...tools.map(tool => ({ ...tool, kind: 'tool' })),
+        ] };
+      }) };
+    },
     transcript: (_c, args) => history(args.nativeSessionId, args.cursor),
     async history(_c, args) {
       const result = await rpc.call('thread/list', { cwd: args.cwd, cursor: args.cursor, limit: 50, sourceKinds: ['cli', 'vscode', 'appServer', ...(args.all ? ['exec', 'unknown'] : [])] });
       const saved = records();
-      return { data: result.data.filter(t => !t.parentThreadId).map(t => ({ engine: 'codex', nativeSessionId: t.id, title: t.name || t.preview || 'Codex session', cwd: t.cwd,
+      return { data: result.data.filter(t => t.id && !t.parentThreadId).map(t => ({ engine: 'codex', nativeSessionId: t.id, title: t.name || t.preview || 'Codex session', cwd: t.cwd,
         lastModified: t.updatedAt * 1000, fromUi: !!saved[t.id]?.managed, source: 'Codex', openAs: find(t.id)?.id, historyMode: t.historyMode })), nextCursor: result.nextCursor };
     },
     send: (_c, args) => send(requireSession(args.sid), args),
@@ -523,6 +557,11 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
         cursor = page.nextCursor;
       } while (cursor);
       return { skills: skills.data, mcp, threadId };
+    },
+    async codexLimits() {
+      if (limits) return limits;
+      const reading = await rpc.call('account/rateLimits/read').catch(() => null);
+      return limits ||= reading;
     },
     async engineAccount(_c, { cwd } = {}) {
       const [result, { config }] = await Promise.all([rpc.call('account/read'), rpc.call('config/read', { cwd })]);
