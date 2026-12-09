@@ -17,7 +17,7 @@ import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 // The tests' stand-in for Claude Code (test/fakeclaude/claude.mjs): started in place of the real CLI, by every query.
 const FAKE_CLAUDE = process.env.IRO_FAKE_CLAUDE || '';
 const query = FAKE_CLAUDE ? (args) => sdkQuery({ ...args, options: { ...args.options, pathToClaudeCodeExecutable: FAKE_CLAUDE } }) : sdkQuery;
-import { CODE_FILES, conversationEvent, fingerprint, lines, reading, olderReading, weekForecast } from './shared.mjs';
+import { CODE_FILES, conversationEvent, fingerprint, lines, reading, olderReading, weekForecast, queuedSessionCommand } from './shared.mjs';
 import { createAway } from './away.mjs';
 import { createForward } from './forward.mjs';
 import { machine } from './machine.mjs';
@@ -1897,7 +1897,9 @@ const QUEUED = {
     let next = null;
     if (rest.length) {
       try {
-        next = sessions.get(handlers.new(null, { cwd: s.cwd, title: s.title, text: rest[0].text, images: rest[0].images, model: s.model, mode: s.mode, effort: settings.defaults?.effort || undefined }).sid);
+        const { text, images, shown } = rest[0];
+        next = sessions.get(handlers.new(null, { cwd: s.cwd, title: s.title, text, images, shown,
+          model: s.stats?.model || s.model, mode: s.mode, effort: s.stats?.model ? s.stats.effort : s.effort }).sid);
         letGo(next); // (a queued message: never held)
       } catch (e) {
         s.outbox = rest; // (the folder is gone, say: they stay here)
@@ -1917,10 +1919,6 @@ const QUEUED = {
     const { sid } = await make(at).catch(() => make()); // (a point its transcript doesn't have: all of it)
     partial(s.id, { op: 'branched', to: sid });
   },
-};
-const queuedCommand = (text) => {
-  const m = /^\/([a-z]+)\s*([\s\S]*)$/.exec(String(text || '').trim());
-  return m && Object.hasOwn(QUEUED, m[1]) ? { name: m[1], args: m[2].trim() } : null;
 };
 // Nothing else of the queue goes while one runs (a branch reads the transcript first).
 async function runQueued(s, { name, args }) {
@@ -3310,13 +3308,14 @@ const handlers = {
   },
   // A queued message: 'now' sends it next, interrupting the turn; 'remove' takes it back (its text is returned).
   // 'add' queues a command of QUEUED (`text`), run here when its turn comes: at once if nothing is going on.
-  queue(c, { sid, op, qid, text }) {
+  queue(c, { sid, op, qid, text, ifBusy }) {
     const s = sessions.get(sid);
     if (op === 'add') {
       if (!alive(s)) throw new Error('Session is not running');
       if (s.rewinding) throw new Error(REWINDING);
-      const command = queuedCommand(text);
+      const command = queuedSessionCommand(text);
       if (!command) throw new Error('That command can\'t be queued');
+      if (ifBusy && !turnBusy(s) && !s.holding && !s.outbox?.length) return { runNow: true };
       enqueue(s, text.trim(), [], command);
       return drainQueue(s);
     }
@@ -4946,10 +4945,10 @@ setInterval(() => {
     if (!quiet(s) || Date.now() - Math.max(s.lastMsgAt || 0, s.created) < min * 60e3) continue;
     // Not one that works for you while you are away: the away agent, a session it watches (the agent may send it
     // a message), one forwarded to Slack (an answer there may be hours off).
-    const cid = s.claudeSessionId;
+    const cid = s.engine === 'codex' ? s.nativeSessionId : s.claudeSessionId;
     if (s.own || (cid && ((away.state.on && away.state.sessions?.[cid]) || fwd.has(cid)))) continue;
     log(`[${s.id}] quiet for ${min} min: detached`);
-    handlers.close(null, { sid: s.id });
+    Promise.resolve(handlers.close(null, { sid: s.id })).catch((e) => log(`[${s.id}] idle detach failed`, e));
   }
 }, Number(process.env.IRO_IDLE_CHECK_MS) || 10e3); // (tests look more often)
 let awake = null; // the caffeinate process while one is wanted

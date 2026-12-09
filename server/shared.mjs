@@ -113,3 +113,8 @@ export function conversationEvent(e) {
   return { ...e, kind: 'approval', tool, input: params, reason: params.reason, title: params.title,
     description: params.reason || (tool === 'Permissions' ? JSON.stringify(params.permissions) : undefined) };
 }
+// The slash commands that change a session wait in the same queue as its messages.
+export function queuedSessionCommand(text) {
+  const match = /^\/(clear|detach|branch)(?:\s+([\s\S]*))?$/.exec(String(text || '').trim());
+  return match ? { name: match[1], args: match[2] || '' } : null;
+}

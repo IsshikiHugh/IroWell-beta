@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { codexTurnItems } from './shared.mjs';
+import { codexTurnItems, queuedSessionCommand } from './shared.mjs';
 import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 
 const UI_INSTRUCTIONS = 'The user reads this conversation in IroWell, a web UI. Use Markdown links with absolute paths for local files. Use Markdown links for web URLs. Tool output, plans, progress messages and final answers have their own UI; no custom text markers are needed.';
@@ -17,7 +17,7 @@ const SCRIPT_TOOL = { type: 'function', name: 'irowell',
     + '(progress, workplace, remote, session-context) tells you to run: `script` is the script\'s name without `.mjs`, `args` the arguments of that command, one string each.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['script', 'args'],
     properties: { script: { type: 'string', enum: Object.keys(SCRIPTS) }, args: { type: 'array', items: { type: 'string' } } } } };
-const busy = s => s.starting || s.turnId || s.pending.size || s.outbox.length || s.recovering;
+const busy = s => s.starting || s.turnId || s.pending.size || s.outbox.length || s.recovering || s.runningCommand || s.detaching;
 const read = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
 
 function providerInfo(config) {
@@ -208,6 +208,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   async function send(s, input) {
     if (changingAccount) throw new Error('Complete or cancel Codex sign-in before sending');
     if (s.recovering) throw new Error('The last execution ended unexpectedly. Reattach before sending; queued messages have been kept.');
+    if (s.detaching || s.runningCommand === 'clear') throw new Error('Wait for the session to finish closing');
     const qid = input.messageId || randomUUID();
     if (s.sent.has(qid)) return;
     s.sent.add(qid);
@@ -216,9 +217,18 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     await drain(s);
   }
   async function drain(s) {
-    if (s.closed || s.detaching || s.starting || s.turnId || s.pending.size || s.recovering || s.releasing || !s.outbox.length) return;
-    s.starting = true;
+    if (s.closed || s.detaching || s.starting || s.turnId || s.pending.size || s.recovering || s.releasing || s.runningCommand || !s.outbox.length) return;
     const message = s.outbox[0];
+    if (message.command) {
+      s.outbox.shift();
+      s.runningCommand = message.command.name;
+      queueChanged(s);
+      try { await runQueued(s, message.command); }
+      catch (e) { event(s, { kind: 'error', text: `/${message.command.name}: ${e.message}` }); }
+      finally { s.runningCommand = null; void drain(s).catch(() => {}); }
+      return;
+    }
+    s.starting = true;
     try {
       const input = [{ type: 'text', text: message.text }];
       for (const { name, path } of message.skills || []) input.push({ type: 'skill', name, path });
@@ -257,6 +267,37 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       s.starting = false;
       if (!s.recovering && !s.turnId) void drain(s).catch(() => {});
     }
+  }
+  function sessionChoices(s) {
+    return { model: s.modelChoice, effort: s.effortChoice, mode: s.mode,
+      permissions: s.permissions, approvalsReviewer: s.approvalsReviewer };
+  }
+  async function runQueued(s, command) {
+    if (command.name === 'branch') {
+      const { sid } = await handlers.branch(null, { sid: s.id, title: command.args, at: s.finishedTurn });
+      partial(s.id, { op: 'branched', to: sid });
+      return;
+    }
+    if (command.name === 'detach') return handlers.close(null, { sid: s.id });
+
+    const first = s.outbox.findIndex(message => !message.command);
+    const next = first >= 0 ? await open({ cwd: s.cwd, title: s.title, ...sessionChoices(s) }) : null;
+    if (next) next.runningCommand = 'clear';
+    let messages;
+    try { messages = await close(s, { unload: false }); }
+    catch (e) {
+      if (next) await handlers.archive(null, { sid: next.id }).catch(() => {});
+      throw e;
+    }
+    if (next) {
+      next.outbox = (messages || s.outbox).slice(first);
+      for (const message of next.outbox) next.sent.add(message.qid);
+      next.runningCommand = null;
+      queueChanged(next);
+    }
+    partial(s.id, { op: 'cleared', next: next?.id || null });
+    await handlers.archive(null, { sid: s.id });
+    if (next) void drain(next).catch(() => {});
   }
   // The next prompt, as Codex itself guesses it after a turn: the input's grey suggestion, as a Claude session's
   // (there a small model's guess, predictNext). A Codex without predictions gives none.
@@ -393,7 +434,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     if (r.status === 'notLoaded') dropped.get(id)?.();
   }
   async function release(s) {
-    if (s.turnId || s.pending.size || s.starting || s.outbox.length || s.releasing) return false;
+    if (s.turnId || s.pending.size || s.starting || (!s.detaching && s.outbox.length) || s.releasing) return false;
     s.releasing = true;
     let timer;
     try {
@@ -416,10 +457,10 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   // without, it is only unsubscribed (archived: nobody takes it over), as Codex unloads an idle thread only about a
   // minute after its last subscriber leaves, and its lease goes then.
   async function close(s, { unload = true } = {}) {
+    if (s.detaching) throw new Error('This session is already detaching');
     s.detaching = true;
     let timer;
     try {
-      s.outbox = []; queueChanged(s);
       if (s.turnId) {
         const stopped = new Promise((resolve, reject) => {
           s.onStopped = resolve;
@@ -431,8 +472,14 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       await rpc.call('thread/backgroundTerminals/clean', { threadId: s.nativeSessionId });
       if (!unload) await drop(s);
       else if (!await release(s)) throw new Error('Codex still has background work; the session remains attached.');
+      const messages = s.outbox;
+      s.outbox = []; queueChanged(s);
       s.closed = true; state(s, 'ended'); s.finished(); event(s, { kind: 'closed' });
-    } finally { clearTimeout(timer); delete s.onStopped; s.detaching = false; }
+      return messages;
+    } finally {
+      clearTimeout(timer); delete s.onStopped; s.detaching = false;
+      if (!s.closed) void drain(s).catch(() => {});
+    }
   }
   function approve(s, { rid, result, allow, answers, by }) {
     const p = s.pending.get(rid);
@@ -496,7 +543,16 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     send: (_c, args) => send(requireSession(args.sid), args),
     async queue(_c, args) {
       const s = requireSession(args.sid);
-      if (args.op === 'add') throw new Error('Run this command after the current Codex turn finishes');
+      if (s.detaching || s.runningCommand === 'clear') throw new Error('Wait for the session to finish closing');
+      if (args.op === 'add') {
+        const command = queuedSessionCommand(args.text);
+        if (!command) throw new Error('That command can\'t be queued');
+        if (args.ifBusy && !busy(s)) return { runNow: true };
+        s.outbox.push({ qid: randomUUID(), text: args.text.trim(), images: [], command });
+        queueChanged(s);
+        void drain(s).catch(() => {});
+        return;
+      }
       const i = s.outbox.findIndex(m => m.qid === args.qid);
       if (i < 0) throw new Error('That message is no longer queued');
       const [m] = s.outbox.splice(i, 1);
@@ -509,16 +565,24 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     interrupt(_c, args) { const s = requireSession(args.sid); if (s.turnId) return rpc.call('turn/interrupt', { threadId: s.nativeSessionId, turnId: s.turnId }); },
     async branch(_c, args) {
       const src = sessions.get(args.sid);
-      const s = await open({ ...args, nativeSessionId: src?.nativeSessionId || args.nativeSessionId, cwd: src?.cwd || args.cwd,
-        title: args.title || `${src?.title || 'Session'} (branch)`, model: src?.modelChoice, effort: src?.effortChoice, mode: src?.mode, permissions: src?.permissions, approvalsReviewer: src?.approvalsReviewer }, undefined, 'thread/fork');
+      const nativeSessionId = src?.nativeSessionId || args.nativeSessionId;
+      if (!nativeSessionId) throw new Error('Nothing to branch yet: send a message first');
+      const record = src ? null : read(recordPath(nativeSessionId));
+      const choices = src ? sessionChoices(src) : { model: record.model, effort: record.effort, mode: record.mode,
+        permissions: record.permissions, approvalsReviewer: record.approvalsReviewer };
+      const title = typeof args.title === 'string' ? args.title.trim().slice(0, 120) : '';
+      const s = await open({ ...args, ...choices, nativeSessionId, cwd: src?.cwd || args.cwd,
+        title: title || `${src?.title || args.sourceTitle || record?.title || 'Session'} (branch)` }, undefined, 'thread/fork');
       return { sid: s.id };
     },
     async rewind(_c, args) {
       const s = requireSession(args.sid);
       if (busy(s)) throw new Error('Finish or interrupt the current turn and remove queued messages before reverting');
+      if (s.historyMode !== 'paginated') throw new Error('Conversation revert requires paginated Codex history');
       if (!args.confirmConversationOnly) throw new Error('Reverting conversation history does not restore files');
       await rpc.call('thread/revert', { threadId: s.nativeSessionId, beforeTurnId: args.turnId });
       const page = await history(s.nativeSessionId);
+      s.finishedTurn = page.turns.at(-1)?.id;
       resetEvents(s.id); s.items.clear();
       event(s, { kind: 'codex_reset', ...page });
       return { files: [], text: args.text || '' };
@@ -644,7 +708,16 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const s = sessions.get(args.sid) || { ...read(recordPath(args.nativeSessionId)), nativeSessionId: args.nativeSessionId, id: args.sid };
       s.color = args.color || null; save(s); event(s, { kind: 'meta', color: s.color });
     },
-    close: (_c, { sid }) => close(requireSession(sid)),
+    async close(_c, { sid, reclaim }) {
+      const messages = await close(requireSession(sid));
+      const parts = (messages || []).filter(message => !message.command);
+      if (!parts.length) return;
+      const text = parts.map(message => message.text).join('\n\n');
+      const skills = parts.flatMap(message => message.skills || []);
+      const unsent = { text, parts, skills };
+      if (reclaim) return { unsent };
+      partial(sid, { op: 'unsent-input', ...unsent });
+    },
     async archive(_c, args) {
       const s = sessions.get(args.sid) || { ...read(recordPath(args.nativeSessionId)), id: args.sid, nativeSessionId: args.nativeSessionId };
       if (s.pending && !s.closed) await close(s, { unload: false });

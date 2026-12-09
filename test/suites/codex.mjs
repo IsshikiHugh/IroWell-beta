@@ -231,6 +231,59 @@ try {
   check(!r.error&&Date.now()-t0<5000&&T.state(B)==='ended',`archiving does not wait for Codex to unload the thread (${r.error||Date.now()-t0+' ms'})`);}
  fs.rmSync(path.join(state,'block-unload'));
  {
+   const active = () => page.locator('.sess.active').getAttribute('data-sid');
+   const queue = () => page.locator('#queue .q-text').allTextContents();
+   const working = () => page.locator('.sess.active .dot.st-busy').waitFor();
+   const { sid } = await ask('new', { cwd: work, blank: true, title: 'Queued Codex commands', effort: 'high' });
+   const row = page.locator(`.sess[data-sid="${sid}"]`);
+   await row.click();
+   await row.click({ button: 'right' });
+   check(await page.getByRole('button', { name: 'Copy session ID' }).isVisible(), 'Codex rows offer the same session ID action');
+   await page.keyboard.press('Escape');
+   await ask('send', { sid, text: 'hold' });
+   await working();
+   await command(page, '/branch A queued branch');
+   await until(async () => (await queue()).includes('/branch A queued branch'), 5000, 'the branch waits in the browser queue');
+   await ask('send', { sid, text: 'Still belongs to the source' });
+   await ask('interrupt', { sid });
+   const branch = page.locator('.sess.active .sess-title', { hasText: 'A queued branch' });
+   await branch.waitFor();
+   const branchId = await active();
+   await until(() => turns(sid).length === 2, 5000, 'the source receives its next queued message');
+   check(await page.locator('.turn').count() === 1 && (await ask('status', { sid: branchId })).effort === 'high',
+     'a queued Codex branch stops at the previous turn and inherits effort');
+   await ask('archive', { sid: branchId });
+
+   await row.click();
+   await ask('send', { sid, text: 'hold' });
+   await working();
+   await command(page, '/clear');
+   await until(async () => (await queue()).includes('/clear'), 5000, 'clear waits in the browser queue');
+   await ask('send', { sid, text: 'New conversation after queued clear' });
+   await page.fill('#input', 'Text already in the composer');
+   check(await row.isVisible(), 'queuing clear leaves the running session open');
+   await ask('interrupt', { sid });
+   await row.waitFor({ state: 'hidden' });
+   const nextId = await active();
+   await until(() => turns(nextId).length === 1, 5000, 'the queued message completes in the new conversation');
+   check(await page.locator('#title').textContent() === 'Queued Codex commands'
+     && await page.$eval('#input', input => input.value) === 'Text already in the composer'
+     && (await ask('status', { sid: nextId })).effort === 'high',
+   'queued clear keeps the title, effort, and composer while moving the next message');
+
+   await ask('send', { sid: nextId, text: 'hold' });
+   await working();
+   await command(page, '/detach');
+   await until(async () => (await queue()).includes('/detach'), 5000, 'detach waits in the browser queue');
+   await ask('send', { sid: nextId, text: 'Take back this queued message' });
+   await ask('interrupt', { sid: nextId });
+   await page.getByRole('button', { name: 'Reattach' }).first().waitFor();
+   await page.waitForFunction(() => document.querySelector('#input').value.includes('Take back this queued message'));
+   check(turns(nextId).length === 2 && await page.$eval('#input', input => input.value) === 'Take back this queued message',
+     'queued detach returns unsent input and does not run it');
+   await ask('archive', { sid: nextId });
+ }
+ {
    const source = await ask('new', { cwd: work, text: 'Conversation before clearing' });
    await until(() => turns(source.sid).length === 1 && T.state(source.sid) === 'idle', 5000, 'the conversation to clear');
    const title = 'A renamed Codex session';

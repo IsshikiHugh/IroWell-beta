@@ -304,6 +304,7 @@ function onStream(d) {
     else if (d.op === 'progress') progress.onPartial(d);
     else if (d.op === 'todo') todo.onPartial(d);
     else if (d.op === 'cleared' || d.op === 'branched') queuedRan(d);
+    else if (d.op === 'unsent-input' && sessions[d.sid]) putBackInto(d.sid, d.text, [], [], d.parts, d.skills);
     else if (d.op === 'away') gotAway(d.away);
     else if (d.op === 'forward') gotForward(d.forward);
     else if (d.op === 'awayReport') gotAwayReport(d.report);
@@ -1311,9 +1312,11 @@ function askClaudeDefaults(d) {
 }
 function newDraft(dir, from, title) {
   const engine = from?.engine || appSettings?.defaultEngine || localStorage.getItem(`iro-engine:${serverId}:${dir}`) || 'claude';
-  const picks = { mode: from?.mode, modeSet: !!from?.mode, modelChoice: from?.modelChoice, modelSet: !!from?.modelChoice,
-    effortSet: false,
-    ...(engine === 'codex' ? { modelSet: !!from, effortChoice: from?.effortChoice, effortSet: !!from, permissions: from?.permissions, approvalsReviewer: from?.approvalsReviewer, permissionsSet: !!from } : {}) };
+  const modelChoice = from?.modelChoice || (title ? from?.stats?.model || from?.model : undefined);
+  const effort = from?.stats?.model ? from.stats.effort : from?.effort;
+  const picks = { mode: from?.mode, modeSet: !!from?.mode, modelChoice, modelSet: !!modelChoice,
+    effort, effortSet: !!title && effort != null,
+    ...(engine === 'codex' ? { modelSet: !!from, effortChoice: from?.effortChoice || (title ? from?.effort : undefined), effortSet: !!from, permissions: from?.permissions, approvalsReviewer: from?.approvalsReviewer, permissionsSet: !!from } : {}) };
   let sid = Object.keys(sessions).find((k) => sessions[k].draft && !sessions[k].pending && sessions[k].cwd === dir && (sessions[k].engine || 'claude') === engine);
   // The folder's draft (one at most) is reused, with its text. /clear carries over the session's title and settings.
   if (sid && from && sessions[sid] !== from) { Object.assign(sessions[sid], picks); fillDraft(sessions[sid]); }
@@ -1383,7 +1386,7 @@ function folderMenu(dir, at) {
 
 // Right-click on a session.
 function sessionMenu(sid, at) {
-  const id = sessions[sid]?.claudeSessionId;
+  const id = nativeId(sessions[sid]);
   contextMenu([
     ...(id ? [{ label: 'Copy session ID', run: () => copyText(id, $('list'), 'Session ID copied') }] : []),
     { label: 'Archive', run: () => archiveSession(sid), hold: alive(sessions[sid]), cls: 'danger', title: 'Hide it from the sidebar; Past sessions can reopen it' },
@@ -4480,8 +4483,7 @@ const LOCAL_COMMANDS = {
 
 // The ones that change the session (`queue`) wait their turn like a message while it is in a turn or has
 // messages queued: the server runs them then. One that stops the session's background work (`stopsWork`)
-// asks before it is queued while any runs. (A server from before this can't queue one: it runs at once,
-// as it used to.)
+// asks before it is queued while any runs.
 function localCommand(text) {
   const m = /^\/([\w:.-]+)\s*([\s\S]*)$/.exec(text.trim());
   if (sessions[current]?.engine === 'codex' && m?.[1] === 'skills') return () => { setInput('$' + m[2].trim()); input.focus(); updateCompletion(); };
@@ -4489,10 +4491,16 @@ function localCommand(text) {
   if (!c || (c.when && !c.when(m[2].trim()))) return null;
   return async () => {
     const sid = current, s = sessions[sid];
-    if (c.queue && alive(s) && (inTurn(s) || s.queue?.length)) {
+    if (c.queue && alive(s)) {
+      const queued = inTurn(s) || s.queue?.length;
       if (c.stopsWork && (s.act?.tasks?.length || s.act?.procs?.length)
-        && !await ask(null, { ok: `Queue /${m[1]}` })) return;
-      if (!(await post('queue', { sid, op: 'add', text: text.trim() })).error || current !== sid) return;
+        && queued && !await ask(null, { ok: `Queue /${m[1]}` })) return;
+      const r = await post('queue', { sid, op: 'add', text: text.trim(), ifBusy: !queued });
+      if (r.error) {
+        tell(r.error);
+        if (sessions[sid]) putBackInto(sid, text);
+      }
+      if (!r.data?.runNow || current !== sid) return;
     }
     return c.run(m[2].trim());
   };
@@ -5034,9 +5042,8 @@ async function branchSession(title, at) {
   const src = current, s = sessions[src];
   if (!s || s.draft) return;
   if (s.engine === 'codex') {
-    wantNonce = nonce(); wantFrom = current;
-    const r = await call('branch', { engine: 'codex', sid: src, nativeSessionId: nativeId(s), cwd: s.cwd, title, at, nonce: wantNonce });
-    if (r) select(r.sid);
+    const r = await call('branch', { sid: src, cwd: s.cwd, title, sourceTitle: s.title, at });
+    if (r && current === src) select(r.sid);
     return;
   }
   let evs = s.events;
