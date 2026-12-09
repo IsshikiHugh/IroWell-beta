@@ -181,6 +181,14 @@ try {
   check(note?.kind==='application'&&/Added by the user/.test(note.value),`the user's change to the progress list goes with their next message to Codex (${JSON.stringify(note)?.slice(0,80)})`);
   n=turns(C).length;await ask('send',{sid:C,text:'again',messageId:'notes-2'});await until(()=>turns(C).length>n,5000,'turn without notes');
   check(JSON.stringify(starts().at(-1).params.additionalContext)==='{}','and is said once: the next turn clears it');
+  // IroWell's skill scripts: a thread started here has the `irowell` tool, and Codex asks IroWell to run one (no sandboxed command).
+  check(wire().filter(x=>x.method==='thread/start').every(x=>x.params.dynamicTools?.[0]?.name==='irowell')&&wire().filter(x=>x.method==='thread/resume'||x.method==='thread/fork').every(x=>!('dynamicTools' in x.params)),
+   'a Codex thread IroWell starts has the tool that runs IroWell\'s skill scripts (Codex keeps it through a resume)');
+  const tool=async(args,id)=>{const n=turns(C).length;await ask('send',{sid:C,text:'tool '+JSON.stringify(args),messageId:id});await until(()=>turns(C).length>n,10000,'turn with a tool call');return wire().filter(x=>!x.method&&x.result?.contentItems).at(-1).result;};
+  const ran=await tool({script:'progress',args:['add','From the tool']},'tool-1');
+  check(ran.success===true&&/From the tool/.test(ran.contentItems[0].text)&&/From the tool/.test(await script()),`the tool runs the skill's script for its session, outside any sandbox (${ran.contentItems[0].text.slice(0,60)})`);
+  const none=await tool({script:'../daemon',args:[]},'tool-2');
+  check(none.success===false&&/No IroWell script/.test(none.contentItems[0].text),'only IroWell\'s own scripts, by name');
   // /btw: Codex answers from the conversation as it is (thread/sample), and the conversation gets no turn of it.
   const asides=()=>wire().filter(x=>x.method==='thread/sample'&&x.params.threadId===nat), done=bid=>T.msgs.filter(m=>m.type==='partial'&&m.op==='btw-done'&&m.bid===bid);
   const sentBefore=starts().length, side=await ask('btw',{sid:C,text:'What is this about?'});
@@ -280,8 +288,17 @@ try {
  await until(()=>turns(skillSid).length===3,5000,'queued skill turn completes');
  check(JSON.stringify(wire().filter(x=>x.method==='turn/start').at(-1).params.input[1])===JSON.stringify(projectSkill),'skill reference survives queue removal, editing and re-send');
  await page.fill('#input','$fixture');await page.locator('#popup .pop-skill').first().waitFor();
+ // (read further up first: only a message just sent brings its turn to the top from there, app.js)
+ await page.setViewportSize({width:1400,height:420});
+ await page.hover('#feed');await page.mouse.wheel(0,-3000);
+ await page.waitForFunction(()=>document.getElementById('feed').scrollTop===0);
  await page.press('#input','Tab');await page.fill('#input','plain message');await page.click('#send');
  await until(()=>turns(skillSid).length===4,5000,'message after deleting skill');
+ await page.waitForFunction(()=>{const f=document.getElementById('feed'),q=[...document.querySelectorAll('.turn-q')].at(-1);
+   return /plain message/.test(q?.textContent)&&Math.abs(q.getBoundingClientRect().top-f.getBoundingClientRect().top-(parseFloat(getComputedStyle(f).getPropertyValue('--fade'))||0))<=2;},null,{timeout:5000}).catch(()=>{});
+ check(await page.evaluate(()=>{const f=document.getElementById('feed'),q=[...document.querySelectorAll('.turn-q')].at(-1);
+   return Math.abs(q.getBoundingClientRect().top-f.getBoundingClientRect().top-(parseFloat(getComputedStyle(f).getPropertyValue('--fade'))||0))<=2;}),'a message sent in a Codex session glides to the top, as a Claude session\'s');
+ await page.setViewportSize({width:1400,height:900});
  check(!wire().filter(x=>x.method==='turn/start').at(-1).params.input.some(i=>i.type==='skill'),'deleting a mention removes its structured skill input');
  await page.fill('#input','$does-not-exist');await page.getByText('No matching skills',{exact:true}).waitFor();
  await page.press('#input','Escape');check(await page.locator('#popup').isHidden(),'Escape dismisses an empty skill search');

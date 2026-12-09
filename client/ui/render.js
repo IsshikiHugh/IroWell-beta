@@ -603,7 +603,7 @@ export function toolCard(b, cwd) {
     result.innerHTML = '';
     if (r.is_error) {
       result.append(clamped(txt, 'err'));
-      setOpen(true);
+      if (!b.quietErrors) setOpen(true);
       return;
     }
     if ((patch?.hunks?.length || patch?.truncated) && (b.name === 'Edit' || b.name === 'Write')) {

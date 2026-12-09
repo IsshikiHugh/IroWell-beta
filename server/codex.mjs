@@ -2,10 +2,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 
 const UI_INSTRUCTIONS = 'The user reads this conversation in IroWell, a web UI. Use Markdown links with absolute paths for local files. Use Markdown links for web URLs. Tool output, plans, progress messages and final answers have their own UI; no custom text markers are needed.';
 const approvals = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput', 'mcpServer/elicitation/request']);
+// IroWell's skill scripts, run for Codex: a command in Codex's sandbox can't reach IroWell's socket (read-only:
+// EPERM), so a thread started here has this tool (dynamicTools: kept with the thread, through unload and resume),
+// and Codex asks IroWell to run it (item/tool/call). The scripts are the ones a Claude session runs itself.
+const SCRIPTS = { progress: 'progress/progress.mjs', workplace: 'workplace/workplace.mjs', port: 'remote/port.mjs', sessions: 'session-context/sessions.mjs', peers: 'session-context/peers.mjs' };
+const SCRIPT_TOOL = { type: 'function', name: 'irowell',
+  description: 'Runs one of the IroWell skills\' scripts outside the sandbox and returns what it prints. Use it in place of the `node …/<script>.mjs <args>` command an IroWell skill '
+    + '(progress, workplace, remote, session-context) tells you to run: `script` is the script\'s name without `.mjs`, `args` the arguments of that command, one string each.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['script', 'args'],
+    properties: { script: { type: 'string', enum: Object.keys(SCRIPTS) }, args: { type: 'array', items: { type: 'string' } } } } };
 const busy = s => s.starting || s.turnId || s.pending.size || s.outbox.length || s.recovering;
 const read = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
 
@@ -51,7 +61,8 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   // What a Codex session is told about the UI: the same as a Claude session, but its skills go by their bare names.
   const instructions = () => {
     const prompt = uiPrompt();
-    return prompt ? `${prompt}\n\n(In this session the \`irowell:*\` skills are the skills in ${skillsDir}, listed by their names without the \`irowell:\` prefix.)` : UI_INSTRUCTIONS;
+    return prompt ? `${prompt}\n\n(In this session the \`irowell:*\` skills are the skills in ${skillsDir}, listed by their names without the \`irowell:\` prefix. `
+      + `When you have the \`${SCRIPT_TOOL.name}\` tool, run their scripts with it, not in a shell: a sandboxed command may not reach IroWell.)` : UI_INSTRUCTIONS;
   };
   const starting = new Map(), nonces = new Map(), closing = new Map(), children = new Map();
   const dropped = new Map(); // (threads let go of without waiting for Codex to unload them: their leases go when it does)
@@ -140,7 +151,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     s.nativePermissionSettings = nativePermissionSettings;
     try {
       if (method === 'thread/resume') claim(args.nativeSessionId);
-      const result = await rpc.call(method, { ...params, ...(args.nativeSessionId ? { threadId: args.nativeSessionId, excludeTurns: true } : { serviceName: 'irowell' }),
+      const result = await rpc.call(method, { ...params, ...(args.nativeSessionId ? { threadId: args.nativeSessionId, excludeTurns: true } : { serviceName: 'irowell', ...(skillsDir ? { dynamicTools: [SCRIPT_TOOL] } : {}) }),
         ...(method === 'thread/fork' ? { deferGoalContinuation: true } : {}), ...(args.at ? { lastTurnId: args.at } : {}) });
       // Notifications may arrive before the response: thread/started contains the identity.
       effective(s, result);
@@ -336,6 +347,15 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   });
   rpc.on('request', ({ id, method, params }) => {
     const s = find(children.get(params.threadId) || params.threadId);
+    if (method === 'item/tool/call') { // (the thread it comes from is the session the script is run for, as a command of that thread's)
+      const say = (text, success) => rpc.answer(id, { contentItems: [{ type: 'inputText', text }], success });
+      const file = params.tool === SCRIPT_TOOL.name && skillsDir && SCRIPTS[params.arguments?.script];
+      if (!s || !file) return void say(s ? `No IroWell script ${JSON.stringify(params.arguments?.script)}: one of ${Object.keys(SCRIPTS).join(', ')}` : 'This conversation is not open in IroWell', false);
+      const args = Array.isArray(params.arguments.args) ? params.arguments.args.map(String) : [];
+      execFile(process.execPath, [path.join(skillsDir, file), ...args], { cwd: s.cwd, timeout: 60000, maxBuffer: 2 << 20, env: { ...process.env, CODEX_THREAD_ID: params.threadId, CLAUDE_CODE_SESSION_ID: '' } },
+        (e, out, err) => say([out, err].map(x => String(x || '').trim()).filter(Boolean).join('\n') || (e ? e.message : '(done)'), !e));
+      return;
+    }
     if (!s || !approvals.has(method)) { rpc.reject(id, 'IroWell does not support this request'); return; }
     const rid = requestKey(id);
     s.pending.set(rid, { id, method, params });

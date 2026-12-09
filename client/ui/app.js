@@ -554,11 +554,15 @@ function apply(e) {
     if (e.kind === 'created') opened(e.sid); // (asked for here, or the one open before a reconnect)
     else {
       pendingUi.stick ??= following();
+      const before = view?.turn;
       appendEvent(e);
+      // (a Codex session's message is no user_text: its turn starts with the codex_item that brings it, ui/codex.js)
+      const sent = e.kind === 'user_text' ? view?.turn?.seq === e.seq
+        : e.kind === 'codex_item' && e.item.type === 'userMessage' && !!view?.turn && view.turn !== before;
       // a new message is pinned at the top (not the log replayed right after a (re)connect, nor the earlier
       // conversation of a reattached session: that scrolled smoothly past every turn, for seconds)
       // (not one that comes while you read further up, a queued message's or another page's: only one just sent here)
-      if (e.kind === 'user_text' && !s.pastLoading && view?.turn?.seq === e.seq && !replaying && Date.now() - syncedAt > 2000
+      if (sent && !s.pastLoading && !replaying && Date.now() - syncedAt > 2000
         && (!scrolledUp || Date.now() - sentAt < 15000)) {
         // The scroll to the bottom of a just reattached session's log is still waiting for the next frame, and the
         // feed sits at the top: start from where that scroll ends (its last turn), so it does not cross the whole log
@@ -2679,6 +2683,7 @@ function renderFeed() {
     sendApproval: (rid, result) => call('approve', { sid: current, rid, result }),
     loadImage: path => call('codexImage', { path }, { quiet: true }),
     plan: () => renderCodexPlan(s),
+    step: stepInto, stepChanged: (api) => { const g = groupOf(api.card); if (g) refreshGroup(g); },
   });
   if (!s) { f.append(h('div', 'empty', 'Pick a session on the left, or start one with + on a folder.')); return renderControls(); }
   if (s.draft && !s.pending) {
@@ -3164,6 +3169,10 @@ function putStep(el, api, parentId) {
   if (parentId) { target(parentId)?.append(el); return; }
   const turn = view.turn;
   if (!turn) { view.preamble.append(el); return; }
+  stepInto(turn, el, api);
+}
+// (a Codex session's feed puts its items here too, in the turn they belong to: ui/codex.js)
+function stepInto(turn, el, api) {
   let g = turn.group;
   if (!g) {
     g = { apis: [], thinking: 0, el: h('div', 'steps'), head: h('div', 'steps-head'), list: h('div', 'steps-list') };

@@ -13,7 +13,7 @@ const save = t => fs.writeFileSync(file(t.id),JSON.stringify(t));
 const write = obj => process.stdout.write(JSON.stringify(obj)+'\n');
 const notify = (method,params) => write({method,params});
 log({method:'launched',argv:process.argv.slice(2)});
-const loaded = new Set(), requests = new Map(), timers = new Map();
+const loaded = new Set(), requests = new Map(), timers = new Map(), toolCalls = new Map();
 let requestId = 100;
 const response = t => ({thread:t,model:'fixture-model',cwd:t.cwd,reasoningEffort:'medium',sandbox:{type:'readOnly'},approvalPolicy:'on-request',activePermissionProfile:{id:':read-only'}});
 function finish(threadId,status='completed') {
@@ -110,6 +110,11 @@ async function handle(method,p) {
    if(text==='unknown-request')method='item/future/requestApproval';
    if(text==='child-approve'){params.threadId=t.id+'-child';notify('thread/started',{thread:{id:params.threadId,parentThreadId:t.id}});}
    write({id,method,params});
+  } else if (text.startsWith('tool ')) { // (a dynamic tool of the thread: Codex asks its client to run it, and goes on with the answer)
+   const item={id:turn.id+'-tool',type:'dynamicToolCall',tool:'irowell',namespace:null,arguments:JSON.parse(text.slice(5)),status:'inProgress',contentItems:null,success:null};
+   turn.items.push(item);save(t);notify('item/started',{threadId:t.id,turnId:turn.id,item});
+   const id=++requestId;toolCalls.set(id,t.id);
+   write({id,method:'item/tool/call',params:{threadId:t.id,turnId:turn.id,callId:item.id,namespace:null,tool:item.tool,arguments:item.arguments}});
   } else if (text==='stream-hold') {
     const item={id:turn.id+'-answer',type:'agentMessage',phase:'commentary',text:''};
     notify('item/started',{threadId:t.id,turnId:turn.id,item});
@@ -123,6 +128,10 @@ async function handle(method,p) {
 }
 readline.createInterface({input:process.stdin}).on('line',async line=>{
  const m=JSON.parse(line);log(m);
+ if (!m.method&&toolCalls.has(m.id)) {
+  const t=read(toolCalls.get(m.id)),turn=t.turns.at(-1),item=turn.items.find(i=>i.type==='dynamicToolCall');toolCalls.delete(m.id);
+  Object.assign(item,{status:'completed',...m.result});save(t);notify('item/completed',{threadId:t.id,turnId:turn.id,item});finish(t.id);return;
+ }
  if (!m.method) {const id=requests.get(m.id);if(id){requests.delete(m.id);notify('serverRequest/resolved',{threadId:id,requestId:m.id});finish(id);}return;}
  try {const result=await handle(m.method,m.params||{});if(m.id!=null)write({id:m.id,result});}
  catch(e){write({id:m.id,error:{code:-32602,message:e.message}});}

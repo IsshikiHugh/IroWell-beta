@@ -34,7 +34,8 @@ export function codexAuthLabel(a) {
 }
 
 // Native items retain their identities from streaming through history/reconnect.
-export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadImage, completed, plan }) {
+// Tool calls and thinking go in the turn's steps line, as a Claude session's (step, stepChanged: ui/app.js).
+export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadImage, completed, plan, step, stepChanged }) {
   const turns = new Map(), items = new Map(), pending = new Map(), images = new Set();
   function ensure(id, item) {
     if (!turns.has(id)) {
@@ -63,37 +64,45 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
       }
       return;
     }
+    // (Codex keeps most of its reasoning to itself: an item with no summary has nothing to show, and is no step)
+    const thought = item.type === 'reasoning' ? item.text || (item.summary || []).join('\n') || items.get(item.id)?.thought : null;
+    if (item.type === 'reasoning' && !thought) return;
+    const isStep = !['agentMessage', 'contextCompaction'].includes(item.type);
     let entry = items.get(item.id);
     if (!entry) {
       const el = h('div', 'codex-item');
-      t.body.append(el); entry = { el, item }; items.set(item.id, entry);
+      entry = { el, item }; items.set(item.id, entry);
+      if (!isStep) { t.group = null; t.body.append(el); } // (text ends a run of steps; a step is put in once drawn, below)
     }
     entry.item = item;
     const { el } = entry;
     el.dataset.item = item.id;
     if (item.type === 'agentMessage') {
       el.classList.toggle('codex-commentary', item.phase === 'commentary');
-      const text = markdown(item.text || ''); text.classList.add('assistant');
+      const text = markdown(item.text || '', item.phase === 'commentary' ? 'log' : ''); text.classList.add('assistant');
       el.replaceChildren(text);
     } else if (item.type === 'contextCompaction') {
       el.replaceChildren(h('div', 'meta divider', 'context compacted')); // (as in a Claude conversation)
     } else if (item.type === 'reasoning') {
       const open = el.querySelector('details')?.open;
       const detail = h('details', 'thinking');
-      detail.append(h('summary', null, 'Thinking'), markdown(item.text || (item.summary || []).join('\n')));
+      entry.thought = thought;
+      detail.append(h('summary', null, 'Thinking'), markdown(thought));
       detail.open = open || false; el.replaceChildren(detail);
     } else {
       if (!entry.api) {
-        const tool = item.type === 'commandExecution' ? { name: 'Bash', input: { command: item.command, description: item.command } }
+        const tool = item.type === 'commandExecution' ? { name: 'Bash', input: { command: item.command, description: item.command?.match(/(?:^|[\s'"])(rg|git|npm|node|python3?|cat|ls|sed)\b/)?.[1] || 'Run command' } }
           : item.type === 'fileChange' ? { name: 'File changes' }
           : item.type === 'mcpToolCall' ? { name: `mcp__${item.server}__${item.tool}`, input: item.arguments }
           : item.type === 'webSearch' ? { name: 'WebSearch', input: { query: item.query } }
+          // (IroWell's skill scripts, run for Codex outside its sandbox: shown as the command a Claude session runs)
+          : item.type === 'dynamicToolCall' ? { name: 'Bash', input: { command: [item.tool, item.arguments?.script, ...(item.arguments?.args || [])].filter(Boolean).join(' '), description: `IroWell ${item.arguments?.script || item.tool}` } }
           : item.type === 'collabAgentToolCall' ? { name: 'Agent', input: { description: item.tool, prompt: item.prompt } }
           : { name: item.type, input: item };
-        entry.api = toolCard({ id: item.id, ...tool });
+        entry.api = toolCard({ id: item.id, ...tool, quietErrors: true });
         el.replaceChildren(entry.api.card);
       }
-      const api = entry.api, failed = !!item.exitCode || item.status === 'failed';
+      const api = entry.api, failed = !!item.exitCode || item.status === 'failed' || item.success === false;
       if (item.type === 'fileChange') {
         const body = api.card.querySelector('.tool-body'); body.replaceChildren();
         for (const change of item.changes || []) body.append(markdown(`[${change.path}](${change.path})`), unifiedDiff(change.diff || ''));
@@ -101,6 +110,7 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
       } else {
         const content = item.type === 'commandExecution' ? item.aggregatedOutput || ''
           : item.type === 'mcpToolCall' ? pretty(item.result || item.error || '')
+          : item.type === 'dynamicToolCall' ? (item.contentItems || []).map(c => c.text || '').join('\n')
           : item.type === 'collabAgentToolCall' ? Object.values(item.agentsStates || {}).map(a => `${a.status}${a.message ? '\n' + a.message : ''}`).join('\n')
           : item.type === 'webSearch' ? item.query || pretty(item.action) : pretty(item);
         api.setResult({ content, is_error: failed });
@@ -109,6 +119,8 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
       api.card.classList.toggle('done', done && !failed);
       api.card.classList.toggle('error', failed);
     }
+    if (isStep && !entry.placed) { entry.placed = true; step(t, entry.el, entry.api); } // (thinking: no api)
+    else if (entry.api) stepChanged(entry.api);
   }
   function addHistory(page) {
     for (const t of page.turns || []) {
@@ -154,11 +166,13 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
         api = toolCard({ id: e.rid, name: e.method.includes('requestUserInput') ? 'AskUserQuestion' : 'Approval', input: { questions: e.params.questions } });
         (e.params.turnId ? ensure(e.params.turnId).body : preamble()).append(api.card);
       }
-      api.setApproval(card);
+      api.setApproval(card); stepChanged(api); // (its steps line opens, and says it waits on you)
       pending.set(e.rid, { card, api });
     } else if (e.kind === 'codex_approval_done') {
       const request = pending.get(e.rid);
-      if (request) { request.card.replaceChildren(h('span', 'meta', 'Request resolved')); request.card.classList.add('settled'); request.api.card.classList.remove('asking'); pending.delete(e.rid); }
+      if (request) { request.card.replaceChildren(h('span', 'meta', 'Request resolved')); request.card.classList.add('settled'); request.api.card.classList.remove('asking');
+        stepChanged(request.api);
+        pending.delete(e.rid); }
     }
   }
   return { event };
@@ -300,8 +314,9 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
       catalogs.set(k, Promise.all([
         call('models', { engine: 'codex' }, { quiet: true, failed }), call('engineOptions', { engine: 'codex', cwd }, { quiet: true, failed }),
       ]).then(([models, options]) => {
-        if (models && options) return { models, options };
+        if (models?.length && options) return { models, options };
         catalogs.delete(k);
+        if (models && options) return { error: 'Codex returned no models. Reopen this panel to retry.' };
         return why ? { error: why } : null;
       }));
     }
