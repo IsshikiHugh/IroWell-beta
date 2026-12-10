@@ -16,6 +16,11 @@ fs.writeFileSync(path.join(rollouts,'rollout-usage.jsonl'),[
  {type:'turn_context',payload:{model:'gpt-6.2-sol'}},
  {type:'event_msg',payload:{type:'token_count',info:{last_token_usage:usage,total_token_usage:usage}}},
 ].map(row=>JSON.stringify({...row,timestamp:new Date().toISOString()})).join('\n'));
+const earlier = Object.fromEntries(Object.entries(usage).map(([key, value]) => [key, value * 2]));
+fs.appendFileSync(path.join(rollouts,'rollout-usage.jsonl'), '\n' + JSON.stringify({
+ type:'event_msg',timestamp:new Date(Date.now()-10*86400e3).toISOString(),
+ payload:{type:'token_count',info:{last_token_usage:earlier,total_token_usage:earlier}},
+}));
 let {client,cmd,token,browser,page,pageErrors}=await startSuite(PORT);
 let T=eventStream(PORT,token);
 const wire=()=>fs.readFileSync(path.join(state,'wire.jsonl'),'utf8').trim().split('\n').map(l=>JSON.parse(l));
@@ -116,8 +121,22 @@ try {
  check(await page.locator('#usageTitle').innerText()==='Codex Usage Analysis'
    &&await page.getByRole('heading',{name:'Weekly tokens'}).isVisible()
    &&await page.getByRole('heading',{name:'Daily peek'}).isVisible(),'Codex opens Usage Analysis with the shared token and cost charts');
- check(await page.locator('#usageView .week-foot-l').innerText()==='cost\nactive'
-   &&await page.locator('#usageView .stat-v').filter({hasText:'25%'}).isVisible(),'Codex shows live limits and the cost grid without points');
+ check(await page.locator('#usageView .week-foot-l').innerText()==='active'
+   &&await page.locator('#usageView .stat-v').filter({hasText:'25%'}).isVisible(),'Codex shows live limits and active time');
+ const relative = page.locator('#usageView .chart-sec').filter({has:page.getByRole('heading',{name:'Relative cost'})});
+ const hoverToday = async length => {
+   const hit = relative.locator('.hit');
+   await hit.waitFor();
+   const box = await hit.boundingBox();
+   await page.mouse.move(box.x + box.width * (1 - 0.5 / length), box.y + box.height / 2);
+   return relative.locator('.tip-v').innerText();
+ };
+ check(await hoverToday(7)==='100% of peak','Codex cost curve normalizes to the 7-day maximum');
+ await relative.getByRole('button',{name:'30 days'}).click();
+ check(await hoverToday(30)==='50% of peak','Codex cost curve rescales when an older, higher day comes into view');
+ await page.locator('#usageView .week-cell.b5').first().hover();
+ check((await page.locator('#usageView .week-read').innerText()).includes('100% of peak')
+   &&!(await page.locator('#usageView').innerText()).includes('$'),'Codex cost chart and heatmap display percentages without dollar amounts');
  await page.getByRole('button',{name:'Month',exact:true}).click();
  check(await page.locator('#usageView .week-sec.month').isVisible(),'Codex Daily peek switches to the monthly cost grid');
  await page.click('#usageBack');

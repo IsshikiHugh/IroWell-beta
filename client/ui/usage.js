@@ -279,7 +279,8 @@ const rowTime = (min) => { const m = DAY_FROM * 60 + min; return `${two(Math.flo
 const money = (v) => (v >= 100 ? `$${Math.round(v)}` : v >= 10 ? `$${v.toFixed(1)}` : `$${v.toFixed(2)}`);
 const dollars = (v) => (v >= 10 ? `$${Math.round(v)}` : `$${v.toFixed(1)}`); // (under the strips)
 const hrs = (n) => `${+n.toFixed(1)}h`;
-function weekCard(samples, cost, { now, size, pos, showPoints = true }) {
+function weekCard(samples, cost, { now, size, pos, relativeCost = false }) {
+  const showPoints = !relativeCost;
   const sec = h('section', 'week-sec');
   const rows = Math.round((24 * HOUR) / size), step = size / 60000; // (a band's minutes)
   const first = Math.min(samples.find((x) => x.week?.pct != null)?.t ?? now, cost?.[0]?.[0] ?? now);
@@ -323,7 +324,8 @@ function weekCard(samples, cost, { now, size, pos, showPoints = true }) {
     grid.append(hours);
     const units = h('div', 'week-foot-l');
     if (showPoints) units.append(h('span', null, 'pts'));
-    units.append(h('span', null, 'cost'), h('span', null, 'active'));
+    if (!relativeCost) units.append(h('span', null, 'cost'));
+    units.append(h('span', null, 'active'));
     foot.append(units);
     if (month) foot.append(h('div', 'week-foot-gap'));
     const today = wk.dayOf(now);
@@ -371,7 +373,8 @@ function weekCard(samples, cost, { now, size, pos, showPoints = true }) {
       grid.append(col);
       const sum = h('div', 'week-sum');
       if (showPoints) sum.append(h('b', null, total ? `+${+total.toFixed(1)}` : '—'));
-      sum.append(h('span', null, spent ? dollars(spent) : '—'), h('span', null, busy ? hrs((busy * size) / HOUR) : '—'));
+      if (!relativeCost) sum.append(h('span', null, spent ? dollars(spent) : '—'));
+      sum.append(h('span', null, busy ? hrs((busy * size) / HOUR) : '—'));
       foot.append(sum);
     }
     // The week (or month) as a whole.
@@ -407,7 +410,8 @@ function weekCard(samples, cost, { now, size, pos, showPoints = true }) {
     const busy = (data.filter((b) => b.used > 0 || b.unpriced).length * size) / HOUR;
     const whole = h('div', 'week-tot-sum');
     if (showPoints) whole.append(h('b', null, pts ? `+${+pts.toFixed(1)}` : '—'));
-    whole.append(h('span', null, spent ? dollars(spent) : '—'), h('span', null, busy ? hrs(busy) : '—'));
+    if (!relativeCost) whole.append(h('span', null, spent ? dollars(spent) : '—'));
+    whole.append(h('span', null, busy ? hrs(busy) : '—'));
     foot.append(whole);
     // The half hour pointed at is lifted out of its strip: a copy of it over the strip, with a shadow all
     // round (the strip clips what is drawn inside it).
@@ -430,15 +434,17 @@ function weekCard(samples, cost, { now, size, pos, showPoints = true }) {
       dot.style.display = c.dataset.r != null && at.length ? '' : 'none';
       if (c.dataset.r != null) {
         const r = +c.dataset.r, p = prof[r];
-        read.textContent = `The ${view} · ${rowTime(r * step)}–${rowTime((r + 1) * step)}${!cost ? '' : p.usd > 0 ? ` · ${money(p.usd)} · on ${p.n} day${p.n > 1 ? 's' : ''}` : ' · nothing spent'}`;
+        const amount = relativeCost ? `${pctText(100 * p.usd / peak)} of peak` : money(p.usd);
+        read.textContent = `The ${view} · ${rowTime(r * step)}–${rowTime((r + 1) * step)}${!cost ? '' : p.usd > 0 ? ` · ${amount} · on ${p.n} day${p.n > 1 ? 's' : ''}` : ' · nothing spent'}`;
         if (at.length) { dot.setAttribute('cx', at[r][0]); dot.setAttribute('cy', at[r][1]); }
         return;
       }
       const i = +c.dataset.i, b = data[i], r = i % rows, s = sums[Math.floor(i / rows)];
       const unpriced = b.unpriced ? `${tokLong(b.unpriced)} unpriced tokens` : '';
-      const note = b.from > now ? 'not yet' : !cost ? '' : [b.used > 0 && money(b.used), unpriced].filter(Boolean).join(' · ') || 'nothing spent';
+      const amount = relativeCost ? `${pctText(100 * b.used / top)} of peak` : money(b.used);
+      const note = b.from > now ? 'not yet' : !cost ? '' : [b.used > 0 && amount, unpriced].filter(Boolean).join(' · ') || 'nothing spent';
       // (in a month, the day's totals too: there is no room for them under it)
-      const dayTot = month && (s.total || s.spent) ? ` · day ${[s.total && `+${+s.total.toFixed(1)}`, s.spent && dollars(s.spent), s.busy && hrs((s.busy * size) / HOUR)].filter(Boolean).join(' ')}` : '';
+      const dayTot = month && (s.total || s.busy) ? ` · day ${[s.total && `+${+s.total.toFixed(1)}`, !relativeCost && s.spent && dollars(s.spent), s.busy && hrs((s.busy * size) / HOUR)].filter(Boolean).join(' ')}` : '';
       read.textContent = `${day(b.from)} · ${rowTime(r * step)}–${rowTime((r + 1) * step)}${note && ` · ${note}`}${dayTot}`;
     };
     grid.onmousemove = (ev) => point(ev.target.closest('.week-cell, .week-bar'));
@@ -481,6 +487,41 @@ function barPath(x, y, w, hgt, rl, rr) {
   const a = Math.min(rl, hgt, w / 2), b = Math.min(rr, hgt, w / 2), f = (v) => v.toFixed(1);
   return `M${f(x)},${f(y + hgt)} V${f(y + a)} Q${f(x)},${f(y)} ${f(x + a)},${f(y)} H${f(x + w - b)} Q${f(x + w)},${f(y)} ${f(x + w)},${f(y + b)} V${f(y + hgt)} Z`;
 }
+function relativeCostCard(cost, { now, pos }) {
+  const sec = h('section', 'chart-sec');
+  const today = new Date(now);
+  if (today.getHours() < DAY_FROM) today.setDate(today.getDate() - 1);
+  const draw = () => {
+    const length = pos.costDays || 7;
+    const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - length + 1, DAY_FROM).getTime();
+    const range = weekOf(start, length);
+    const totals = Array(length).fill(0);
+    for (const [t, value] of cost || []) {
+      const i = range.dayOf(t);
+      if (i >= 0) totals[i] += value;
+    }
+    const max = Math.max(...totals) || 1;
+    const points = cost ? totals.map((value, i) => ({
+      t: range.days[i] + (range.days[i + 1] - range.days[i]) / 2, pct: 100 * value / max,
+    })) : [];
+    const choices = h('div', 'seg');
+    for (const n of [7, 30]) {
+      const choice = h('button', n === length ? 'active' : '', `${n} days`);
+      choice.type = 'button';
+      choice.setAttribute('aria-pressed', n === length);
+      choice.onclick = () => { if (n !== length) { pos.costDays = n; draw(); } };
+      choices.append(choice);
+    }
+    sec.replaceChildren(chartHead('Relative cost', choices), lineChart(points, {
+      start, end: range.days[length], tickEvery: (length === 7 ? 1 : 5) * 24 * HOUR, every: 24 * HOUR,
+      tickLabel: md, label: 'Daily estimated cost as a percentage of the peak day in the selected range',
+      tooltip: p => [h('div', 'tip-t', day(p.t)), h('div', 'tip-v', `${pctText(p.pct)} of peak`)],
+    }));
+  };
+  draw();
+  return sec;
+}
+
 function tokenCard(cost, { now, pos }) {
   const sec = h('section', 'chart-sec tok-sec');
   const DAY = 24 * HOUR;
@@ -627,19 +668,8 @@ export function usagePage(samples, { forecast, live, cost = null, codex = null, 
     }
     const main = h('div', 'usage-main');
     const charts = h('div', 'usage-charts');
-    const summaries = h('div', 'stat-row');
-    for (const { days, input, cached, written, output, usd, unpriced } of codex.periods || []) {
-      const card = h('div', 'stat');
-      const total = input + cached + written + output;
-      const value = h('div', 'stat-v', usd == null ? '—' : usd > 0 && usd < 0.01 ? '<$0.01' : money(usd));
-      value.append(h('span', 'stat-s', `${tokLong(total)} tokens`));
-      if (unpriced) card.title = `${tokLong(unpriced)} tokens without a rate`;
-      card.append(h('div', 'stat-l', `Last ${days} days`), value);
-      summaries.append(card);
-    }
-    if (summaries.childElementCount) charts.append(summaries);
-    charts.append(tokenCard(cost, { now, pos }));
-    main.append(charts, weekCard([], cost, { now, size: HOUR / 2, pos, showPoints: false }));
+    charts.append(relativeCostCard(cost, { now, pos }), tokenCard(cost, { now, pos }));
+    main.append(charts, weekCard([], cost, { now, size: HOUR / 2, pos, relativeCost: true }));
     root.append(main);
     return root;
   }
