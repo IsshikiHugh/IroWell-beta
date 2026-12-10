@@ -5,6 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { codexTurnItems, queuedSessionCommand } from './shared.mjs';
 import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
+import { codexTokenUsage } from './codex-usage.mjs';
 
 const UI_INSTRUCTIONS = 'The user reads this conversation in IroWell, a web UI. Use Markdown links with absolute paths for local files. Use Markdown links for web URLs. Tool output, plans, progress messages and final answers have their own UI; no custom text markers are needed.';
 const approvals = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput', 'mcpServer/elicitation/request']);
@@ -631,6 +632,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const reading = await rpc.call('account/rateLimits/read').catch(() => null);
       return limits ||= reading;
     },
+    codexTokenUsage: () => codexTokenUsage(home),
     async engineAccount(_c, { cwd } = {}) {
       const [result, { config }] = await Promise.all([rpc.call('account/read'), rpc.call('config/read', { cwd })]);
       const provider = providerInfo(config);
