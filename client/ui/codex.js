@@ -418,11 +418,8 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
         tokens.append(h('p', 'muted', 'Estimates use current OpenAI Standard API rates. Subscription billing is separate.'));
         if (result.incomplete) tokens.append(h('p', 'muted', 'Some session logs could not be read.'));
       });
-      const own = info.source === 'local' && !info.installing; // (the user's own Codex works whatever its version)
-      if (own && (info.version !== info.pinned || info.error)) body.append(h('p', 'muted', info.error || `IroWell is tested with Codex ${info.pinned}.`),
-        button(`Install ${info.pinned} on this host`, async () => { await call('codexInstall'); draw(); }));
-      if (!own && (!info.installed || info.error || info.installing)) {
-        body.append(h('p', null, info.error || 'Install the pinned Codex runtime on this host. Your global Codex installation is kept.'), button(info.installing ? 'Installing…' : 'Install on this host', async () => { await call('codexInstall'); draw(); }, 'primary'));
+      if (!info.installed || info.installing || (info.source !== 'local' && info.error)) {
+        body.append(h('p', null, info.error || 'Install Codex to use it on this host.'), button(info.installing ? 'Installing…' : 'Install on this host', async () => { await call('codexInstall'); draw(); }, 'primary'));
         body.querySelector('button').disabled = info.installing;
         if (info.installing) timer = setTimeout(draw, 1500);
         return;

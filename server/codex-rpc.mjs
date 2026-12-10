@@ -8,9 +8,8 @@ import { lines } from './shared.mjs';
 export const CODEX_RUNTIME = JSON.parse(fs.readFileSync(new URL('./codex-runtime.json', import.meta.url), 'utf8'));
 const run = (cmd, args, options = {}) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 120000, maxBuffer: 2 << 20, ...options }, (e, out, err) => e ? reject(new Error(String(err || e.message).trim())) : resolve(out.trim())));
 
-// The Codex this host runs: the version IroWell pins (installed under $IRO_DIR/runtimes by Install on this host),
-// else the user's own `codex` (on PATH, or ~/.local/bin), whatever its version: the account panel says when it
-// isn't the one IroWell is tested with. (IRO_NO_LOCAL_CODEX=1: never the user's own, as in the tests.)
+// The host runs the IroWell-managed runtime if installed, or the user's own `codex` on PATH or in ~/.local/bin.
+// IRO_NO_LOCAL_CODEX=1 disables discovery of the user's runtime.
 export function codexInstallation(dir) {
   const root = path.join(dir, 'runtimes', `codex-${CODEX_RUNTIME.version}-${process.platform}-${process.arch}`);
   const bin = path.join(root, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
@@ -27,7 +26,7 @@ export function codexInstallation(dir) {
   const source = () => process.env.IRO_TEST_CODEX_BIN ? 'test' : fs.existsSync(bin) ? 'pinned' : local() ? 'local' : null;
   const status = () => {
     const from = source();
-    return { version: from === 'local' ? localVersion || 'unknown version' : CODEX_RUNTIME.version, pinned: CODEX_RUNTIME.version, source: from,
+    return { version: from === 'local' ? localVersion || 'unknown version' : CODEX_RUNTIME.version, source: from,
       path: from === 'local' ? local() : from === 'pinned' ? bin : null, installed: !!from, installing: !!installing, error, platform: `${process.platform}/${process.arch}` };
   };
   const command = () => {
@@ -36,7 +35,7 @@ export function codexInstallation(dir) {
     if (fs.existsSync(bin)) return { cmd: process.execPath, args: [bin] };
     const own = local();
     if (own) return { cmd: own, args: [] };
-    throw new Error(`Codex is not installed on this host. Open Codex account → Install on this host (Codex ${CODEX_RUNTIME.version}).`);
+    throw new Error('Codex is not installed on this host. Open Codex account → Install on this host.');
   };
   async function check() {
     const { cmd, args } = command();
