@@ -30,6 +30,20 @@ onFail(async(n)=>{await page.screenshot({path:path.join(work,`codex-fail-${n}.pn
 try {
  await addFolder(page,work);
  await page.click(`.folder[data-dir="${work}"] .folder-new`);
+ const engines=page.getByRole('group',{name:'Session engine'});
+ const usageProvider=page.getByRole('group',{name:'Usage provider'});
+ await page.fill('#input','keep this draft');
+ await engines.getByRole('button',{name:'Codex (GPT)'}).click();
+ check(await engines.getByRole('button',{name:'Codex (GPT)'}).getAttribute('aria-pressed')==='true'
+   &&await page.locator('#input').innerText()==='keep this draft','direct engine switch keeps the composer text');
+ check(await page.locator('#usageBtn .uc-head > span').innerText()==='Claude usage','Usage stays on Claude after switching the draft to Codex');
+ await page.click('#usageBtn');
+ await usageProvider.getByRole('button',{name:'Codex'}).click();
+ await page.locator('#sb-5h').getByText('25%',{exact:true}).waitFor();
+ await page.click('#usageBack');
+ await engines.getByRole('button',{name:'Claude Code'}).click();
+ check(await page.locator('#usageBtn .uc-head > span').innerText()==='Codex usage','Usage stays pinned to Codex after switching the draft back to Claude');
+ await page.fill('#input','');
  // The provider: the tabs at the top of the model panel (Anthropic: Claude, OpenAI: Codex).
  await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button.active').waitFor();
  const tabs=await page.locator('.model-pop .mp-tabs button').evaluateAll(b=>b.map(x=>`${x.textContent}:${x.classList.contains('active')}:${x.disabled}`));
@@ -76,6 +90,7 @@ try {
  await page.locator('.codex-approval .btns button').first().waitFor();
  const A=T.events.find(e=>e.kind==='created'&&e.engine==='codex').sid;
  const native=T.of(A).find(e=>e.kind==='created').nativeSessionId;
+ check(await engines.count()===0,'the direct engine switch only appears before the first message');
  check(wire().find(x=>x.method==='turn/start').params.collaborationMode.settings.reasoning_effort==='high'&&wire().find(x=>x.method==='thread/start').params.permissions===':workspace','Codex settings reach the native thread and turn');
  await cmd({type:'setSettings',engine:'codex',defaults:{effort:null,permissions:null,approvalsReviewer:null}});
  check(await page.inputValue('#codexEffort')==='high','changing defaults leaves existing Codex sessions unchanged');

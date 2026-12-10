@@ -1264,6 +1264,8 @@ table.keys td.key-act { width: 80px; padding-right: 0; text-align: right; }
 .fp-head { padding: 8px 10px 2px; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .fp-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .draft-intro { margin: 18vh auto 0; max-width: 520px; text-align: center; display: flex; flex-direction: column; gap: 6px; }
+.draft-engine { align-self: center; margin-top: 12px; }
+.draft-engine button, #usageProvider button { padding-inline: 12px; }
 .di-t { font-family: var(--serif); font-size: 24px; font-weight: 500; }
 .di-dir { font-family: var(--mono); font-size: 13px; color: var(--accent); }
 .di-note { font-size: 13px; color: var(--muted); }
@@ -1308,6 +1310,7 @@ main.usage-mode > :not(#usageView), main.skills-mode > :not(#skillsView), main.s
 /* ---------- Usage Analysis page (fills the view without scrolling) ---------- */
 #usageView { overflow-y: auto; }
 .usage-bar { flex: none; display: flex; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
+#usageProvider { align-self: flex-start; flex: none; width: fit-content; margin-bottom: 16px; }
 .usage-bar h2 { margin: 0; flex: 1; font-family: var(--serif); font-size: 26px; font-weight: 500; letter-spacing: -.01em; } /* (also the other pages' titles, in .sk-title) */
 /* The sync bar (the usage meters' bar, in the accent like Reconnect's steps): seen while the client has a round of
    questions out to the machines. It keeps its place in the row, and a finished round stays a moment, then fades. */
