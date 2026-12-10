@@ -279,7 +279,7 @@ const rowTime = (min) => { const m = DAY_FROM * 60 + min; return `${two(Math.flo
 const money = (v) => (v >= 100 ? `$${Math.round(v)}` : v >= 10 ? `$${v.toFixed(1)}` : `$${v.toFixed(2)}`);
 const dollars = (v) => (v >= 10 ? `$${Math.round(v)}` : `$${v.toFixed(1)}`); // (under the strips)
 const hrs = (n) => `${+n.toFixed(1)}h`;
-function weekCard(samples, cost, { now, size, pos }) {
+function weekCard(samples, cost, { now, size, pos, showPoints = true }) {
   const sec = h('section', 'week-sec');
   const rows = Math.round((24 * HOUR) / size), step = size / 60000; // (a band's minutes)
   const first = Math.min(samples.find((x) => x.week?.pct != null)?.t ?? now, cost?.[0]?.[0] ?? now);
@@ -293,9 +293,12 @@ function weekCard(samples, cost, { now, size, pos }) {
     const m = view === 'month' && monthStart(now, off);
     const wk = m ? weekOf(m, monthDays(m)) : weekOf(weekStart(now, off)), n = wk.days.length - 1;
     const slot = (t) => { const k = wk.dayOf(t); return k < 0 ? -1 : k * rows + Math.floor(clockMin(t) / step); };
-    const data = Array.from({ length: n * rows }, (_, i) => ({ from: wk.time(Math.floor(i / rows), (i % rows) * step), used: 0 }));
+    const data = Array.from({ length: n * rows }, (_, i) => ({ from: wk.time(Math.floor(i / rows), (i % rows) * step), used: 0, unpriced: 0 }));
     for (let i = data.length - 2; i >= 0; i--) data[i].from = Math.min(data[i].from, data[i + 1].from); // (rows the clock skips: at the moment it skips them)
-    for (const [t, usd] of cost || []) { const b = data[slot(t)]; if (b) b.used += usd; }
+    for (const [t, usd, , , , unpriced = 0] of cost || []) {
+      const b = data[slot(t)];
+      if (b) { b.used += usd; b.unpriced += unpriced; }
+    }
     return { wk, n, slot, data };
   };
   const draw = () => {
@@ -319,7 +322,8 @@ function weekCard(samples, cost, { now, size, pos }) {
     hours.append(h('span', 'week-hour-end', rowTime(rows * step)));
     grid.append(hours);
     const units = h('div', 'week-foot-l');
-    units.append(h('span', null, 'pts'), h('span', null, 'cost'), h('span', null, 'active'));
+    if (showPoints) units.append(h('span', null, 'pts'));
+    units.append(h('span', null, 'cost'), h('span', null, 'active'));
     foot.append(units);
     if (month) foot.append(h('div', 'week-foot-gap'));
     const today = wk.dayOf(now);
@@ -353,7 +357,8 @@ function weekCard(samples, cost, { now, size, pos }) {
         const c = h('div', 'week-cell ' + (b.from > now || !cost ? 'none' : `b${b.used > 0 ? Math.max(1, Math.ceil((b.used / top) * 5)) : 0}`));
         c.dataset.i = d * rows + r;
         strip.append(c);
-        if (b.used > 0) { busy++; spent += b.used; }
+        if (b.used > 0 || b.unpriced) busy++;
+        spent += b.used;
       });
       sums.push({ total, spent, busy });
       (month ? paint : col).append(strip);
@@ -365,7 +370,8 @@ function weekCard(samples, cost, { now, size, pos }) {
       if (month) { group.append(col); continue; }
       grid.append(col);
       const sum = h('div', 'week-sum');
-      sum.append(h('b', null, total ? `+${+total.toFixed(1)}` : '—'), h('span', null, spent ? dollars(spent) : '—'), h('span', null, busy ? hrs((busy * size) / HOUR) : '—'));
+      if (showPoints) sum.append(h('b', null, total ? `+${+total.toFixed(1)}` : '—'));
+      sum.append(h('span', null, spent ? dollars(spent) : '—'), h('span', null, busy ? hrs((busy * size) / HOUR) : '—'));
       foot.append(sum);
     }
     // The week (or month) as a whole.
@@ -398,9 +404,10 @@ function weekCard(samples, cost, { now, size, pos }) {
     names.append(h('div', 'week-tot-h')); // (no title over the week column: an empty slot keeps the days over their strips)
     const pts = weekly.reduce((s, b) => s + b.used, 0);
     const spent = data.reduce((s, b) => s + (b.used > 0 ? b.used : 0), 0);
-    const busy = (data.filter((b) => b.used > 0).length * size) / HOUR;
+    const busy = (data.filter((b) => b.used > 0 || b.unpriced).length * size) / HOUR;
     const whole = h('div', 'week-tot-sum');
-    whole.append(h('b', null, pts ? `+${+pts.toFixed(1)}` : '—'), h('span', null, spent ? dollars(spent) : '—'), h('span', null, busy ? hrs(busy) : '—'));
+    if (showPoints) whole.append(h('b', null, pts ? `+${+pts.toFixed(1)}` : '—'));
+    whole.append(h('span', null, spent ? dollars(spent) : '—'), h('span', null, busy ? hrs(busy) : '—'));
     foot.append(whole);
     // The half hour pointed at is lifted out of its strip: a copy of it over the strip, with a shadow all
     // round (the strip clips what is drawn inside it).
@@ -428,7 +435,8 @@ function weekCard(samples, cost, { now, size, pos }) {
         return;
       }
       const i = +c.dataset.i, b = data[i], r = i % rows, s = sums[Math.floor(i / rows)];
-      const note = b.from > now ? 'not yet' : !cost ? '' : b.used > 0 ? money(b.used) : 'nothing spent';
+      const unpriced = b.unpriced ? `${tokLong(b.unpriced)} unpriced tokens` : '';
+      const note = b.from > now ? 'not yet' : !cost ? '' : [b.used > 0 && money(b.used), unpriced].filter(Boolean).join(' · ') || 'nothing spent';
       // (in a month, the day's totals too: there is no room for them under it)
       const dayTot = month && (s.total || s.spent) ? ` · day ${[s.total && `+${+s.total.toFixed(1)}`, s.spent && dollars(s.spent), s.busy && hrs((s.busy * size) / HOUR)].filter(Boolean).join(' ')}` : '';
       read.textContent = `${day(b.from)} · ${rowTime(r * step)}–${rowTime((r + 1) * step)}${note && ` · ${note}`}${dayTot}`;
@@ -583,7 +591,7 @@ function drawTokens(wrap, W, H, week, now) {
 // `pos`: how far back each card is paged ({ five, cycle, week, month, tok }: 0 the latest, -1 the stretch before, …),
 // and Daily peek's view (`peek`: 'week' or 'month'); the caller's object, changed in place as the ‹ › and the
 // views are used, so a redraw keeps the place.
-export function usagePage(samples, { forecast, live, cost = null, interval = 30, pos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: 'week' } } = {}) {
+export function usagePage(samples, { forecast, live, cost = null, codex = null, interval = 30, pos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: 'week' } } = {}) {
   const now = Date.now();
   const every = interval * 60 * 1000;
   const root = h('div', 'usage-page');
@@ -610,6 +618,31 @@ export function usagePage(samples, { forecast, live, cost = null, interval = 30,
     tiles.append(d);
   };
   const wRes = latest?.week?.resets ? new Date(latest.week.resets) : null;
+  if (codex) {
+    if (latest?.five) tile('5-hour window', latest.five, 5 * HOUR, latest.five.resets ? `resets in ${timeUntil(latest.five.resets, now)}` : '');
+    if (latest?.week) tile('Weekly limit', latest.week, 7 * 24 * HOUR, wRes ? `resets ${wd(wRes)} ${hhmm(wRes)}` : '');
+    if (tiles.childElementCount) {
+      tiles.classList.toggle('one', tiles.childElementCount === 1);
+      root.append(tiles);
+    }
+    const main = h('div', 'usage-main');
+    const charts = h('div', 'usage-charts');
+    const summaries = h('div', 'stat-row');
+    for (const { days, input, cached, written, output, usd, unpriced } of codex.periods || []) {
+      const card = h('div', 'stat');
+      const total = input + cached + written + output;
+      const value = h('div', 'stat-v', usd == null ? '—' : usd > 0 && usd < 0.01 ? '<$0.01' : money(usd));
+      value.append(h('span', 'stat-s', `${tokLong(total)} tokens`));
+      if (unpriced) card.title = `${tokLong(unpriced)} tokens without a rate`;
+      card.append(h('div', 'stat-l', `Last ${days} days`), value);
+      summaries.append(card);
+    }
+    if (summaries.childElementCount) charts.append(summaries);
+    charts.append(tokenCard(cost, { now, pos }));
+    main.append(charts, weekCard([], cost, { now, size: HOUR / 2, pos, showPoints: false }));
+    root.append(main);
+    return root;
+  }
   if (!weekOnly) tile('5-hour window', latest?.five, 5 * HOUR, latest?.five?.resets ? `resets in ${timeUntil(latest.five.resets, now)}` : '');
   tile('Weekly limit', latest?.week, 7 * 24 * HOUR, wRes ? `resets ${wd(wRes)} ${hhmm(wRes)} · in ${timeUntil(latest.week.resets, now)}` : '', f);
   if (!weekOnly) root.append(tiles);

@@ -8,6 +8,14 @@ const work=fs.realpathSync(outDir()), state=path.join(work,'native');fs.mkdirSyn
 process.env.IRO_TEST_CODEX_BIN=path.join(REPO,'test/fixtures/codex-app-server.mjs');
 process.env.IRO_TEST_CODEX_STATE=state;
 process.env.CODEX_HOME=path.join(work,'codex-home');
+const rollouts=path.join(process.env.CODEX_HOME,'sessions');
+fs.mkdirSync(rollouts,{recursive:true});
+const usage={input_tokens:100000,cached_input_tokens:50000,output_tokens:10000,total_tokens:110000};
+fs.writeFileSync(path.join(rollouts,'rollout-usage.jsonl'),[
+ {type:'session_meta',payload:{model_provider:'openai'}},
+ {type:'turn_context',payload:{model:'gpt-6.2-sol'}},
+ {type:'event_msg',payload:{type:'token_count',info:{last_token_usage:usage,total_token_usage:usage}}},
+].map(row=>JSON.stringify({...row,timestamp:new Date().toISOString()})).join('\n'));
 let {client,cmd,token,browser,page,pageErrors}=await startSuite(PORT);
 let T=eventStream(PORT,token);
 const wire=()=>fs.readFileSync(path.join(state,'wire.jsonl'),'utf8').trim().split('\n').map(l=>JSON.parse(l));
@@ -103,9 +111,21 @@ try {
  check((await page.locator('.codex-item').allTextContents()).filter(x=>x.trim()==='Answer: approve').length===1,'completed snapshot replaces deltas');
  check(await page.locator('.codex-turn-diff table.diff').count()===2,'native diffs use the shared line-numbered diff renderer');
  check(await page.locator('.codex-item .tool .tool-head').count()>0,'Codex commands use the shared tool cards');
- await page.click('#codexAccount');await page.getByText('fixture@example.invalid',{exact:false}).waitFor();
+ await page.click('#usageBtn');
+ await page.locator('#usageView .tok-day path.k-in').first().waitFor();
+ check(await page.locator('#usageTitle').innerText()==='Codex Usage Analysis'
+   &&await page.getByRole('heading',{name:'Weekly tokens'}).isVisible()
+   &&await page.getByRole('heading',{name:'Daily peek'}).isVisible(),'Codex opens Usage Analysis with the shared token and cost charts');
+ check(await page.locator('#usageView .week-foot-l').innerText()==='cost\nactive'
+   &&await page.locator('#usageView .stat-v').filter({hasText:'25%'}).isVisible(),'Codex shows live limits and the cost grid without points');
+ await page.getByRole('button',{name:'Month',exact:true}).click();
+ check(await page.locator('#usageView .week-sec.month').isVisible(),'Codex Daily peek switches to the monthly cost grid');
+ await page.click('#usageBack');
+ check(await page.locator('#usageView').isHidden(),'returning from Codex Usage reveals the conversation');
+ await page.click('#usageBtn');await page.click('#usageAccount');await page.getByText('fixture@example.invalid',{exact:false}).waitFor();
  check((await page.locator('body').innerText()).includes('25% used'),'subscription limits from account endpoint');
  await page.keyboard.press('Escape');
+ await page.click('#usageBack');
  for(const [mode,auth] of [['env','Authentication: environment variable GATEWAY_API_KEY'],['key','Native Codex credential: API key'],['chatgpt','Native Codex credential: ChatGPT']]) {
    fs.writeFileSync(path.join(state,'provider-mode'),mode);
    await page.reload();await page.locator('.sess').filter({hasText:'approve'}).first().click();

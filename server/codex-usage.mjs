@@ -24,6 +24,7 @@ const prices = new Map(Object.entries({
 }));
 
 const day = 24 * 60 * 60 * 1000;
+const halfHour = 30 * 60 * 1000;
 
 export async function codexTokenUsage(home, now = Date.now()) {
   const periods = [7, 30].map(days => ({
@@ -31,6 +32,7 @@ export async function codexTokenUsage(home, now = Date.now()) {
   }));
   const oldest = now - 30 * day;
   const seen = new Set();
+  const slots = new Map();
   let incomplete = false;
 
   async function readRollout(file) {
@@ -68,6 +70,14 @@ export async function codexTokenUsage(home, now = Date.now()) {
         const inputCost = (input - cached - written) * inputRate + cached * cacheRate + written * writeRate;
         usd = (input > long ? inputCost * 2 + output * outputRate * 1.5 : inputCost + output * outputRate) / 1e6;
       }
+      const start = Math.floor(time / halfHour) * halfHour;
+      const slot = slots.get(start) || [start, 0, 0, 0, 0, 0];
+      slot[1] += usd ?? 0;
+      slot[2] += input - cached - written;
+      slot[3] += cached + written;
+      slot[4] += output;
+      if (usd === null) slot[5] += tokens;
+      slots.set(start, slot);
       for (const period of periods) {
         if (time < now - period.days * day) continue;
         period.input += input - cached - written;
@@ -99,5 +109,5 @@ export async function codexTokenUsage(home, now = Date.now()) {
 
   await scan(path.join(home, 'sessions'), true);
   await scan(path.join(home, 'archived_sessions'), true);
-  return { periods, incomplete };
+  return { periods, cost: [...slots.values()].sort((a, b) => a[0] - b[0]), incomplete };
 }

@@ -297,6 +297,7 @@ function onStream(d) {
         codexLimits = d.limits || null;
         if (!codexLimits && sessions[current]?.engine === 'codex') loadCodexLimits();
         renderUsageCard();
+        redrawCodexUsage?.();
       }
       codexControls.onPartial(d);
     }
@@ -2351,6 +2352,7 @@ function loadCodexLimits() {
     if (codexLimitsRead !== read) return;
     codexLimits = limits;
     renderUsageCard();
+    redrawCodexUsage?.();
   });
 }
 const FIVE_MS = 5 * 3600e3, WEEK_MS = 7 * 86400e3;
@@ -4016,8 +4018,8 @@ async function openHistory(dir) {
 function showPage(name) {
   if (name) closeBtw();
   const usage = name === 'usage';
-  if (!usage) { redrawUsagePage = null; stopUsageWait(); }
-  brandLogo.hold('sync', usage && usageSyncing);
+  if (!usage) { redrawUsagePage = null; redrawCodexUsage = null; stopUsageWait(); }
+  brandLogo.hold('sync', usage && usageSyncing && $('usageAccount').hidden);
   document.querySelector('main').classList.toggle('usage-mode', usage);
   $('usageView').hidden = !usage;
   $('usageBtn').classList.toggle('on', usage);
@@ -4030,6 +4032,7 @@ function showPage(name) {
 }
 
 let usagePos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: 'week' }; // how far back each card is paged with its ‹ › (0: the latest); Daily peek's view
+let redrawCodexUsage = null;
 // While the usage page has nothing to draw, the logo turns, large, in its middle, and the sidebar's with it.
 let usageWait = null;
 function stopUsageWait() {
@@ -4039,8 +4042,37 @@ function stopUsageWait() {
 }
 // `quiet` (opened by itself, on a fresh page): no alert, and nothing asked until the server is connected.
 async function showUsagePage({ quiet = false } = {}) {
+  const codex = sessions[current]?.engine === 'codex';
+  $('usageTitle').textContent = codex ? 'Codex Usage Analysis' : 'Usage Analysis';
+  $('usageAccount').hidden = !codex;
+  $('usageSync').hidden = codex;
+  redrawUsagePage = redrawCodexUsage = null;
+  stopUsageWait();
   showPage('usage');
   usagePos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: usagePos.peek }; // (the view stays as it was left)
+  if (codex) {
+    let result;
+    const draw = () => {
+      const bucket = codexLimits?.rateLimitsByLimitId?.codex || codexLimits?.rateLimits;
+      const live = { t: Date.now() };
+      for (const window of [bucket?.primary, bucket?.secondary]) {
+        if (!Number.isFinite(window?.usedPercent)) continue;
+        const key = { 300: 'five', 10080: 'week' }[window.windowDurationMins];
+        if (key) live[key] = { pct: window.usedPercent, resets: Number.isFinite(window.resetsAt) ? window.resetsAt * 1000 : null };
+      }
+      const page = usagePage([], { codex: result || {}, live, cost: result?.cost, pos: usagePos });
+      const note = result === undefined ? 'Reading Codex session logs…' : !result?.cost ? 'Codex token history unavailable'
+        : 'Costs use OpenAI Standard API rates for this host.' + (result.incomplete ? ' Some session logs could not be read.' : '');
+      page.prepend(h('div', 'muted', note));
+      $('usageBody').replaceChildren(page);
+    };
+    redrawCodexUsage = draw;
+    draw();
+    loadCodexLimits();
+    result = await call('codexTokenUsage', {}, { quiet }) ?? null;
+    if (redrawCodexUsage === draw) draw();
+    return;
+  }
   // At once, what this browser drew last time for this server; then what the client has on file (as of
   // its last round of the account's machines, so close to now); then the fresh samples, and after them
   // the fresh cost (one round of the machines at a time), each drawn over the one before: nothing older
@@ -4107,7 +4139,8 @@ function keepUsage({ samples, forecast, cost }) {
   const cut = Date.now() - 35 * 24 * 3600 * 1000;
   try { localStorage.setItem(USAGE_KEPT, JSON.stringify({ server: serverId, samples: samples?.filter((x) => x.t >= cut), forecast, cost: cost?.filter((r) => r[0] >= cut) })); } catch {}
 }
-$('usageBtn').onclick = () => (sessions[current]?.engine === 'codex' ? codexControls.showAccount() : !$('usageView').hidden ? showPage(null) : !away?.on && showUsagePage()); // (dimmed while away: see showAwayView)
+$('usageBtn').onclick = () => (!$('usageView').hidden ? showPage(null) : !away?.on && showUsagePage()); // (dimmed while away: see showAwayView)
+$('usageAccount').onclick = () => codexControls.showAccount();
 // The sync bar beside the page's title: the round of questions the client has out to the account's
 // machines (their samples and costs read, the samples one missed copied to it), as far as the data of
 // their answers has arrived, and in its tooltip who hasn't answered yet. `s`: null when no round is under
@@ -4116,7 +4149,7 @@ function gotUsageSync(s) {
   const el = $('usageSync');
   el.classList.toggle('on', !!s);
   usageSyncing = !!s;
-  brandLogo.hold('sync', usageSyncing && !$('usageView').hidden); // (the logo turns while the bar is seen moving)
+  brandLogo.hold('sync', usageSyncing && !el.hidden && !$('usageView').hidden); // (the logo turns while the bar is seen moving)
   el.title = s?.waiting.length ? `Waiting for ${s.waiting.join(', ')}` : '';
   if (!s) return;
   const top = h('span', 'uc-top');
@@ -4709,7 +4742,7 @@ async function panelModal(title, type, draw) {
   const data = await call(type, { sid: current });
   if (data) body.replaceChildren(draw(data)); else if (body.isConnected) closeModal();
 }
-function showUsage() { if (sessions[current]?.engine === 'codex') return codexControls.showAccount(); return panelModal('Usage', 'usage', (u) => usagePanel(u, { forecast: lastForecast?.week })); }
+function showUsage() { if (sessions[current]?.engine === 'codex') return showUsagePage(); return panelModal('Usage', 'usage', (u) => usagePanel(u, { forecast: lastForecast?.week })); }
 function showContext() { return panelModal('Context window', 'context', contextPanel); }
 // The context meter under the composer opens the same panel as /context.
 $('sb-ctx').onclick = () => { if (alive(sessions[current])) showContext(); };

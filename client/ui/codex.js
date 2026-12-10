@@ -385,39 +385,12 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
   }
   async function showAccount({ cwd = session().s?.cwd } = {}) {
     const body = openModal('Codex · provider, account and runtime');
-    const usage = call('codexTokenUsage', {}, { quiet: true }).catch(() => null);
     let timer, login;
     onClose(() => { refreshAccount = null; clearTimeout(timer); if (login) void call('authCancel', { engine: 'codex' }); });
     async function draw() {
       const info = await call('codexInfo');
       if (!info || !body.isConnected) return;
       body.replaceChildren(h('div', 'muted', codexRuntimeLabel(info)), h('div', 'muted', info.home));
-      const tokens = h('section');
-      tokens.append(h('h3', null, 'Token usage on this host'), h('p', 'muted', 'Reading Codex session logs…'));
-      body.append(tokens);
-      void usage.then(result => {
-        if (!tokens.isConnected) return;
-        tokens.lastChild.remove();
-        if (!result) {
-          tokens.append(h('p', 'muted', 'Token usage unavailable'));
-          return;
-        }
-        const count = new Intl.NumberFormat();
-        const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
-        for (const { days, input, cached, written, output, usd, unpriced } of result.periods) {
-          const total = input + cached + written + output;
-          const cost = usd === null ? '' : ` · ${usd > 0 && usd < 0.01 ? '<$0.01' : money.format(usd)} estimated`;
-          tokens.append(h('div', 'codex-limit', `Last ${days} days · ${count.format(total)} tokens${cost}`));
-          if (total) {
-            const parts = [`${count.format(input)} input`, `${count.format(cached)} cache reads`,
-              ...(written ? [`${count.format(written)} cache writes`] : []), `${count.format(output)} output`];
-            if (unpriced) parts.push(`${count.format(unpriced)} unpriced`);
-            tokens.append(h('div', 'muted', parts.join(' · ')));
-          }
-        }
-        tokens.append(h('p', 'muted', 'Estimates use current OpenAI Standard API rates. Subscription billing is separate.'));
-        if (result.incomplete) tokens.append(h('p', 'muted', 'Some session logs could not be read.'));
-      });
       if (!info.installed || info.installing || (info.source !== 'local' && info.error)) {
         body.append(h('p', null, info.error || 'Install Codex to use it on this host.'), button(info.installing ? 'Installing…' : 'Install on this host', async () => { await call('codexInstall'); draw(); }, 'primary'));
         body.querySelector('button').disabled = info.installing;
