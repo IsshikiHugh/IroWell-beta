@@ -1,7 +1,9 @@
 import { createReadStream } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { pipeline } from 'node:stream';
+import * as zlib from 'node:zlib';
 
 // OpenAI Standard USD per million tokens, checked 2026-12-11.
 // https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true
@@ -32,15 +34,16 @@ export async function codexTokenUsage(home, now = Date.now()) {
   const periods = [7, 30].map(days => ({
     days, input: 0, cached: 0, written: 0, output: 0, usd: null, unpriced: 0,
   }));
-  const oldest = now - 30 * day;
   const seen = new Set();
   const slots = new Map();
   let incomplete = false;
 
   async function readRollout(file) {
-    if ((await stat(file)).mtimeMs < oldest) return;
+    const decoder = file.endsWith('.zst') ? zlib.createZstdDecompress() : null;
+    const source = createReadStream(file);
+    const input = decoder ? pipeline(source, decoder, () => {}) : source;
     let model = '', provider = '', previous;
-    for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) {
+    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
       if (!line.includes('"token_count"') && !line.includes('"turn_context"') && !line.includes('"session_meta"')) continue;
       let row;
       try { row = JSON.parse(line); } catch { continue; }
@@ -55,7 +58,7 @@ export async function codexTokenUsage(home, now = Date.now()) {
       if (total != null && previous === total) continue;
       previous = total;
       const time = Date.parse(row.timestamp);
-      if (!Number.isFinite(time) || time < oldest || time > now) continue;
+      if (!Number.isFinite(time) || time > now) continue;
       const key = JSON.stringify([row.timestamp, total, usage]);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -105,7 +108,7 @@ export async function codexTokenUsage(home, now = Date.now()) {
     for (const entry of entries) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) await scan(file);
-      else if (entry.isFile() && entry.name.startsWith('rollout-') && entry.name.endsWith('.jsonl')) {
+      else if (entry.isFile() && /^rollout-.*\.jsonl(?:\.zst)?$/.test(entry.name)) {
         try { await readRollout(file); } catch { incomplete = true; }
       }
     }

@@ -3,6 +3,7 @@ import {startSuite,startClient,eventStream,addFolder,check,until,finish,outDir,R
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {zstdCompressSync} from 'node:zlib';
 import {CODE_FILES} from '../../server/shared.mjs';
 const work=fs.realpathSync(outDir()), state=path.join(work,'native');fs.mkdirSync(state,{recursive:true});
 process.env.IRO_TEST_CODEX_BIN=path.join(REPO,'test/fixtures/codex-app-server.mjs');
@@ -21,6 +22,15 @@ fs.appendFileSync(path.join(rollouts,'rollout-usage.jsonl'), '\n' + JSON.stringi
  type:'event_msg',timestamp:new Date(Date.now()-10*86400e3).toISOString(),
  payload:{type:'token_count',info:{last_token_usage:earlier,total_token_usage:earlier}},
 }));
+const archived=path.join(process.env.CODEX_HOME,'archived_sessions');
+fs.mkdirSync(archived);
+const historicalTime=new Date(Date.now()-40*86400e3).toISOString();
+const historicalRows=[
+ {type:'session_meta',payload:{model_provider:'openai'}},
+ {type:'turn_context',payload:{model:'gpt-5.6-terra'}},
+ {type:'event_msg',payload:{type:'token_count',info:{last_token_usage:usage,total_token_usage:usage}}},
+].map(row=>JSON.stringify({...row,timestamp:historicalTime})).join('\n');
+fs.writeFileSync(path.join(archived,'rollout-historical.jsonl.zst'),zstdCompressSync(Buffer.from(historicalRows)));
 let {client,cmd,token,browser,page,pageErrors}=await startSuite(PORT);
 let T=eventStream(PORT,token);
 const wire=()=>fs.readFileSync(path.join(state,'wire.jsonl'),'utf8').trim().split('\n').map(l=>JSON.parse(l));
@@ -143,6 +153,10 @@ try {
  check(await page.locator('.codex-item .tool .tool-head').count()>0,'Codex commands use the shared tool cards');
  await page.click('#usageBtn');
  await page.locator('#usageView .tok-day path.k-in').first().waitFor();
+ const usageHistory=await ask('codexTokenUsage');
+ check(Math.abs(usageHistory.cost[0][1]-0.23)<1e-9
+   &&usageHistory.cost[0][0]<Date.now()-30*86400e3
+   &&Math.abs(usageHistory.periods[1].usd-0.69)<1e-9,'Codex reads older compressed rollouts without adding them to the 30-day total');
  check(await page.locator('#usageTitle').innerText()==='Codex Usage Analysis'
    &&await page.getByRole('heading',{name:'Weekly tokens'}).isVisible()
    &&await page.getByRole('heading',{name:'Daily peek'}).isVisible(),'Codex opens Usage Analysis with the shared token and cost charts');
