@@ -60,9 +60,10 @@ export async function codexTokenUsage(home, now = Date.now()) {
       if (seen.has(key)) continue;
       seen.add(key);
 
+      // Provider output already includes reasoning tokens. The rollout flag describes
+      // context accounting, not whether reasoning is included in billable output.
       const { input_tokens: input = 0, cached_input_tokens: cached = 0, cache_write_input_tokens: written = 0,
-        output_tokens: generated = 0, reasoning_output_tokens: reasoning = 0 } = usage;
-      const output = generated + (info.last_usage_includes_reasoning === false ? reasoning : 0);
+        output_tokens: output = 0 } = usage;
       const tokens = input + output;
       if (!tokens) continue;
       const modelId = model.replace(/-\d{4}-\d{2}-\d{2}$/, '');

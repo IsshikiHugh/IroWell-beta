@@ -10,11 +10,11 @@ process.env.IRO_TEST_CODEX_STATE=state;
 process.env.CODEX_HOME=path.join(work,'codex-home');
 const rollouts=path.join(process.env.CODEX_HOME,'sessions');
 fs.mkdirSync(rollouts,{recursive:true});
-const usage={input_tokens:100000,cached_input_tokens:50000,output_tokens:10000,total_tokens:110000};
+const usage={input_tokens:100000,cached_input_tokens:50000,output_tokens:10000,reasoning_output_tokens:8000,total_tokens:110000};
 fs.writeFileSync(path.join(rollouts,'rollout-usage.jsonl'),[
  {type:'session_meta',payload:{model_provider:'openai'}},
  {type:'turn_context',payload:{model:'gpt-5.6-terra'}},
- {type:'event_msg',payload:{type:'token_count',info:{last_token_usage:usage,total_token_usage:usage}}},
+ {type:'event_msg',payload:{type:'token_count',info:{last_token_usage:usage,total_token_usage:usage,last_usage_includes_reasoning:false}}},
 ].map(row=>JSON.stringify({...row,timestamp:new Date().toISOString()})).join('\n'));
 const earlier = Object.fromEntries(Object.entries(usage).map(([key, value]) => [key, value * 2]));
 fs.appendFileSync(path.join(rollouts,'rollout-usage.jsonl'), '\n' + JSON.stringify({
