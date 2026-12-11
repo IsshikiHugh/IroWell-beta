@@ -405,6 +405,13 @@ function setConn(up, text, error, t = {}) {
       call('deploy');
     };
     c.append(b);
+  } else if (t.target && !up && !t.stopped) {
+    // Being connected again (after a drop, or an attempt that hangs): now, instead of waiting for the next try.
+    const b = h('button', 'conn-update', 'Reconnect now');
+    b.id = 'reconnectNow';
+    b.title = 'Drop the attempt under way and connect again at once';
+    b.onclick = () => { b.disabled = true; call('reconnect').finally(() => { b.disabled = false; }); };
+    c.append(b);
   }
   if (error && !t.deploying) c.append(h('div', 'conn-err', error));
   // Claude Code isn't logged in on the server: every turn would end at once with "Not logged in".

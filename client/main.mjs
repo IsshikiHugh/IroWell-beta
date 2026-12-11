@@ -776,7 +776,7 @@ function getConn(id) {
   c = {
     id, ...t,
     sse: new Set(), cache: [], boot: null, lastSeq: 0,
-    pipe: null, up: false, lastError: '', retry: 1000, reconnectTimer: null, dropTimer: null, gone: false,
+    pipe: null, up: false, lastError: '', retry: 1000, now: false, reconnectTimer: null, dropTimer: null, gone: false,
     stopped: false, // the daemon was told to stop: don't reconnect (that would start a new one) until Start server
     sdk: null, // { version, cc, latest, latestCc } of the server's Agent SDK (and the Claude Code it ships)
     home: null, user: '', // the name behind the avatar on your messages
@@ -863,6 +863,16 @@ function start(c) {
   c.retry = 1000;
   broadcast(c, status(c));
   if (!c.pipe) connect(c);
+}
+
+// Reconnect now (the page's button while the connection is being made again): the backoff isn't waited out,
+// nor the HELLO_MS of an attempt that hangs (a login or node start held up by a slow NFS home).
+function reconnectNow(c) {
+  if (c.up || c.stopped || c.deploying) return;
+  c.retry = 1000;
+  console.log(`reconnecting to ${c.host || 'this machine'} now (asked in the page)`);
+  if (c.reconnectTimer) { clearTimeout(c.reconnectTimer); c.reconnectTimer = null; connect(c); }
+  else if (c.pipe) { c.now = true; c.pipe.drop(); } // (ended connects again, at once)
 }
 
 function setUp(c, v) {
@@ -1026,8 +1036,10 @@ function connect(c) {
       if (!c.autoInstalled) { c.autoInstalled = true; deploy(c).catch(() => {}); } // it connects once installed
       return; // otherwise the Install button tries again
     }
-    console.error(`transport to ${c.host || 'this machine'} exited (${code}); reconnecting in ${c.retry / 1000}s`);
-    c.reconnectTimer = setTimeout(() => { c.reconnectTimer = null; if (!c.gone) connect(c); }, c.retry);
+    const wait = c.now ? 0 : c.retry; // (Reconnect now: at once)
+    c.now = false;
+    console.error(`transport to ${c.host || 'this machine'} exited (${code}); reconnecting in ${wait / 1000}s`);
+    c.reconnectTimer = setTimeout(() => { c.reconnectTimer = null; if (!c.gone) connect(c); }, wait);
     c.retry = Math.min(c.retry * 2, 15000);
   };
   if (c.local) {
@@ -1924,6 +1936,7 @@ function handle(req, res) {
       if (id && !c) return res.writeHead(400).end();
       if (c && cmd?.type === 'deploy') return json(await deploy(c).then(() => ({ data: null }), (e) => ({ error: e.message }))); // handled here, not by the daemon
       if (c && cmd?.type === 'start') { start(c); return json({ data: null }); }
+      if (c && cmd?.type === 'reconnect') { reconnectNow(c); return json({ data: null }); }
       // The host's ports at localhost: this client's own doing, like deploy.
       if (c && cmd?.type === 'portStatus') return json(await portStatus(c, cmd).then((data) => ({ data }), (e) => ({ error: e.message })));
       if (c && (cmd?.type === 'openPort' || cmd?.type === 'closePort')) {

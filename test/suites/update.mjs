@@ -4,11 +4,19 @@
 // daemon that stops answering, doesn't leave the page stuck.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execSync } from 'node:child_process';
 import { REPO, check, until, finish, seen } from '../lib.mjs';
 import { updateRig } from './_update.mjs';
 
 const r = await updateRig('upa');
 const { page, button, up, note, label, reason, pid, one, args, current, flag } = r;
+// This host's attach.mjs processes (the "remote" end of each attempt to connect): by their folder.
+const attaches = () => execSync('pgrep -f "node attach.mjs" || true').toString().split('\n').filter(Boolean).filter((p) => {
+  try {
+    const cwd = process.platform === 'linux' ? fs.readlinkSync(`/proc/${p}/cwd`) : execSync(`lsof -a -p ${p} -d cwd -Fn`).toString().split('\n').find((l) => l.startsWith('n'))?.slice(1);
+    return !!cwd && fs.realpathSync(cwd) === fs.realpathSync(r.RDIR);
+  } catch { return false; }
+});
 
 try {
   // ---- a host without IroWell: the client installs it by itself. The first try fails (npm offline), which
@@ -66,11 +74,20 @@ try {
 
   // ---- a daemon that stops answering while its pipe stays open (stopped here with SIGSTOP): the client's
   // heartbeat notices, and it reconnects once the daemon answers again (it used to wait forever) ----
+  // Meanwhile each new attempt hangs without a hello: Reconnect now drops it and starts another, at once.
+  await until(async () => (await page.locator('#updateProgress').count()) === 0, 15000, 'the update before has finished');
   const stuck = Number(pid());
   process.kill(stuck, 'SIGSTOP');
   check(await until(async () => (await up.count()) === 0, 15000), 'a daemon that stops answering shows as not connected');
+  const again = page.locator('#reconnectNow');
+  check(await seen(again, 5000), 'while it reconnects, the page offers Reconnect now');
+  check(await until(() => attaches().length === 1, 10000), `an attempt is under way (attach ${attaches().join(' ')})`);
+  const hanging = attaches()[0];
+  await again.click();
+  check(await until(() => attaches().length === 1 && attaches()[0] !== hanging, 5000), `Reconnect now drops the attempt that hangs and makes another (attach ${hanging} -> ${attaches().join(' ')})`);
   process.kill(stuck, 'SIGCONT');
   check(await seen(up, 15000), 'once it answers again, the page is connected again');
+  check(await again.count() === 0, 'connected, there is no Reconnect now');
   check(r.errors.length === 0, 'no page errors' + (r.errors.length ? ': ' + r.errors.join(' | ') : ''));
 } finally {
   await r.close();
