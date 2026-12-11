@@ -3,7 +3,7 @@ import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
-// OpenAI Standard USD per million tokens, checked 2026-12-09.
+// OpenAI Standard USD per million tokens, checked 2026-12-11.
 // https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true
 // Columns: uncached input, cached input, output, 30-minute cache write, long-context threshold.
 const prices = new Map(Object.entries({
@@ -14,7 +14,9 @@ const prices = new Map(Object.entries({
   'gpt-6.1-sol': [2, 0.10, 10, 2.50, 272000],
   'gpt-6.1-terra': [1, 0.05, 5, 1.25, 272000],
   'gpt-6-luna': [0.10, 0.01, 0.50, 0.125, 272000],
-  'gpt-5.6-luna': [0.20, 0.02, 1.20, 0.25],
+  'gpt-5.6-sol': [5, 0.50, 30, 6.25, 272000],
+  'gpt-5.6-terra': [2, 0.20, 12, 2.50, 272000],
+  'gpt-5.6-luna': [0.20, 0.02, 1.20, 0.25, 272000],
   'gpt-5.5': [5, 0.50, 30, 0, 272000],
   'gpt-5.4': [2.50, 0.25, 15, 0, 272000],
   'gpt-5.4-mini': [0.75, 0.075, 4.50],
@@ -63,7 +65,8 @@ export async function codexTokenUsage(home, now = Date.now()) {
       const output = generated + (info.last_usage_includes_reasoning === false ? reasoning : 0);
       const tokens = input + output;
       if (!tokens) continue;
-      const rate = provider === 'openai' && prices.get(model.replace(/-\d{4}-\d{2}-\d{2}$/, ''));
+      const modelId = model.replace(/-\d{4}-\d{2}-\d{2}$/, '');
+      const rate = provider === 'openai' && prices.get(modelId === 'gpt-5.6' ? 'gpt-5.6-sol' : modelId);
       let usd = null;
       if (rate && (!written || rate[3])) {
         const [inputRate, cacheRate, outputRate, writeRate = 0, long = Infinity] = rate;
