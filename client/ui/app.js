@@ -4079,6 +4079,15 @@ function stopUsageWait() {
   usageWait = null;
   brandLogo.hold('usage', false);
 }
+function startUsageWait() {
+  const box = h('div', 'usage-wait');
+  stopUsageWait();
+  usageWait = new LogoMotion(box, 'usage-wait');
+  usageWait.hold('loading', true);
+  brandLogo.hold('usage', true);
+  $('usageBody').replaceChildren(box);
+  return usageWait;
+}
 // `quiet` (opened by itself, on a fresh page): no alert, and nothing asked until the server is connected.
 async function showUsagePage({ quiet = false, provider = usageProvider } = {}) {
   usagePageProvider = provider;
@@ -4096,8 +4105,10 @@ async function showUsagePage({ quiet = false, provider = usageProvider } = {}) {
   showPage('usage');
   usagePos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: usagePos.peek }; // (the view stays as it was left)
   if (codex) {
+    const wait = startUsageWait();
     let result;
     const draw = () => {
+      if (result === undefined) return;
       const bucket = codexLimits?.rateLimitsByLimitId?.codex || codexLimits?.rateLimits;
       const live = { t: Date.now() };
       for (const window of [bucket?.primary, bucket?.secondary]) {
@@ -4105,20 +4116,17 @@ async function showUsagePage({ quiet = false, provider = usageProvider } = {}) {
         const key = { 300: 'five', 10080: 'week' }[window.windowDurationMins];
         if (key) live[key] = { pct: window.usedPercent, resets: Number.isFinite(window.resetsAt) ? window.resetsAt * 1000 : null };
       }
-      const page = usagePage([], { codex: result || {}, live, cost: result?.cost, pos: usagePos });
-      const note = result === undefined ? 'Reading Codex session logs…' : !result?.cost ? 'Codex token history unavailable'
-        : [
-          result.periods?.some((period) => period.unpriced > 0) && 'Totals exclude tokens without a known rate.',
-          result.incomplete && 'Some session logs could not be read.',
-        ].filter(Boolean).join(' ');
-      if (note) page.prepend(h('div', 'muted', note));
-      $('usageBody').replaceChildren(page);
+      $('usageBody').replaceChildren(usagePage([], { codex: result || {}, live, cost: result?.cost, pos: usagePos }));
     };
     redrawCodexUsage = draw;
-    draw();
     loadCodexLimits();
-    result = await call('codexTokenUsage', {}, { quiet }) ?? null;
-    if (redrawCodexUsage === draw) draw();
+    const usage = await call('codexTokenUsage', {}, { quiet });
+    if (redrawCodexUsage !== draw) return;
+    stopUsageWait();
+    await wait.settled();
+    if (redrawCodexUsage !== draw) return;
+    result = usage ?? null;
+    draw();
     return;
   }
   // At once, what this browser drew last time for this server; then what the client has on file (as of
@@ -4132,15 +4140,7 @@ async function showUsagePage({ quiet = false, provider = usageProvider } = {}) {
   let fresh = false, costFresh = false, costAt = 0;
   // Nothing to draw yet: the logo turns until there is. What comes mid-turn is drawn as the turn ends (the
   // latest by then): the logo never stops half way.
-  let wait = null, ending = false;
-  if (!samples) {
-    const box = h('div', 'usage-wait');
-    stopUsageWait();
-    wait = usageWait = new LogoMotion(box, 'usage-wait');
-    wait.hold('loading', true);
-    brandLogo.hold('usage', true);
-    $('usageBody').replaceChildren(box);
-  }
+  let wait = samples ? null : startUsageWait(), ending = false;
   const paint = () => $('usageBody').replaceChildren(usagePage(samples, { forecast, live: lastLimits, cost, interval: appSettings?.usageInterval || 30, pos: usagePos }));
   const draw = () => {
     if (!samples) return;

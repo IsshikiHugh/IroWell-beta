@@ -153,6 +153,8 @@ try {
  check(await page.locator('.codex-item .tool .tool-head').count()>0,'Codex commands use the shared tool cards');
  await page.click('#usageBtn');
  await page.locator('#usageView .tok-day path.k-in').first().waitFor();
+ check(await page.locator('#usageBody .usage-page > :first-child').evaluate(el=>el.classList.contains('stat-row')),
+   'Codex Usage starts with the usage tiles like Claude, without a text row');
  const usageHistory=await ask('codexTokenUsage');
  check(Math.abs(usageHistory.cost[0][1]-0.23)<1e-9
    &&usageHistory.cost[0][0]<Date.now()-30*86400e3
