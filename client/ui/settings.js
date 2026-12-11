@@ -2,11 +2,11 @@
 // (kept on the server the page is on), and what holds across hosts (UI plugins, away mode's settings, kept on
 // this computer and sent to every server). Claude and Codex: what a new session of that engine starts with on
 // this server (model, effort, permissions), and that engine's own features. Each change is saved as soon as it
-// is made. A default left on "Use … config" follows the engine's own configuration, which IroWell never edits.
+// is made. Unset values follow the engine's own configuration, which IroWell never edits.
 import { h } from './render.js';
 import { ask } from './dialog.js';
 import { textArea } from './skills.js';
-import { codexPermissionOptions, codexPermissionValue, codexPermissionSettings, codexAuthLabel, codexRuntimeLabel } from './codex.js';
+import { codexPermissionOptions, codexPermissionValue, codexPermissionSettings, codexNativeModel, codexNativeEffort, codexAuthLabel, codexRuntimeLabel } from './codex.js';
 
 export function openSettings(ctx) {
   let st = ctx.getSettings();
@@ -118,11 +118,14 @@ export function openSettings(ctx) {
     const defaults = h('div');
     const footer = note(`Defaults apply to new Codex sessions on ${host}. Existing conversations keep their settings.`);
     function paintDefaults() {
-      const def = st.codexDefaults || {}, selected = models.find(m => m.value === (def.model || options.model));
+      const def = st.codexDefaults || {};
+      const model = def.model || codexNativeModel(models, options);
+      const selected = models.find(m => m.value === model);
+      const effort = def.effort || codexNativeEffort(selected, options);
       const effective = (value, key) => {
         const nativeKey = { effort: 'model_reasoning_effort', permissions: options.sources?.default_permissions ? 'default_permissions' : 'sandbox_mode' }[key] || key;
         const origin = options.sources?.[nativeKey];
-        const hint = h('span', 'set-hint', `Effective: ${value || 'Codex default'} · ${def[key] ? 'IroWell default' : source(origin)}`);
+        const hint = h('span', 'set-hint', `${value ? value + ' · ' : ''}${def[key] ? 'IroWell setting' : source(origin)}`);
         hint.title = origin?.file || origin?.dotCodexFolder || '';
         if (key === 'effort' && value === 'ultra') hint.append(ctx.effortBars(value));
         return hint;
@@ -132,12 +135,11 @@ export function openSettings(ctx) {
         if (ok) { paintDefaults(); footer.textContent = `Saved · Applies to new Codex sessions on ${host}.`; }
         return ok;
       };
-      const permissionOptions = codexPermissionOptions(options), permissionValue = codexPermissionValue(def);
-      const permissionLabel = permissionValue ? permissionOptions.find(p => p.value === permissionValue)?.label || permissionValue : permissionOptions[0].label.replace(/^Default(?: · )?/, '') || 'Codex default';
-      permissionOptions[0].label = 'Use Codex config';
+      const permissionOptions = codexPermissionOptions(options), permissionValue = codexPermissionValue(def, options);
+      const permissionLabel = permissionOptions.find(p => p.value === permissionValue)?.label || permissionValue;
       defaults.replaceChildren(group('New session defaults'),
-        row('Model', effective(selected?.displayName || def.model || options.model, 'model'), select('codex-model', [['', 'Use Codex config'], ...models.map(m => [m.value, m.displayName || m.value])], def.model, v => update({ model: v || null, effort: null }))),
-        row('Effort', effective(def.effort || options.effort, 'effort'), select('codex-effort', [['', 'Use Codex config'], ...(selected?.supportedReasoningEfforts || []).map(e => [e.reasoningEffort, e.reasoningEffort])], def.effort, v => update({ effort: v || null }))),
+        row('Model', effective(selected?.displayName || model, 'model'), select('codex-model', models.map(m => [m.value, m.displayName || m.value]), model, v => update({ model: v, effort: null }))),
+        row('Effort', effective(effort, 'effort'), select('codex-effort', (selected?.supportedReasoningEfforts || []).map(e => [e.reasoningEffort, e.reasoningEffort]), effort, v => update({ effort: v }))),
         row('Work mode', 'Execute a task, or discuss a plan first', select('codex-mode', [['default', 'Execute'], ['plan', 'Plan']], def.mode || 'default', v => update({ mode: v }))),
         row('Permissions', effective(permissionLabel, 'permissions'), select('codex-permissions', permissionOptions, permissionValue, async v => {
           if (v === ':danger-full-access' && !await ask('New Codex sessions would run without sandbox restrictions or approval prompts.', { ok: 'Enable full access' })) return false;

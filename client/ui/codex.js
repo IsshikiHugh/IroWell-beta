@@ -9,13 +9,17 @@ const permissionLabels = {
   ':workspace': ['Auto · workspace', 'Edit files and run commands in the workspace; ask before going outside it', 'acceptEdits'],
   ':danger-full-access': ['Full access', 'No sandbox restrictions or approval prompts', 'bypassPermissions'],
 };
-export const codexPermissionValue = s => s.permissions === ':workspace' && s.approvalsReviewer === 'auto_review' ? 'auto-review' : s.permissions || '';
+export function codexPermissionValue(s, options = {}) {
+  const permission = s.permissions || s.nativePermissions || (s.permissionLabel === 'External sandbox' ? '' : options.defaultPermissions);
+  const reviewer = s.permissions ? s.approvalsReviewer : s.effectiveReviewer || options.approvalsReviewer;
+  return permission === ':workspace' && reviewer === 'auto_review' ? 'auto-review' : permission || '';
+}
 export const codexPermissionSettings = value => ({ permissions: value === 'auto-review' ? ':workspace' : value || null, approvalsReviewer: value === 'auto-review' ? 'auto_review' : null });
 export function codexPermissionOptions(options = {}) {
-  const native = options.defaultPermissions, auto = options.approvalsReviewer === 'auto_review', requirements = options.requirements;
+  const { requirements } = options;
   const allowed = (policy, reviewer) => (!requirements?.allowedApprovalPolicies || requirements.allowedApprovalPolicies.includes(policy))
     && (!requirements?.allowedApprovalsReviewers || requirements.allowedApprovalsReviewers.includes(reviewer));
-  const choices = [{ value: '', label: `Default${auto ? ' · Auto-review' : permissionLabels[native] ? ' · ' + permissionLabels[native][0] : ''}`, description: 'Use native Codex permissions' }];
+  const choices = [];
   for (const p of options.permissions || []) {
     const [label, description, tone] = permissionLabels[p.id] || [p.id, p.description || '', 'default'];
     choices.push({ value: p.id, label, description: p.description || description, tone,
@@ -24,6 +28,11 @@ export function codexPermissionOptions(options = {}) {
       description: 'Automatically review requests to go outside the workspace; keep sandbox restrictions', disabled: p.allowed === false || !allowed('on-request', 'auto_review') });
   }
   return choices;
+}
+export const codexNativeModel = (models, options) => options?.model || models.find(m => m.isDefault)?.value || '';
+export function codexNativeEffort(model, options) {
+  const effort = options?.effort;
+  return model?.supportedReasoningEfforts?.some(e => e.reasoningEffort === effort) ? effort : model?.defaultReasoningEffort || '';
 }
 export function codexAuthLabel(a) {
   const p = a.provider;
@@ -62,12 +71,17 @@ export function codexReplay(events, from) {
 
 export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadImage, completed, plan, step, stepChanged }) {
   const turns = new Map(), items = new Map(), pending = new Map(), images = new Set();
+  const questions = new Map();
+  function question(e) {
+    startTurn(e);
+    questions.set(e.uuid, turn());
+  }
   function ensure(id, item) {
     if (!turns.has(id)) {
       const text = item?.content?.filter(x => x.type === 'text').map(x => x.text).join('\n') || (item?.type === 'contextCompaction' ? '/compact' : 'Codex');
       startTurn({ text, turnId: id, uuid: item?.id, engine: 'codex' });
       const t = turn(); t.codexId = id; turns.set(id, t);
-    } else if (item?.type === 'userMessage') {
+    } else if (item?.type === 'userMessage' && !turns.get(id).shownByIroWell) {
       turns.get(id).sec.querySelector('.turn-q-text').textContent = item.content.filter(x => x.type === 'text').map(x => x.text).join('\n');
     }
     return turns.get(id);
@@ -75,6 +89,7 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
   function update(item, turnId, done = false) {
     const t = ensure(turnId, item);
     if (item.type === 'userMessage') {
+      if (t.shownByIroWell) return;
       if (!images.has(item.id)) {
         images.add(item.id);
         const row = h('div', 'thumbs');
@@ -163,6 +178,14 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
   }
   function event(e) {
     if (e.kind === 'codex_history' || e.kind === 'codex_reset') addHistory(e);
+    else if (e.kind === 'codex_bind_turn') {
+      const row = questions.get(e.uuid);
+      if (!row) return;
+      row.codexId = e.turnId;
+      row.shownByIroWell = true;
+      turns.set(e.turnId, row);
+      questions.delete(e.uuid);
+    }
     else if (e.kind === 'codex_item') update(e.item, e.turnId, e.completed);
     else if (e.kind === 'codex_delta') {
       const prior = items.get(e.itemId)?.item;
@@ -200,7 +223,7 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
         pending.delete(e.rid); }
     }
   }
-  return { event };
+  return { event, question };
 }
 
 function approvalCard(e, send) {
@@ -295,16 +318,14 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
   const controls = h('div', 'codex-controls');
   const model = h('select'), effort = h('select'), mode = h('select'), permissions = h('select');
   model.id = 'codexModel'; effort.id = 'codexEffort'; mode.id = 'codexMode'; permissions.id = 'codexPermissions';
-  const accountButton = button('Codex account', () => showAccount(), 'sb-act'); accountButton.id = 'codexAccount';
   const option = (select, value, label) => { const o = h('option', null, label); o.value = value; select.append(o); return o; };
   for (const [el, title] of [[model, 'Model'], [effort, 'Reasoning effort'], [mode, 'Work mode'], [permissions, 'Permissions']]) { el.title = title; el.setAttribute('aria-label', title); }
   const MODES = [['default', 'Execute', 'Make changes and run commands'], ['plan', 'Plan', 'Discuss a plan before implementation']];
-  for (const [value, label] of MODES) option(mode, value, label);
-  model.className = effort.className = mode.className = 'dd-native';
-  // (the model, the effort and Execute / Plan have no button of their own: the status line's Model & effort button
-  // shows them, as a Claude session's, and its panel picks them; these hold the values)
-  controls.append(model, effort, mode, permissions, accountButton);
-  const menus = [permissions].map(el => enhanceSelect(el, { className: 'dd-modepick', button: modeView, item: modeItem }));
+  for (const [value, label, description] of MODES) option(mode, value, label).title = description;
+  model.className = effort.className = 'dd-native';
+  // Model and effort share the picker. Mode and permissions each have a dropdown.
+  controls.append(model, effort, mode, permissions);
+  const menus = [mode, permissions].map(el => enhanceSelect(el, { className: 'dd-modepick', button: modeView, item: modeItem }));
   const catalogs = new Map();
   let key = '', loaded = null, error = null, refreshAccount = null;
   function reset() { catalogs.clear(); key = ''; loaded = error = null; }
@@ -362,23 +383,32 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
     if (!controls.isConnected) mount(controls);
     const k = `${host()}\n${s.cwd}`;
     if (key !== k || (!loaded && !error)) void load(s);
-    const provider = loaded?.options.provider;
-    accountButton.textContent = provider?.custom ? `Codex · ${provider.id}` : 'Codex account';
-    accountButton.title = provider ? `${provider.custom ? 'Custom model provider' : 'Model provider'}: ${provider.name}${provider.baseUrl ? '\n' + provider.baseUrl : ''}` : 'Codex account and runtime';
     const models = loaded?.models || [];
-    model.replaceChildren(); option(model, '', 'Native model');
+    const value = s.modelChoice || s.model || codexNativeModel(models, loaded?.options);
+    const current = models.find(m => m.value === value);
+    model.replaceChildren();
     for (const m of models) option(model, m.value, m.displayName || m.value);
-    model.value = s.modelChoice || '';
-    const current = models.find(m => m.value === (s.modelChoice || s.model || loaded?.options.model));
-    effort.replaceChildren(); option(effort, '', 'Native effort');
+    if (value && !current) option(model, value, value);
+    model.value = value;
+    effort.replaceChildren();
     for (const e of current?.supportedReasoningEfforts || []) option(effort, e.reasoningEffort, e.reasoningEffort);
-    effort.value = s.effortChoice || '';
+    const reasoning = s.effortChoice || s.effort || codexNativeEffort(current, loaded?.options);
+    if (reasoning && ![...effort.options].some(o => o.value === reasoning)) option(effort, reasoning, reasoning);
+    effort.value = reasoning;
     mode.value = s.mode || 'default';
     permissions.replaceChildren();
-    for (const p of codexPermissionOptions({ ...loaded?.options, defaultPermissions: s.permissionLabel || loaded?.options.defaultPermissions, approvalsReviewer: s.effectiveReviewer || loaded?.options.approvalsReviewer })) {
+    const permission = codexPermissionValue(s, loaded?.options);
+    const profiles = codexPermissionOptions(loaded?.options);
+    if (!profiles.some(p => p.value === permission)) {
+      const label = s.permissionLabel?.trim();
+      const profileLabel = permission === 'auto-review' ? 'Auto-review' : permissionLabels[permission]?.[0];
+      const current = option(permissions, permission, profileLabel || (label && !label.startsWith('{') ? label : permission || 'Permissions'));
+      current.hidden = current.disabled = true;
+    }
+    for (const p of profiles) {
       const o = option(permissions, p.value, p.label); o.dataset.tone = p.tone || 'default'; o.title = p.description; o.disabled = !!p.disabled;
     }
-    permissions.value = codexPermissionValue(s);
+    permissions.value = permission;
     for (const el of [model, effort, mode, permissions]) el.disabled = !loaded || !!s.pending || s.codexSettingsPending || s.closed || s.state === 'ended';
     for (const menu of menus) menu.refresh();
     controls.title = error || (s.state === 'running' || s.state === 'waiting' ? 'Changes apply to the next turn' : 'Uses the execution machine’s native Codex configuration');
@@ -437,41 +467,31 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
     refreshAccount = async d => { if (d.op === 'codex-login') login = null; await draw(); if (d.error && body.isConnected) body.append(h('p', 'err', d.error)); };
     await draw();
   }
-  // The effort Codex runs model `value` ('': the native one) at when none is picked: the config's, if that model
-  // takes it, else the model's own default ('' when Codex doesn't say).
-  function nativeEffort(data, value) {
-    const m = data?.models.find(m => m.value === (value || data.options.model));
-    const levels = (m?.supportedReasoningEfforts || []).map(e => e.reasoningEffort);
-    return levels.includes(data?.options.effort) ? data.options.effort : m?.defaultReasoningEffort || '';
-  }
   return { el: controls, render, showAccount, reset,
     // What the status line's button shows: the model and effort a Codex session runs (or will).
     label() {
-      const { s } = session(), models = loaded?.models || [];
-      const m = models.find(m => m.value === (s.modelChoice || s.model || loaded?.options.model));
-      return { name: m?.displayName || s.modelChoice || s.model || loaded?.options.model || 'Model', effort: s.effortChoice || s.effort || nativeEffort(loaded, s.modelChoice || s.model || ''), plan: s.mode === 'plan', disabled: model.disabled };
+      return { name: model.selectedOptions[0]?.textContent || 'Model', effort: effort.value, disabled: model.disabled };
     },
     // The model panel's Codex side for session `s` (one that runs Codex, or a draft that would): its models,
-    // the efforts each takes, Execute / Plan, what is picked, and how a pick is applied (to the open session). Null when Codex
+    // the efforts each takes, what is picked, and how a pick is applied (to the open session). Null when Codex
     // can't be asked on this host (not installed, say).
     async picker(s) {
       const data = await catalog(s.cwd);
       if (!data?.models) return data;
       if (error && key === `${host()}\n${s.cwd}`) { loaded = data; error = null; redraw(); } // (it failed before: asked again, it answered)
       const codex = s.engine === 'codex', def = codex ? {} : defaults();
-      const value = codex ? s.modelChoice || '' : def.model || '';
-      // (no "Default" effort: the one Codex would run is shown as picked; only a model it lists no efforts for keeps Default)
-      const effort = (codex ? s.effortChoice || s.effort : def.effort) || nativeEffort(data, value);
-      const work = (codex && s.mode) || 'default';
-      return { choices: [{ value: '', displayName: 'Default · ' + (data.options.model || 'Native model'), description: 'Use the native Codex model configuration' }, ...data.models],
-        value, effort, mode: work, modes: MODES, fallback: v => nativeEffort(data, v), efforts(value) {
-          const m = data.models.find(m => m.value === (value || data.options.model));
-          const levels = (m?.supportedReasoningEfforts || []).map(e => [e.reasoningEffort, e.reasoningEffort, e.description || '']);
-          return levels.length ? levels : [['', 'Default', 'Use native reasoning effort']];
-        }, async apply(next, reasoning, to = work) {
-          if (next !== value) await change('setModel', { model: next, modelChoice: next, effort: '', effortChoice: '' });
-          if (reasoning !== effort || next !== value) await change('setEffort', { effort: reasoning, effortChoice: reasoning });
-          if (to !== work) await change('setMode', { mode: to, modeSet: true });
+      const value = (codex ? s.modelChoice || s.model : def.model) || codexNativeModel(data.models, data.options);
+      const findModel = id => data.models.find(m => m.value === id);
+      const fallback = id => codexNativeEffort(findModel(id), data.options);
+      const effort = (codex ? s.effortChoice || s.effort : def.effort) || fallback(value);
+      const choices = value && !findModel(value) ? [{ value }, ...data.models] : data.models;
+      return { choices, value, effort, fallback, efforts(value) {
+          return (findModel(value)?.supportedReasoningEfforts || []).map(e => [e.reasoningEffort, e.reasoningEffort, e.description || '']);
+        }, async apply(next, reasoning) {
+          if (next && next !== value) await change('setModel', { model: next, modelChoice: next, effort: '', effortChoice: '' });
+          if ((reasoning !== effort || next !== value) && findModel(next)?.supportedReasoningEfforts?.some(e => e.reasoningEffort === reasoning)) {
+            await change('setEffort', { effort: reasoning, effortChoice: reasoning });
+          }
         } };
     }, catalog,
     onPartial(d) {

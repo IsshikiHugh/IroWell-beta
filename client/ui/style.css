@@ -1154,7 +1154,6 @@ select { font: inherit; font-size: 12px; color: inherit; background: var(--card)
 .mp-list { max-height: 45vh; overflow-y: auto; margin: 0 -6px; }
 .mp-sep { height: 1px; background: var(--line); margin: 10px 0 12px; }
 .mp-tabs { margin-bottom: 12px; }
-.mp-mode { margin: 12px 0 6px; }
 .mp-note { font-size: 13px; color: var(--muted); padding: 6px 0; }
 .mp-fix { margin-top: 6px; }
 .eff-slider { display: flex; flex-direction: column; gap: 6px; }
@@ -1589,10 +1588,11 @@ details[open] > summary::before, .steps.open .steps-head .chev::before, .trig.op
 .toast.note { max-width: min(360px, calc(100vw - 16px)); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; padding: 6px 10px; pointer-events: auto; z-index: 82; }
 /* Codex uses native items and separate work-mode / permission controls. */
 .codex-controls { display: contents; }
+#codexPermissions + .dd-btn { max-width: 150px; }
+#codexPermissions + .dd-btn .dd-mode { min-width: 0; }
 .codex-controls[hidden], .codex-plan[hidden], .codex-hidden { display: none !important; }
 .codex-commentary { color: var(--muted); }
 .codex-approval pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 440px; overflow: auto; }
 .codex-approval .btns { flex-wrap: wrap; }
 .codex-plan { border-top: 1px solid var(--line); padding: 14px 0; font-size: 12px; }
-#codexAccount { max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .codex-limit { padding: 6px 0; }

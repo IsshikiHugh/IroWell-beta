@@ -473,7 +473,9 @@ function emit(sid, ev, replay = false) {
 
 // ---- sessions ----
 const sessions = new Map();
+const HOLD_MS = Number(process.env.IRO_HOLD_MS ?? 5000);
 const codex = createCodex({ dir: DIR, sessions, remote: () => remote, emit, partial, resolveDir, addFolder: dir => addFolder(dir),
+  holdMs: HOLD_MS, saveMedia, shownOf,
   uiPrompt: () => uiPrompt(), skillsDir: SKILLS_DIR ? path.resolve(SKILLS_DIR) : null, workOf: (s) => workplace(s),
   // (what a Claude session's hooks say, see run(): the same texts)
   turnNotes: (s) => ({ 'irowell:progress': progressNews(s.nativeSessionId).hookSpecificOutput?.additionalContext }),
@@ -1807,7 +1809,6 @@ function deliver(s, msg) {
 // line, say). A held message leaves the hold only by letGo (to the CLI) or takeBack (out of the
 // conversation, its text handed back): whatever ends the hold calls one of them, so a message that shows
 // as sent always reaches Claude. (s.hold: { uuid, text, images, msg, was, first, cli, timer })
-const HOLD_MS = Number(process.env.IRO_HOLD_MS ?? 5000);
 function holdMessage(s, h) {
   s.hold = { ...h, cli: false };
   s.hold.timer = setTimeout(() => letGo(s), HOLD_MS);

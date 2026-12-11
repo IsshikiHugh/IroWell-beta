@@ -50,20 +50,21 @@ try {
  check(tabs.join()==='Anthropic:true:false,OpenAI:false:false',`a new draft's model panel opens on its provider, with the other one to pick (${tabs})`);
  await page.locator('.model-pop .mp-tabs button[data-engine="codex"]').click();
  await page.locator('.model-pop .eff-slider').waitFor();
- check(await page.locator('.model-pop .mp-list .dd-item').count()===2,'the OpenAI tab lists Codex\'s models, in the shared model and effort panel');
+ check(await page.locator('.model-pop .mp-list .dd-item').count()===1&&await page.locator('.model-pop .mp-list .hover .dd-label').innerText()==='Fixture model','the model panel selects the configured model without a duplicate alias');
  await page.keyboard.press('Escape');
  check(await page.locator('#mode').isVisible()&&await page.locator('#codexMode').count()===0,'Esc leaves the draft on Claude');
  await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button[data-engine="codex"]').click();await page.locator('.model-pop .eff-slider').waitFor();
  await page.keyboard.press('Enter');
  await page.waitForFunction(()=>!document.querySelector('#codexModel').disabled);
  check(await page.locator('#mode').isHidden(),'Claude controls hidden for Codex draft');
- check(/Fixture model|fixture-model/.test(await page.locator('#modelBtn').innerText())&&await page.locator('#codexModelBtn').count()===0,'the one Model & effort button shows the Codex model');
+ check(/Fixture model|fixture-model/.test(await page.locator('#modelBtn .mb-name').innerText())&&await page.locator('#modelBtn .dd-effort').isVisible(),'the status line groups Codex model and effort in one button');
  await cmd({type:'setSettings',defaults:{effort:'max'}});
  const settingsRequests=[];
  const recordSettings=req=>{if(req.url().endsWith('/cmd')&&req.postData())settingsRequests.push(JSON.parse(req.postData()));};
  page.on('request',recordSettings);
  await page.click('#settingsBtn');
  await page.locator('select[name="codex-effort"]').waitFor();
+ check(await page.inputValue('select[name="codex-model"]')==='fixture-model'&&await page.inputValue('select[name="codex-effort"]')==='medium'&&await page.inputValue('select[name="codex-permissions"]')===':read-only','Codex Settings selects the effective native values');
  check(!settingsRequests.some(r=>r.type==='models'&&r.engine!=='codex'),'Codex Settings opens without loading Claude models');
  page.off('request',recordSettings);
  check((await page.locator('#settings-codex').innerText()).includes('user config'),'Settings displays the native configuration source');
@@ -78,16 +79,19 @@ try {
  check((await page.locator('#settings-codex').innerText()).includes('fixture-mcp · Connection status unavailable'),'native environment lists skills and reports unknown MCP status honestly');
  await page.screenshot({path:path.join(work,'codex-settings.png')});
  await page.locator('.modal-head button').click();
- // Clearing a draft selection to native is explicit, even when host defaults later change.
- await page.selectOption('#codexEffort','');
- await cmd({type:'setSettings',engine:'codex',defaults:{effort:'medium'}});
- check(await page.inputValue('#codexEffort')==='','explicit native effort survives subsequent default changes');
+ // A draft's concrete effort selection survives later Settings changes.
+ await page.selectOption('#codexEffort','medium');
+ await cmd({type:'setSettings',engine:'codex',defaults:{effort:'high'}});
+ check(await page.inputValue('#codexEffort')==='medium','explicit draft effort survives subsequent default changes');
  await page.selectOption('#codexEffort','high');
  await ask('authLogin',{device:true});
  check(!!(await cmd({type:'new',engine:'codex',cwd:work,text:'blocked during login'})).error,'account switching blocks new work until completed or cancelled');
  await ask('authCancel');
  await page.fill('#input','approve');await page.click('#send');
  await page.locator('.codex-approval .btns button').first().waitFor();
+ const approvalSteps=page.locator('.steps').filter({has:page.locator('.codex-approval')});
+ await approvalSteps.locator('.steps-head').click();
+ check(await approvalSteps.getByRole('button',{name:'Allow once'}).isVisible(),'folding steps cannot hide a pending Codex approval');
  const A=T.events.find(e=>e.kind==='created'&&e.engine==='codex').sid;
  const native=T.of(A).find(e=>e.kind==='created').nativeSessionId;
  check(await engines.count()===0,'the direct engine switch only appears before the first message');
@@ -98,16 +102,20 @@ try {
  await openFolderHistory(page,work);
  await page.locator('.hlist').getByText('No past sessions in this folder.').waitFor();
  await page.keyboard.press('Escape');
+ check(await page.locator('#modelBtn .dd-effort').innerText()==='high','the shared model button shows the active effort');
  await page.locator('#sb-5h').getByText('25%', { exact: true }).waitFor();
  check((await page.locator('#sb-5h').innerText()).includes('5-hour window') && await page.locator('#sb-7d').isHidden(), 'sidebar shows the Codex limit and omits the missing secondary window');
  await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button.active').waitFor();
  const fixed=await page.locator('.model-pop .mp-tabs button').evaluateAll(b=>b.map(x=>`${x.dataset.engine}:${x.classList.contains('active')}:${x.disabled}`));
  check(fixed.join()==='claude:false:true,codex:true:false',`a started session stays with its provider: the other tab is off (${fixed})`);
  check(await page.locator('#railtabs [data-tab="btw"]').isVisible(),'a Codex session has the btw tab');
- check(await page.locator('#codexMode + .dd-btn').count()===0&&await page.locator('.model-pop .mp-mode button.active').innerText()==='Execute','Execute / Plan is in the Model & effort panel: the status line has no button for it');
- await page.locator('.model-pop .mp-mode button[data-mode="plan"]').click();await page.keyboard.press('Enter');
- await page.waitForFunction(()=>document.querySelector('#codexMode').value==='plan'&&/Plan/.test(document.querySelector('#modelBtn').innerText));
- check((await ask('stats',{sid:A})).mode==='plan','Plan picked there reaches the session, and the button says so');
+ await page.keyboard.press('Escape');
+ const modeButton=page.locator('#codexMode + .dd-btn');
+ check(await modeButton.innerText()==='Execute','the status line shows the current work mode');
+ await modeButton.click();
+ await page.locator('.dd-menu .dd-item').filter({hasText:'Plan'}).click();
+ await page.waitForFunction(()=>document.querySelector('#codexMode').value==='plan'&&document.querySelector('#codexMode + .dd-btn').innerText==='Plan');
+ check((await ask('stats',{sid:A})).mode==='plan','selecting Plan in the status line updates the session');
  await cmd({type:'setMode',sid:A,engine:'codex',mode:'default'});
  // IroWell's own layer is the same as Claude's: the UI prompt and IroWell's skills.
  const started=wire().find(x=>x.method==='thread/start').params;
@@ -128,6 +136,8 @@ try {
  check(results.filter(r=>!r.error).length===1,'only the first approval answer succeeds');
  await until(()=>turns(A).length===2,5000,'queue completes');
  await page.waitForFunction(()=>document.querySelectorAll('.turn-foot').length===2);
+ await approvalSteps.locator('.steps-head').click();
+ check(await approvalSteps.locator('.steps-list').isVisible(),'a resolved Codex approval no longer prevents toggling steps');
  check((await page.locator('.codex-item').allTextContents()).filter(x=>x.trim()==='Answer: approve').length===1,'completed snapshot replaces deltas');
  check(await page.locator('.codex-turn-diff table.diff').count()===2,'native diffs use the shared line-numbered diff renderer');
  check(await page.locator('.codex-item .tool .tool-head').count()>0,'Codex commands use the shared tool cards');
@@ -159,12 +169,10 @@ try {
  await page.click('#usageBtn');await page.click('#usageAccount');await page.getByText('fixture@example.invalid',{exact:false}).waitFor();
  check((await page.locator('body').innerText()).includes('25% used'),'subscription limits from account endpoint');
  await page.keyboard.press('Escape');
- await page.click('#usageBack');
  for(const [mode,auth] of [['env','Authentication: environment variable GATEWAY_API_KEY'],['key','Native Codex credential: API key'],['chatgpt','Native Codex credential: ChatGPT']]) {
    fs.writeFileSync(path.join(state,'provider-mode'),mode);
    await page.reload();await page.locator('.sess').filter({hasText:'approve'}).first().click();
-   await page.getByRole('button',{name:'Codex · custom',exact:true}).waitFor();
-   await page.click('#codexAccount');await page.getByText('Using custom model provider: custom · Fixture Gateway',{exact:true}).waitFor();
+   await page.click('#usageBtn');await page.click('#usageAccount');await page.getByText('Using custom model provider: custom · Fixture Gateway',{exact:true}).waitFor();
    check((await page.locator('body').innerText()).includes(auth)&&!(await page.locator('body').innerText()).includes('Not signed in'),'custom '+mode+' authentication is separate from provider status');
    await page.getByText('API endpoint: https://gateway.example.invalid/v1',{exact:true}).waitFor();
    const info=await ask('engineAccount',{cwd:work});
@@ -175,7 +183,9 @@ try {
    await page.keyboard.press('Escape');
  }
  fs.rmSync(path.join(state,'provider-mode'));
+ await page.click('#usageBack');
  await page.click('#codexPermissions + .dd-btn');
+ check(await page.locator('.dd-menu .dd-item').filter({hasText:/Default/}).count()===0&&await page.locator('.dd-menu .dd-item.sel').filter({hasText:'Auto · workspace'}).count()===1,'the permission menu selects the active profile without a Default row');
  check(await page.locator('.dd-menu .dd-item.disabled').filter({hasText:'Full access'}).count()===1,'policy-forbidden full access is disabled in the shared menu');
  await page.screenshot({path:path.join(work,'codex-permissions.png')});
  await page.locator('.dd-menu .dd-item').filter({hasText:'Auto-review · Approve for me'}).click();
@@ -467,6 +477,17 @@ try {
   const env={...process.env,PATH:`${bin}:/usr/bin:/bin`,HOME:work};delete env.IRO_TEST_CODEX_BIN;delete env.IRO_NO_LOCAL_CODEX;
   const out=JSON.parse(await new Promise(r=>{let o='';const c=spawn(process.execPath,['--input-type=module','-e',probe],{env});c.stdout.on('data',d=>o+=d);c.on('close',()=>r(o||'{}'));}));
   check(out.source==='local'&&out.version==='0.1.0'&&out.cmd===path.join(bin,'codex')&&out.installed&&!out.error,`with no pinned runtime, the codex on PATH is used at its own version (${JSON.stringify(out)})`);}
+ fs.writeFileSync(path.join(state,'sandbox-only'),'');
+ const sandboxOnly=await ask('new',{cwd:work,text:'Sandbox-only session'});
+ fs.rmSync(path.join(state,'sandbox-only'));
+ await page.locator('.sess').filter({hasText:'Sandbox-only session'}).click();
+ const sandboxPermission=page.locator('#codexPermissions + .dd-btn');
+ await sandboxPermission.getByText('Auto · workspace',{exact:true}).waitFor();
+ check(T.of(sandboxOnly.sid).some(e=>e.kind==='init'&&e.nativePermissions===':workspace'),'a new session with only a sandbox policy displays its effective workspace label');
+ check(await sandboxPermission.evaluate(el=>{
+   const next = document.querySelector('#sb-ctx:not([hidden]), #stop');
+   return el.getBoundingClientRect().right <= next.getBoundingClientRect().left;
+ }),'the workspace label fits before the next visible status control');
  await page.reload();await page.locator('#conn .dot.up').waitFor();
  check(!pageErrors.length,`browser has no script errors: ${pageErrors.join('; ')}`);
  check(T.dupes===0,'transport has no duplicate event sequences');

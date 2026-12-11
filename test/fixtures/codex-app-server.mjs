@@ -54,7 +54,11 @@ async function handle(method,p) {
   let turns=source?.turns||[];
   if (p.lastTurnId) turns=turns.slice(0,turns.findIndex(t=>t.id===p.lastTurnId)+1);
   const t={id:randomUUID(),sessionId:source?.sessionId||'tree-id',cwd:p.cwd,historyMode:'paginated',preview:'Fixture conversation',name:null,createdAt:Date.now()/1000,updatedAt:Date.now()/1000,status:{type:'idle'},turns};
-  save(t);loaded.add(t.id);return response(t);
+  save(t);loaded.add(t.id);
+  if (!p.permissions && fs.existsSync(path.join(dir,'sandbox-only'))) {
+   return {...response(t),activePermissionProfile:undefined,sandbox:{type:'workspaceWrite',writableRoots:[],networkAccess:true}};
+  }
+  return response(t);
  }
  if (method==='thread/read') return {thread:read(p.threadId)};
  if (method==='thread/resume') {const t=read(p.threadId);loaded.add(t.id);return response(t);}
