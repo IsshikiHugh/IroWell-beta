@@ -4107,10 +4107,11 @@ async function showUsagePage({ quiet = false, provider = usageProvider } = {}) {
       }
       const page = usagePage([], { codex: result || {}, live, cost: result?.cost, pos: usagePos });
       const note = result === undefined ? 'Reading Codex session logs…' : !result?.cost ? 'Codex token history unavailable'
-        : 'Estimated USD at OpenAI Standard API rates for this host.'
-          + (result.periods?.some((period) => period.unpriced > 0) ? ' Totals exclude tokens without a known rate.' : '')
-          + (result.incomplete ? ' Some session logs could not be read.' : '');
-      page.prepend(h('div', 'muted', note));
+        : [
+          result.periods?.some((period) => period.unpriced > 0) && 'Totals exclude tokens without a known rate.',
+          result.incomplete && 'Some session logs could not be read.',
+        ].filter(Boolean).join(' ');
+      if (note) page.prepend(h('div', 'muted', note));
       $('usageBody').replaceChildren(page);
     };
     redrawCodexUsage = draw;
