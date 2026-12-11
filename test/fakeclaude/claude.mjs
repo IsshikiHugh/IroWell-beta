@@ -330,6 +330,15 @@ async function tool(st, signal, parent, ctx) {
   let input = st.input || {};
   assistant([{ type: 'tool_use', id, name: st.tool, input }], { parent });
   let answers;
+  // A PreToolUse hook that denies it (before any permission check, as Claude Code does)
+  for (const hid of S.hooks.PreToolUse || []) {
+    const o = await ask({ subtype: 'hook_callback', callback_id: hid, input: { session_id: S.id, transcript_path: S.file, cwd: S.cwd, hook_event_name: 'PreToolUse', tool_name: st.tool, tool_input: input, tool_use_id: id } });
+    if (o?.hookSpecificOutput?.permissionDecision !== 'deny') continue;
+    const why = o.hookSpecificOutput.permissionDecisionReason || 'Denied by a hook';
+    if (ctx) ctx.lastResult = why;
+    toolResult(id, why, { parent, isError: true });
+    return;
+  }
   if (needsOk(st.tool, st.ask)) {
     const suggestions = ALWAYS_ASK.has(st.tool) ? undefined : [{ type: 'addRules', rules: [{ toolName: st.tool }], behavior: 'allow', destination: 'session' }];
     const r = await ask({ subtype: 'can_use_tool', tool_name: st.tool, input, tool_use_id: id, ...(suggestions ? { permission_suggestions: suggestions } : {}), ...(parent ? { agent_id: parent } : {}) }, signal);

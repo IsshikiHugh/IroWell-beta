@@ -19,7 +19,7 @@ if (op === 'ask') {
 }
 let failed = false;
 await ask([{ type: 'peersCli', op, server, brief }], {
-  ms: op === 'ask' ? 11 * 60e3 : 30e3,
+  ms: op === 'ask' ? 13 * 60e3 : 30e3, // (the user asked first, maybe on two computers' pages in turn: 90 s each; the read: 9 min)
   unreachable: (why) => `Cannot reach the IroWell daemon of this host (${why}): this session was not started from the IroWell UI, so the user's other servers are not reachable this way.`,
   onReply: (m) => {
     if (m.error != null) {

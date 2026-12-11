@@ -3,6 +3,7 @@
 // stand-in Slack (test/fakeslack.mjs), and on the page; the three at once, each with a daemon of its own.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { PORT, check, until, cleanEnv, startSuite, addFolder, workDir, daemonAsk, tempDaemon, endSuite } from '../lib.mjs';
 import { fakeSlack } from '../fakeslack.mjs';
 
@@ -33,6 +34,26 @@ async function daemonOnly() {
   // (what the away agent is told: its session's messages; its own tools are called here, as it would)
   const agentText = () => { const a = evs.find((e) => e.kind === 'created' && e.own === 'away')?.sid; return evs.filter((e) => e.sid === a && e.kind === 'user_text').map((e) => e.text); };
   const tool = (name, args) => ask({ type: 'testAwayTool', name, args });
+
+  // What the agent may read and search: a search only inside a watched session's folder (never IroWell's own, with the
+  // Slack tokens, nor above it); no keys; it acts on watched sessions only
+  const may = async (t, input) => (await tool('canUse', { tool: t, input })).data?.behavior;
+  fs.writeFileSync(path.join(work, 'notes.txt'), 'notes\n');
+  const reads = { inside: await may('Grep', { pattern: 'x', path: work, glob: '**/*.{py,md}' }), anyKind: await may('Grep', { pattern: 'x', path: work }),
+    keysKind: await may('Grep', { pattern: 'x', path: work, glob: '*.json' }), allKind: await may('Grep', { pattern: 'x', path: work, type: 'all' }),
+    history: await may('Read', { file_path: '~/.zsh_history' }), oneFile: await may('Grep', { pattern: 'x', path: path.join(work, 'notes.txt') }),
+    twoPaths: await may('Grep', { pattern: 'x', path: '/etc', file_path: path.join(work, 'notes.txt') }), up: await may('Grep', { pattern: 'xox', path: '..' }), none: await may('Grep', { pattern: 'x' }),
+    parent: await may('Glob', { pattern: '**/*', path: path.dirname(work) }), climb: await may('Glob', { pattern: '../**', path: work }), abs: await may('Glob', { pattern: '/etc/*' }),
+    env: await may('Read', { file_path: path.join(work, '.env') }), token: await may('Read', { file_path: '~/.iro-coding/away/secrets.json' }), file: await may('Read', { file_path: path.join(work, 'notes.txt') }) };
+  check(JSON.stringify(reads) === JSON.stringify({ inside: 'allow', anyKind: 'deny', keysKind: 'deny', allKind: 'deny', history: 'deny', oneFile: 'allow', twoPaths: 'deny', up: 'deny', none: 'deny', parent: 'deny', climb: 'deny', abs: 'deny', env: 'deny', token: 'deny', file: 'allow' }),
+    `the agent searches only in a watched session's folder, and reads no keys (${JSON.stringify(reads)})`);
+  if (process.platform === 'darwin') { // (macOS writes the home folder more than one way: each is it)
+    const aliases = [os.homedir().toUpperCase(), path.join('/System/Volumes/Data', os.homedir())].map((h) => path.join(h, '.zshrc'));
+    const got = await Promise.all(aliases.map((f) => may('Read', { file_path: f })));
+    check(got.every((b) => b === 'deny'), `nor a dot file of the home folder written another way (${got})`);
+  }
+  const stray = await tool('act', { session: '9f9f9f9f-0000-0000-0000-000000000000', action: 'send', text: 'hi' });
+  check(/not a watched session/.test(stray.error || ''), `it acts on no session it does not watch (${stray.error})`);
   const ridOf = async (t) => { let rid; await until(() => (rid = evs.findLast((e) => e.kind === 'approval' && e.tool === t && !evs.some((d) => d.kind === 'approval_done' && d.rid === e.rid))?.rid), 5000); return rid; };
 
   // A question goes to the away agent, named by the session's ID; it answers it (the user's words settle it)

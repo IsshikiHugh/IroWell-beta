@@ -17,7 +17,7 @@ import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 // The tests' stand-in for Claude Code (test/fakeclaude/claude.mjs): started in place of the real CLI, by every query.
 const FAKE_CLAUDE = process.env.IRO_FAKE_CLAUDE || '';
 const query = FAKE_CLAUDE ? (args) => sdkQuery({ ...args, options: { ...args.options, pathToClaudeCodeExecutable: FAKE_CLAUDE } }) : sdkQuery;
-import { CODE_FILES, conversationEvent, fingerprint, lines, reading, olderReading, weekForecast, queuedSessionCommand } from './shared.mjs';
+import { CODE_FILES, conversationEvent, fingerprint, lines, reading, olderReading, weekForecast, queuedSessionCommand, privateDir, PEER_ALLOW_MS, realOrNearest, within as inside, noMentions, toolPaths } from './shared.mjs';
 import { createAway } from './away.mjs';
 import { createForward } from './forward.mjs';
 import { machine } from './machine.mjs';
@@ -4158,12 +4158,15 @@ function remotePrompt() {
   const vars = { ssh: REACH.ssh, host: os.hostname() };
   return readPrompt(REMOTE_PROMPT_FILE).replace(/\{\{(ssh|host)\}\}/g, (_, k) => vars[k]);
 }
+const OLD_CLIENT = 'This IroWell client is older than the server: update IroWell on that computer and restart its client';
 const portWaits = new Map(); // rid -> a port asked of the clients: { left, errors, resolve, reject, timer }
 const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
 Object.assign(handlers, {
-  // (`peers`: it carries a session's questions to the other servers it is connected to: see peersCli)
-  reach(c, { remote: far, ssh, ports, peers }) {
-    const r = { remote: !!far, ssh: far && /^[\w.@%:[\]+-]{1,200}$/.test(ssh || '') ? ssh : '', ports: !!far && !!ports, peers: !!peers };
+  // (`peers`: it carries a session's questions to the other servers it is connected to: see peersCli. `asks`: it asks
+  // the user before it has a session here read for another server, and never passes on away settings a server
+  // reports; one from before that is given neither to do: sessionFetch, awayConfigSet)
+  reach(c, { remote: far, ssh, ports, peers, asks }) {
+    const r = { remote: !!far, ssh: far && /^[\w.@%:[\]+-]{1,200}$/.test(ssh || '') ? ssh : '', ports: !!far && !!ports, peers: !!peers, asks: !!asks };
     reach.set(c, r);
     if (REACH.remote !== r.remote || REACH.ssh !== r.ssh) writeJson(REACH_FILE, REACH = { remote: r.remote, ssh: r.ssh });
   },
@@ -4254,6 +4257,21 @@ function peerAsk(x, cmd, ms) {
     x.write(line({ type: 'peersAsk', rid, ...cmd }));
   });
 }
+// Where a reader for another server may Read, Grep and Glob: the Claude transcripts (what the reader script reads),
+// by their real path (a link out of them counts as out; a path not there yet, by the real path of its nearest
+// folder that is). A Read names its file, a Grep or Glob its folder (none, or a relative one: from the reader's own
+// folder, which is this one); a Glob's pattern and a Grep's file filter may not climb out of it.
+const TRANSCRIPTS = path.join(CLAUDE_DIR, 'projects');
+function inTranscripts(tool, input) {
+  const root = realOrNearest(TRANSCRIPTS);
+  const filter = String((tool === 'Glob' ? input?.pattern : input?.glob) || '');
+  if (/^[~/]/.test(filter) || filter.includes('..')) return false;
+  const ps = toolPaths(input);
+  return (ps.length ? ps : ['.']).every((p) => {
+    if (p.startsWith('~')) return false; // (a tool may read it as home)
+    return inside(realOrNearest(path.resolve(TRANSCRIPTS, p)), root);
+  });
+}
 // Whether `command` is the transcript reader and nothing else: node (or this node) running READER_FILE,
 // with no pipe, redirection, second command or substitution (quoted text may hold any of these as text,
 // a regex for grep, say, but no $ or ` inside double quotes).
@@ -4277,12 +4295,14 @@ Object.assign(handlers, {
     if (op !== 'list' && op !== 'ask') throw new Error('op is list or ask');
     if (op === 'ask' && (typeof server !== 'string' || !server.trim())) throw new Error('Say which server');
     if (op === 'ask' && (typeof brief !== 'string' || !brief.trim())) throw new Error('No brief: say which session, and what to bring back from it');
-    const able = [...clients].filter((x) => reach.get(x)?.peers);
+    // (a read only through a client that asks the user first: one from before is refused it there)
+    const able = [...clients].filter((x) => reach.get(x)?.peers && (op === 'list' || reach.get(x).asks));
+    if (!able.length && op === 'ask' && [...clients].some((x) => reach.get(x)?.peers)) throw new Error(`The IroWell client connected to ${os.hostname()} is older than this server, and does not ask the user before a read: the user updates IroWell on that computer and restarts its client`);
     if (!able.length) throw new Error('No IroWell client is connected to this host right now, and the user\'s other servers are reached only through one');
     let err;
     for (const x of able) { // (the next client only when this one has no connection to that server)
       try {
-        return await peerAsk(x, { op, server: server.trim(), brief: String(brief).trim() }, op === 'ask' ? FETCH_MS + 90e3 : 20e3);
+        return await peerAsk(x, { op, server: server.trim(), brief: String(brief).trim() }, op === 'ask' ? PEER_ALLOW_MS + FETCH_MS + 90e3 : 20e3); // (the user allows it first: client/main.mjs)
       } catch (e) {
         err = e;
         if (!e.elsewhere) break;
@@ -4298,13 +4318,18 @@ Object.assign(handlers, {
   },
   // From a client: a session on server `from` wants what `brief` asks of a session here.
   async sessionFetch(c, { brief, from = '' }) {
+    if (!reach.get(c)?.asks) throw new Error(OLD_CLIENT);
     if (typeof brief !== 'string' || !brief.trim()) throw new Error('No brief: say which session, and what to bring back from it');
     if (!READER_FILE || !fs.existsSync(READER_FILE)) throw new Error(`${os.hostname()} has no transcript reader (skills/session-context/sessions.mjs): update the server`);
     if (fetching >= FETCH_MAX) throw new Error(`${FETCH_MAX} sessions are being read on ${os.hostname()} already: try again once one is done`);
-    const vars = { brief: brief.trim().slice(0, 20000), from: String(from).slice(0, 200) || 'another server', node: process.execPath, reader: READER_FILE, host: os.hostname() };
+    fs.mkdirSync(TRANSCRIPTS, { recursive: true, mode: 0o700 }); // (a server with Codex sessions only: the reader works in it, and reads those through the script)
+    const vars = { brief: noMentions(brief.trim().slice(0, 20000)), from: String(from).slice(0, 200) || 'another server', node: process.execPath, reader: READER_FILE, host: os.hostname() };
     const prompt = readPrompt(FETCH_PROMPT_FILE).replace(/\{\{(brief|from|node|reader|host)\}\}/g, (_, k) => vars[k]);
     if (!prompt) throw new Error(`${os.hostname()} has no reader prompt (skills/session-context/fetch.md): update the server`);
-    const DENY = `Only the transcript reader runs here, as it is: "${process.execPath}" "${READER_FILE}" <command> <args>, with no pipe, redirection or second command. Read, Grep and Glob read files.`;
+    const DENY = `Only the transcript reader runs here, as it is: "${process.execPath}" "${READER_FILE}" <command> <args>, with no pipe, redirection or second command. Read, Grep and Glob read the transcripts.`;
+    // Read, Grep and Glob only in the transcripts: the brief comes from another server, and what is read goes back there.
+    const DENY_FILE = `Only the transcripts in ${TRANSCRIPTS} are read here: give a path in it.`;
+    const denied = (tool, input) => (['Read', 'Grep', 'Glob'].includes(tool) ? (inTranscripts(tool, input) ? null : DENY_FILE) : tool === 'Bash' && readerOnly(input?.command) ? null : DENY);
     const box = inbox();
     box.push({ type: 'user', message: { role: 'user', content: prompt }, parent_tool_use_id: null });
     fetching++;
@@ -4313,10 +4338,18 @@ Object.assign(handlers, {
       const report = await oneShot({
         prompt: box,
         options: {
-          cwd: os.homedir(), persistSession: false, settingSources: [], maxTurns: 40,
+          cwd: TRANSCRIPTS, persistSession: false, settingSources: [], maxTurns: 40,
+          env: { ...process.env, CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' }, // (and no @path in the prompt is read: see noMentions)
           tools: ['Bash', 'Read', 'Grep', 'Glob'],
-          canUseTool: async (tool, input) => (['Read', 'Grep', 'Glob'].includes(tool) || (tool === 'Bash' && readerOnly(input?.command))
-            ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: DENY }),
+          canUseTool: async (tool, input) => { const why = denied(tool, input); return why ? { behavior: 'deny', message: why } : { behavior: 'allow', updatedInput: input }; },
+          // (and before every call, also one Claude Code allows by itself: a read in its folder, a link out of it among
+          // them, or a command it takes for read-only. A check that fails denies: not onFailure 'block', which an older
+          // Claude Code refuses at the start)
+          hooks: { PreToolUse: [{ hooks: [async (h) => {
+            let why;
+            try { why = denied(h.tool_name, h.tool_input); } catch (e) { why = `Not checked: ${e.message}`; }
+            return why ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } } : {};
+          }] }] },
           stderr: (d) => log('[session fetch] stderr', d.trimEnd()),
         },
       }, async (q) => {
@@ -4634,6 +4667,10 @@ const awayHooks = {};
 const away = createAway({ DIR, log, events, call, emit, oneShot, partial, startOwn, retiring: () => !!retiring || exiting, hooks: awayHooks });
 taps.push(away.tap);
 Object.assign(handlers, away.handlers);
+{ // (only from a client that passes on no settings a server reports: see reach)
+  const set = handlers.awayConfigSet;
+  handlers.awayConfigSet = (c, args) => { if (!reach.get(c)?.asks) throw new Error(OLD_CLIENT); return set(c, args); };
+}
 // ---- forward mode (./forward.mjs): a session's conversation goes on in a Slack thread, on away mode's connection ----
 const fwd = createForward({ DIR, log, events, call, partial, retiring: () => !!retiring || exiting, link: away.link });
 taps.push(fwd.tap);
@@ -4674,6 +4711,7 @@ function serve(c) {
   reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), sdk: SDK, auth: AUTH, user: USER_NAME, release: RELEASE,
     engines: ['claude', 'codex'],
     usageSync: true, // (a client from before 2026-10-18 carries usage only to a daemon that says this)
+    peerReader: 'transcripts', // (its reader for another server reads the transcripts only: a client asks no older daemon to read)
     commands: Object.keys(handlers).filter((n) => !INTERNAL.has(n)) });
   c.on('data', lines((l) => {
     let cmd;
@@ -4707,7 +4745,7 @@ checkAuth();
 setInterval(checkSdk, 6 * 3600 * 1000).unref?.();
 
 // ---- start: refuse to run twice, clean up a stale socket ----
-fs.mkdirSync(DIR, { recursive: true });
+try { privateDir(DIR); } catch (e) { fs.mkdirSync(DIR, { recursive: true }); log(`could not make ${DIR} private: ${e.message}`); } // (see shared.mjs)
 // Sessions started from this UI in a folder recent.json doesn't know yet (from before it existed, or a
 // lost recent.json) are added from their transcripts, so a folder never loses its recent sessions to a restart.
 async function seedRecent() {

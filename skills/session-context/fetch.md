@@ -1,4 +1,4 @@
-A Claude Code session on {{from}}, another of the user's servers, needs context from a Claude Code session on this machine ({{host}}). Read that session's transcript and report what the brief asks for. Read only: you can run nothing but the reader below, exactly as shown (no pipes, no redirections, no other commands); Read, Grep and Glob read files.
+A Claude Code session on {{from}}, another of the user's servers, needs context from a Claude Code session on this machine ({{host}}). Read that session's transcript and report what the brief asks for. Read only: you can run nothing but the reader below, exactly as shown (no pipes, no redirections, no other commands); Read, Grep and Glob read the transcripts only (in this folder).
 
 Brief
 {{brief}}

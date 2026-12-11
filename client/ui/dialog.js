@@ -17,13 +17,17 @@ window.addEventListener('keydown', () => { keyAt = performance.now(); }, true);
 
 // Where to open: a point (the pointer) or the focused element's box, whichever was used last. `x`: where across the
 // box it grows from, 16 px in from the box's left edge (so the button opens under the pointer).
+const point = (x, y, gap) => ({ at: { left: x - 16, right: x - 16, top: y, bottom: y }, gap, x });
 function anchor() {
-  const point = (x, y, gap) => ({ at: { left: x - 16, right: x - 16, top: y, bottom: y }, gap, x });
   if (pointer && pointerAt >= keyAt) return point(pointer.x, pointer.y, 12);
   const f = document.activeElement;
   const r = f && f !== document.body ? f.getBoundingClientRect() : null;
   if (r && r.width) return { at: r, gap: 6, x: r.left + 16 };
   return point(innerWidth / 2, innerHeight / 2, 0);
+}
+function centre(el) {
+  el.style.left = `${Math.max(8, (innerWidth - el.offsetWidth) / 2)}px`;
+  el.style.top = `${Math.max(8, (innerHeight - el.offsetHeight) / 2)}px`;
 }
 // Below the anchor if it fits, else above it; never off the page.
 function place(el, a) {
@@ -33,16 +37,19 @@ function place(el, a) {
 
 let queue = Promise.resolve();
 // Resolves true for the action, false for Esc or a click outside. One at a time: the next one waits.
-// `text`: only what the person can't already see; null for none.
-export function ask(text, { ok = 'OK' } = {}) {
-  const p = queue.then(() => show(text == null ? '' : String(text), ok));
+// `text`: only what the person can't already see; null for none. `signal`: aborted, it closes (false), e.g. once
+// another tab answered the same question. `clickOnly`: for a question nobody asked for by what they just did (it
+// comes from elsewhere): only a click on its button says yes, never a key typed meanwhile (Enter, a Space).
+export function ask(text, { ok = 'OK', signal, clickOnly = false } = {}) {
+  const p = queue.then(() => (signal?.aborted ? false : show(text == null ? '' : String(text), ok, signal, clickOnly)));
   queue = p;
   return p;
 }
 
-// A double click, or a key held down, must not answer a confirmation the moment it opens.
-const SETTLE = 300;
-function show(text, ok) {
+// A double click, or a key held down, must not answer a confirmation the moment it opens (one that comes from
+// elsewhere: nor a click meant for what was under the pointer, made just as it opened).
+const SETTLE = 300, SETTLE_ELSEWHERE = 1000;
+function show(text, ok, signal, clickOnly) {
   return new Promise((resolve) => {
     hideLayer();
     const before = document.activeElement;
@@ -51,14 +58,21 @@ function show(text, ok) {
     box.setAttribute('role', 'alertdialog');
     box.setAttribute('aria-label', ok);
     const yes = h('button', 'ctx-item dlg-ok', ok);
-    box.append(yes);
-    if (text) box.append(h('div', 'dlg-text', text));
+    // (one from elsewhere: its text first, read before the button is reached, and in the middle of the window)
+    const say = text ? [h('div', 'dlg-text', text)] : [];
+    box.append(...(clickOnly ? [...say, yes] : [yes, ...say]));
     back.append(box);
     document.body.append(back);
-    place(box, anchor());
-    const opened = performance.now();
-    const settling = (ev) => ev.isTrusted && performance.now() - opened < SETTLE;
+    if (clickOnly) centre(box); else place(box, anchor());
+    // (one from elsewhere may come while the page is out of sight: its wait starts when the page is in front again)
+    let opened = performance.now();
+    const shown = () => { opened = document.hidden || !document.hasFocus() ? Infinity : performance.now(); };
+    if (clickOnly) { shown(); window.addEventListener('focus', shown); document.addEventListener('visibilitychange', shown); }
+    const settling = (ev) => ev.isTrusted && performance.now() - opened < (clickOnly ? SETTLE_ELSEWHERE : SETTLE);
     const done = (v) => {
+      if (!back.isConnected) return;
+      window.removeEventListener('focus', shown);
+      document.removeEventListener('visibilitychange', shown);
       window.removeEventListener('keydown', onKey, true);
       back.remove();
       before?.focus?.();
@@ -68,13 +82,15 @@ function show(text, ok) {
     const onKey = (ev) => {
       ev.stopPropagation();
       if (ev.key === 'Escape') { ev.preventDefault(); done(false); }
-      else if (ev.key === 'Enter') { ev.preventDefault(); if (!ev.repeat && !settling(ev)) done(true); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); if (!clickOnly && !ev.repeat && !settling(ev)) done(true); }
+      else if (clickOnly && ev.key === ' ') ev.preventDefault();
       else if (ev.key === 'Tab') ev.preventDefault();
     };
     window.addEventListener('keydown', onKey, true);
     yes.onclick = (ev) => { if (!settling(ev)) done(true); };
     back.onmousedown = (ev) => { if (ev.target === back && !settling(ev)) done(false); };
-    yes.focus();
+    signal?.addEventListener('abort', () => done(false), { once: true });
+    if (clickOnly) { box.tabIndex = -1; box.focus(); } else yes.focus();
   });
 }
 

@@ -289,7 +289,7 @@ let promptDraft = null; // { text, over }: the away agent's prompt as edited and
 // The away agent's prompt, as the UI skills' system prompt is edited. Saved, it is what the next agent starts with
 // (one running keeps its own); saved empty, the one it comes with is back.
 async function editAgentPrompt({ call, openModal }) {
-  const p = await call('awayAgentPrompt');
+  let p = await call('awayAgentPrompt'); // { text, own } (after a save: as saved)
   if (!p) return;
   const body = openModal('Away agent prompt');
   body.parentElement.style.width = 'min(760px, 100%)';
@@ -308,9 +308,11 @@ async function editAgentPrompt({ call, openModal }) {
   save.type = 'button';
   save.onclick = async () => {
     save.disabled = true;
-    const r = await call('awayAgentPromptSet', { text: value });
+    // (the prompt it comes with, saved unchanged, is sent as empty: then each server uses its own, which an update may change)
+    const r = await call('awayAgentPromptSet', { text: !p.own && value.trim() === p.text.trim() ? '' : value });
     save.disabled = false;
     if (!r) return;
+    p = r;
     value = r.text;
     promptDraft = null;
     draw();

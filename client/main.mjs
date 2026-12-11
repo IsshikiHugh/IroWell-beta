@@ -6,10 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile, execFileSync } from 'node:child_process';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { listSkills, savePrompt, saveSkill, newSkill, skillFile, writeAtomic } from './skills.mjs';
-import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast } from '../server/shared.mjs';
+import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS, AWAY_KEYS } from '../server/shared.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(HERE, '..', 'server');
@@ -323,6 +323,7 @@ if (!Number.isInteger(port) || (argv.includes('--stop') && !host && !local)) {
 // The client talks to its socket directly (no attach.mjs in between) and starts it when none runs.
 const LOCAL_DIR = process.env.IRO_DIR || path.join(os.homedir(), REMOTE_DIR);
 const LOCAL_SOCK = path.join(LOCAL_DIR, 'daemon.sock');
+try { privateDir(LOCAL_DIR); } catch (e) { console.error(`could not make ${LOCAL_DIR} private: ${e.message}`); } // (see server/shared.mjs)
 // A laptop is not a server: on the first local start, config.json gets the local defaults (the daemon
 // reads it on the fly; see "local machines" in server/daemon.mjs). Edit it to change them.
 function localDefaults() {
@@ -445,7 +446,7 @@ function run(cmd, args, opts = {}) {
 function tarTo(from, ssh, dir) {
   return new Promise((resolve, reject) => {
     const tar = spawn('tar', ['-c', '-f', '-', ...(process.platform === 'darwin' ? ['--no-xattrs'] : []), '-C', from, '.'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
-    const remote = spawn('ssh', [...ssh, `mkdir -p ${dir} && tar -x -f - -C ${dir}`], { stdio: ['pipe', 'ignore', 'pipe'] });
+    const remote = spawn('ssh', [...ssh, `umask 077 && mkdir -p ${dir} && tar -x -f - -C ${dir}`], { stdio: ['pipe', 'ignore', 'pipe'] });
     const err = { tar: '', ssh: '' }, codes = {};
     let left = 2;
     const done = (name, code) => {
@@ -534,7 +535,7 @@ async function install(c) {
   // they are now (see shipHead).
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'iro-release-'));
   try {
-    fs.chmodSync(stage, 0o755); // (the release folder gets its mode)
+    fs.chmodSync(stage, 0o755); // (the release folder gets its mode, less the umask it is unpacked under there: for this user only)
     if (shipHead) {
       if (!head || head.error) throw new Error(head?.error || 'the last commit could not be read');
       for (const [f, data, mode] of head.files) {
@@ -767,6 +768,15 @@ const DROP_MS = Number(process.env.IRO_DROP_MS) || 120000;
 const parseTarget = (id) => id === 'local' ? { local: true, host: null }
   : /^ssh:[\w.@%:[\]+-]+$/.test(id || '') && !id.startsWith('ssh:-') ? { local: false, host: id.slice(4) } : null;
 
+// The connection a tab asks for by its server (its ?server=, the x-target of its commands): one open already,
+// or a server the user picked before (the picker, --host / --local). Never a new host: a link to
+// http://127.0.0.1:4777/?server=ssh:<any host> in a reply would otherwise have the client ssh there, maybe
+// install IroWell, and give it the Slack settings and the other servers' sessions. (The picker's `connect` is
+// how one is added. This computer is never a new host.)
+function connFor(id) {
+  if (id === 'local' || conns.has(id) || id === lastTarget || (readClientState().recent || []).some((x) => x.id === id)) return getConn(id);
+  return null;
+}
 // The connection to `id`, opened when there is none yet (null: not a server).
 function getConn(id) {
   let c = conns.get(id);
@@ -907,8 +917,9 @@ function onLine(c, l) {
     c.pipe.write(JSON.stringify({ type: 'sync', since: c.lastSeq, boot: c.boot }) + '\n');
     // How the user reaches this daemon: its sessions are told (skills/remote/prompt.md), and one of them
     // can then ask for a port (portRequest below). A daemon from before this ignores it.
-    // `peers`: its sessions can read sessions on the other servers we are connected to (peersAsk below).
-    c.pipe.write(JSON.stringify({ type: 'reach', remote: !c.local, ssh: c.host || '', ports: !c.local, peers: true }) + '\n');
+    // `peers`: its sessions can read sessions on the other servers we are connected to (peersAsk below); `asks`:
+    // the user is asked first (allowPeer), and away settings go one way (awayFrom).
+    c.pipe.write(JSON.stringify({ type: 'reach', remote: !c.local, ssh: c.host || '', ports: !c.local, peers: true, asks: true }) + '\n');
     // A new daemon's whole history comes after the reset: the pages hear it is up once it is in (the daemon
     // answers in order, so a ping's answer follows the last of it), not before, or they take the history
     // for news as it arrives. (Back on the same daemon only what came meanwhile follows: up at once.)
@@ -917,7 +928,7 @@ function onLine(c, l) {
     // Whose usage it has is asked again (it may be logged in to another account now), soon.
     accountOf.delete(c.id);
     syncUsageSoon();
-    awayTo(c).catch((e) => console.error('away settings:', e.message));
+    awayInTurn(() => awayTo(c)).catch((e) => console.error('away settings:', e.message));
   } else if (m.type === 'shutdown') { // the daemon is stopping (asked to, by us or by another client)
     c.stopped = true;
     console.log(`the server on ${c.host || 'this machine'} was stopped; Start server in the UI starts it again`);
@@ -948,7 +959,7 @@ function onLine(c, l) {
     if (p) { c.pending.delete(m.id); clearTimeout(p.timer); p.done(m); }
   } else if (m.type === 'compact') { // the daemon trimmed its log: the next page load gets the same
     const gone = new Set(m.removed);
-    const swap = new Map((m.replaced || []).map((e) => [e.seq, e]));
+    const swap = new Map((m.replaced || []).filter((e) => e?.type === 'event').map((e) => [e.seq, e])); // (events only: a page takes no other line from the log)
     // Back on the same daemon (`kept`: what is left of our copy up to `upTo`, as runs of seqs): trims made while
     // we were away. The pages still show what went (an archived row), so they get the log again.
     const runs = Array.isArray(m.kept) ? m.kept : null;
@@ -973,6 +984,7 @@ function onLine(c, l) {
   } else {
     // A daemon's level goes to the pages by way of the account's (see gotLevel): its own may be the older one.
     if (m.type === 'partial' && m.op === 'limits' && accountOf.has(c.id)) return gotLevel(accountOf.get(c.id), m.limits);
+    if (m.type === 'peerAllow' || m.type === 'peerAllowDone') return; // (the client's own question: a daemon can't put one)
     broadcast(c, m);
   }
 }
@@ -1330,6 +1342,10 @@ function serveStatic(pathname, res, req) {
   return true;
 }
 const okHost = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+// A request is from this page, or from no page (a script, a test). The browser sends this page's cookie, the key,
+// with a request any page on 127.0.0.1 makes (a server's port forwarded here, say: cookies don't tell ports apart),
+// so one from another origin is refused. (A WebSocket is not held to the same-origin rule: its upgrade is checked too.)
+const okOrigin = (o) => o == null || [...okHost].some((h) => o === `http://${h}`);
 const MAX_BODY = 48 << 20; // pasted images
 const MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
@@ -1360,6 +1376,47 @@ let nextId = 1;
 // daemon starts one where that session is (sessionFetch), and its report goes back to `c`. A server is
 // named as the sidebar names it: its ssh host, or "local" for this computer (its hostname works too).
 const peerName = (o) => (o.local ? 'local' : o.host);
+// A session's reader on another server reads that server's transcripts, and its report comes back here: the user
+// allows each one, in a page of this client (any tab). Without it, anything running as the user on one server could
+// read the others and this computer. One at a time from each server (so none can bury the page in questions), and
+// a brief no longer than the dialog shows in full.
+const peerAllows = new Map(); // id -> { from, to, brief, done(allowed) }
+const pagesOpen = () => [...conns.values()].some((o) => o.sse.size);
+const toPages = (obj) => { for (const o of conns.values()) broadcast(o, obj); };
+// A brief as the user is shown it and the reader is given it: no control, invisible or blank-drawing characters
+// (nothing in it the user can't see), no runs of blanks, at most PEER_BRIEF_LINES lines (the dialog stays short).
+const PEER_BRIEF_MAX = 1500, PEER_BRIEF_LINES = 30;
+const plainBrief = (b) => String(b || '').replace(/\r\n?/g, '\n').replace(/[\u034F\u180B-\u180F\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu, '')
+  .replace(/[^\P{C}\n]|[\u115F\u1160\u2800\u3164\uFFA0]/gu, ' ').replace(/[^\S\n]+/g, ' ')
+  .split('\n').map((l) => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+// After the user says no to a server's read, its next one waits a while (it can't keep a dialog up on the page).
+const PEER_DENIED_MS = Number(process.env.IRO_PEER_DENIED_MS) || 60e3; // (shorter in the tests)
+const peerDenied = new Map(); // from -> until when its reads are not asked
+function allowPeer(from, to, brief) {
+  // (no page here: another client of that server may have one, so it is asked next)
+  if (!pagesOpen()) return Promise.reject(Object.assign(new Error('The user allows each read of another server in the IroWell page, and none with a server is open now: ask them to open it, then ask again'), { elsewhere: true }));
+  if (peerDenied.get(from) > Date.now()) return Promise.reject(new Error(`The user did not allow the last read for ${from} (or did not answer): ask again only if they want it, in a minute or more`));
+  if ([...peerAllows.values()].some((a) => a.from === from)) return Promise.reject(new Error(`A read for ${from} is already waiting for the user's answer: ask again once they have answered it`));
+  if (brief.length > PEER_BRIEF_MAX) return Promise.reject(new Error(`The brief is ${brief.length} characters: the user reads it before allowing the read, so keep it under ${PEER_BRIEF_MAX}`));
+  const n = brief.split('\n').length;
+  if (n > PEER_BRIEF_LINES) return Promise.reject(new Error(`The brief is ${n} lines: the user reads it before allowing the read, so keep it under ${PEER_BRIEF_LINES}`));
+  const id = randomUUID().slice(0, 8);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => done(null), PEER_ALLOW_MS);
+    const done = (allowed) => {
+      clearTimeout(timer);
+      peerAllows.delete(id);
+      toPages({ type: 'peerAllowDone', id });
+      if (!allowed) peerDenied.set(from, Date.now() + PEER_DENIED_MS); // (not answered either: no dialog kept up all the time)
+      if (allowed) resolve();
+      // (not answered: the user may be at another computer, whose client is asked next)
+      else reject(allowed === false ? new Error(`The user did not allow reading sessions on ${to}`)
+        : Object.assign(new Error(`The user did not answer in ${PEER_ALLOW_MS / 1000} s whether to allow reading sessions on ${to} (a page opened before the client was updated does not ask: they reload it)`), { elsewhere: true }));
+    };
+    peerAllows.set(id, { from, to, brief, done });
+    toPages({ type: 'peerAllow', id, from, to, brief });
+  });
+}
 const FETCH_WAIT = 9 * 60e3; // (the reader there has 8 minutes)
 async function peersAsk(c, { op, server, brief }) {
   const all = [...conns.values()].filter((o) => !o.gone);
@@ -1370,7 +1427,13 @@ async function peersAsk(c, { op, server, brief }) {
   if (!o) throw Object.assign(new Error(`The user's IroWell client is not connected to "${name}" (its other servers: ${names})`), { elsewhere: true });
   if (o === c) throw new Error(`"${name}" is the server this session runs on: read its sessions there directly`);
   if (!o.up || !o.pipe) throw Object.assign(new Error(`The user's IroWell client has no connection to ${name} right now`), { elsewhere: true });
-  const r = await request(o, { type: 'sessionFetch', brief, from: c.local ? `${os.hostname()} (the user's computer)` : c.host }, null, FETCH_WAIT);
+  // (a daemon from before 2026-12-10 lets its reader read any file there: not asked)
+  if (o.lastHello?.peerReader !== 'transcripts') throw new Error(`${peerName(o)} runs an older IroWell, whose reader is not limited to the transcripts: the user updates it (Reconnect to update) first`);
+  const plain = plainBrief(brief);
+  await allowPeer(peerName(c), peerName(o), plain);
+  // (the connection may have gone while the user was asked)
+  if (o.gone || !o.up || !o.pipe) throw new Error(`The user's IroWell client lost its connection to ${name} while they were asked: ask again`);
+  const r = await request(o, { type: 'sessionFetch', brief: plain, from: c.local ? `${os.hostname()} (the user's computer)` : c.host }, null, FETCH_WAIT);
   if (r.error == null) return r.data;
   if (/doesn't know "sessionFetch"/.test(r.error)) throw new Error(`${name} runs an older IroWell, which cannot read its sessions for another server: the user updates it (Reconnect to update) first`);
   throw new Error(`${name}: ${r.error}`);
@@ -1378,9 +1441,13 @@ async function peersAsk(c, { op, server, brief }) {
 
 // ---- away mode's settings, the same on every server ----
 // Its time limits, its Slack app (tokens: only this user reads the file) and its agent's prompt are kept here, and given
-// to each daemon when it says hello. A change made on one server's page (Settings) is read back from that daemon (which
-// checked it: Slack's tokens are tried there) and given to every other one connected. With none kept yet, the first
-// daemon that has any becomes the source. (A daemon from before this answers neither command: it keeps its own.)
+// to each daemon when it says hello. A change made on one server's page (Settings) is kept as the page gave it, once
+// that daemon took it (it checked it: Slack's tokens are tried there), and given to every other one connected: what
+// that change was about only. What a daemon says it has is never kept or passed on, at hello or with a change (not even
+// right after the page's change), or anything running as the user on one server (writing its state files, or answering
+// on its socket) could give every server its own Slack app, user and agent prompt, and so answer their requests on
+// Slack; and a client that never had them (on another computer) would take them off every server with its first
+// change. (A daemon from before this answers neither command: it keeps its own.)
 const AWAY_SETS = new Set(['awaySettings', 'awaySlackSet', 'awaySlackClear', 'awayAgentPromptSet']);
 const awayFile = () => path.join(LOCAL_DIR, 'away-shared.json');
 function readAway() { try { return JSON.parse(fs.readFileSync(awayFile(), 'utf8')); } catch { return null; } }
@@ -1389,31 +1456,61 @@ function keepAway(v) {
   fs.writeFileSync(awayFile(), JSON.stringify(v), { mode: 0o600 });
   fs.chmodSync(awayFile(), 0o600);
 }
-// Which copy is newer goes by `changedAt` (ms; the daemon stamps it when the settings are changed on it, and
-// keeps the one it is given): another computer's client may have changed them on a server since this one kept
-// its copy, and pushing the older copy back at the next hello would undo that. (A daemon from before this says
-// none: its copy is never the newer one.)
-const stamp = (v) => (Number.isFinite(v?.changedAt) ? v.changedAt : 0);
-// The settings, from daemon `c` (it just changed them, or has newer ones, or none are kept yet): kept, and given to the others.
-async function awayFrom(c, have) {
-  const r = have ? { data: have } : await request(c, { type: 'awayConfig' });
-  if (r.error != null || !r.data) return;
-  // (just changed here through this client: now, if the daemon didn't stamp it)
-  const v = { ...r.data, changedAt: stamp(r.data) || Date.now() };
-  keepAway(v);
-  for (const o of conns.values()) if (o !== c && o.up && o.lastHello) request(o, { type: 'awayConfigSet', ...wire(v) });
+// What page command `cmd` set, as the page gave it. Slack's tokens left out of it (unchanged) come from those kept
+// here; when this client has none of them, the change stays on that server (the others keep theirs).
+function awayPart(cmd, kept) {
+  if (cmd.type === 'awaySettings') return Object.fromEntries(['alignRemindMin', 'giveUpMin'].filter((k) => cmd[k] != null).map((k) => [k, Math.round(Number(cmd[k]))]));
+  if (cmd.type === 'awayAgentPromptSet') return { agentPrompt: String(cmd.text ?? '').trim() };
+  if (cmd.type === 'awaySlackClear') return { slack: null };
+  const slack = { ...kept?.slack };
+  for (const k of ['appToken', 'botToken', 'userId']) if (cmd[k] != null) slack[k] = String(cmd[k]).trim();
+  return slack.appToken && slack.botToken && slack.userId ? { slack } : {};
 }
+// Which copy is newer goes by when each setting was changed (`at`: { <key>: ms }; this client stamps a change by
+// its clock, a daemon keeps the stamps it is given, and stamps one made on it by its own): another computer's
+// client may have changed one on a server since this one kept its copy; pushing the older copy back at the next
+// hello would undo that, so that setting is left as it is there. (A daemon from before stamps were per setting, with
+// no `at`: `changedAt`, the last change of any. A daemon of now with no stamp for a setting never had it changed. A setting kept with no stamp of its own was kept by a client from before
+// then, which took what daemons said: it goes to none until the page sets it again.)
+const stampOf = (v, k) => (v?.at ? (Number.isFinite(v.at[k]) ? v.at[k] : 0) : Number.isFinite(v?.changedAt) ? v.changedAt : 0);
+const ownStamp = (kept, k) => (Number.isFinite(kept?.at?.[k]) ? kept.at[k] : 0);
 // (Slack taken off is said as such: a daemon takes `slack: null` as "no opinion", and keeps its tokens)
 const wire = (v) => (v.slack === null ? { ...v, slack: { clear: true } } : v);
-// A daemon said hello: it gets the settings kept, unless its own are newer (then they are kept and go to the
-// others); with none kept, it gives its own when it has any.
+// The settings `part` of `kept`, as a daemon is given them.
+function awaySet(kept, keys) {
+  const at = Object.fromEntries(keys.map((k) => [k, ownStamp(kept, k)]));
+  return { type: 'awayConfigSet', ...wire(Object.fromEntries(keys.map((k) => [k, kept[k]]))), at, changedAt: Math.max(...Object.values(at)) };
+}
+// Page command `cmd` just changed settings on daemon `c`: kept, and given to the others, and to `c` again with this
+// client's stamps (so that every server's stamps are by one clock: this one's).
+async function awayFrom(c, cmd) {
+  const kept = readAway() || {};
+  const part = awayPart(cmd, kept);
+  const keys = Object.keys(part);
+  if (!keys.length) return;
+  if (cmd.type === 'awaySlackSet') {
+    // (only part of it given: the rest, kept here, may be older than what that server had; then the change stays
+    // there. The daemon's answer is only compared, never taken.)
+    const r = await request(c, { type: 'awayConfig' });
+    const there = r.error == null ? r.data?.slack : null;
+    if (!['appToken', 'botToken', 'userId'].every((k) => there?.[k] === part.slack[k])) return;
+  }
+  const now = Date.now(), next = { ...kept, ...part, at: { ...kept.at, ...Object.fromEntries(keys.map((k) => [k, now])) } };
+  keepAway(next);
+  for (const o of conns.values()) if (o.up && o.lastHello) request(o, awaySet(next, keys));
+}
+// A daemon said hello: it gets each setting kept (set from a page through this client) that is newer than its own.
 async function awayTo(c) {
   const kept = readAway();
+  if (!kept) return;
   const r = await request(c, { type: 'awayConfig' });
   const d = r.error == null ? r.data : null;
-  if (kept) return d && stamp(d) > stamp(kept) ? awayFrom(c, d) : request(c, { type: 'awayConfigSet', ...wire(kept) });
-  if (d && (d.slack || d.agentPrompt || d.alignRemindMin !== 30 || d.giveUpMin !== 120)) await awayFrom(c, d);
+  const keys = AWAY_KEYS.filter((k) => ownStamp(kept, k) && !(d && stampOf(d, k) >= ownStamp(kept, k)));
+  if (keys.length) await request(c, awaySet(kept, keys));
 }
+// One at a time (a change and a hello each read the copy kept here, and send from it): in the order they came.
+let awayChain = Promise.resolve();
+const awayInTurn = (fn) => { const p = awayChain.then(fn); awayChain = p.catch(() => {}); return p; };
 
 // ---- plan usage, evened out between machines ----
 // Every daemon samples its account's plan usage on its own clock, and each misses slots: asleep, off, or
@@ -1793,11 +1890,12 @@ function convertVideo(req, res, target) {
 // A page's event stream (server `id`, or none picked yet): the log, then what comes. `out` takes `data: …\n\n` frames:
 // an SSE response, or a WebSocket's (below); `onClose(fn)` says what its end does.
 function streamTo(out, id, onClose) {
-  const c = id ? getConn(id) : null;
+  const c = id ? connFor(id) : null;
   send(out, { type: 'reset' });
   if (!c) return send(out, NO_TARGET); // its picker connects, and the tab reopens the stream
   sendLog(out, c);
   send(out, { type: 'partial', op: 'usageSync', sync: syncNow() }); // (a round under way, or none: the page's sync bar)
+  for (const [rid, { from, to, brief }] of peerAllows) send(out, { type: 'peerAllow', id: rid, from, to, brief }); // (still waiting for the user)
   c.sse.add(out);
   clearTimeout(c.dropTimer);
   onClose(() => { c.sse.delete(out); idleCheck(c); });
@@ -1824,7 +1922,7 @@ function sendLog(res, c) {
 
 const COOKIE = `iro_t_${port}`; // (a cookie of 127.0.0.1 is every port's: one each)
 function handle(req, res) {
-  if (!okHost.has(req.headers.host)) return res.writeHead(403).end(); // DNS-rebinding guard
+  if (!okHost.has(req.headers.host) || !okOrigin(req.headers.origin)) return res.writeHead(403).end(); // DNS-rebinding guard; another page's request
   const url = new URL(req.url, 'http://x');
   if (req.method === 'GET' && url.pathname === '/') {
     // (the key in the link, or in the cookie that link left: else no page, and so no key)
@@ -1846,7 +1944,7 @@ function handle(req, res) {
     if (url.searchParams.get('t') !== token) return res.writeHead(403).end();
     // The tab's server; a tab that has none yet starts on the one picked last.
     const id = url.searchParams.get('target') || lastTarget;
-    if (id && !getConn(id)) return res.writeHead(400).end();
+    if (id && !connFor(id)) return res.writeHead(400).end();
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     return streamTo(res, id, (fn) => req.on('close', fn));
   }
@@ -1929,10 +2027,19 @@ function handle(req, res) {
           return json({ data: { ...listSkills(SKILLS_DIR), servers } });
         } catch (e) { return json({ error: e.message }); }
       }
-      if (cmd?.type === 'connect') { try { selectTarget(cmd.target); return json({ data: null }); } catch (e) { return json({ error: e.message }); } }
+      if (cmd?.type === 'peerAllow') { peerAllows.get(String(cmd.id))?.done(cmd.allow === true); return json({ data: null }); }
+      // (newTab: for a tab the picker opens on it; this tab's server, and the one picked last, stay)
+      if (cmd?.type === 'connect') {
+        try {
+          if (!cmd.newTab) selectTarget(cmd.target);
+          else if (!parseTarget(cmd.target)) throw new Error(`Not a server: ${cmd.target}`);
+          else idleCheck(getConn(cmd.target));
+          return json({ data: null });
+        } catch (e) { return json({ error: e.message }); }
+      }
       // The tab's server (x-target); without one (scripts, tests), the one picked last.
       const id = req.headers['x-target'] || lastTarget;
-      const c = id ? getConn(id) : null;
+      const c = id ? connFor(id) : null;
       if (id && !c) return res.writeHead(400).end();
       if (c && cmd?.type === 'deploy') return json(await deploy(c).then(() => ({ data: null }), (e) => ({ error: e.message }))); // handled here, not by the daemon
       if (c && cmd?.type === 'start') { start(c); return json({ data: null }); }
@@ -1956,7 +2063,7 @@ function handle(req, res) {
         return res.writeHead(400).end();
       }
       const r = await request(c, cmd);
-      if (r.error == null && AWAY_SETS.has(cmd.type)) await awayFrom(c).catch((e) => console.error('away settings:', e.message)); // (before the answer: the page reads them again)
+      if (r.error == null && AWAY_SETS.has(cmd.type)) await awayInTurn(() => awayFrom(c, cmd)).catch((e) => console.error('away settings:', e.message)); // (before the answer: the page reads them again)
       json(r.error != null ? { error: r.error } : { data: r.data });
     });
     return;
@@ -1974,7 +2081,7 @@ server.on('upgrade', (req, socket) => {
   try {
     const url = new URL(req.url, 'http://x');
     const key = req.headers['sec-websocket-key'];
-    if (!okHost.has(req.headers.host) || url.pathname !== '/ws' || !key || String(req.headers.upgrade).toLowerCase() !== 'websocket') return void socket.destroy();
+    if (!okHost.has(req.headers.host) || !okOrigin(req.headers.origin) || url.pathname !== '/ws' || !key || String(req.headers.upgrade).toLowerCase() !== 'websocket') return void socket.destroy();
     socket.write(['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade',
       `Sec-WebSocket-Accept: ${createHash('sha1').update(key + WS_GUID).digest('base64')}`, '', ''].join('\r\n'));
     socket.setNoDelay(true);
@@ -2010,7 +2117,7 @@ server.on('upgrade', (req, socket) => {
     });
     if (url.searchParams.get('t') !== token) return close(4403);
     const id = url.searchParams.get('target') || lastTarget;
-    if (id && !getConn(id)) return close(4400);
+    if (id && !connFor(id)) return close(4400);
     // (send() writes SSE's `data: <json>\n\n`: the JSON goes in a text frame)
     streamTo({ write: (s) => frame(1, Buffer.from(s.slice(6, -2))) }, id, (fn) => socket.on('close', fn));
   } catch (e) {

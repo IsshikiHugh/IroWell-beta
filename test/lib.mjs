@@ -382,8 +382,9 @@ export function transcript(id) {
 }
 
 // One command straight to the daemon of state dir `dir`, on its socket (as client.mjs sends its own):
-// its reply with the daemon's `hello`, or null if none comes within `ms`.
-export function daemonAsk(dir, cmd, ms = 8000) {
+// its reply with the daemon's `hello`, or null if none comes within `ms`. `reach`: said first, as a client says how
+// it reaches the daemon (e.g. { asks: true }: a client of now, which a daemon gives awayConfigSet to).
+export function daemonAsk(dir, cmd, ms = 8000, reach = null) {
   return new Promise((resolve) => {
     const sock = net.connect(path.join(dir, 'daemon.sock'));
     let buf = '', hello = null;
@@ -396,7 +397,7 @@ export function daemonAsk(dir, cmd, ms = 8000) {
         let m;
         try { m = JSON.parse(buf.slice(0, i)); } catch {}
         buf = buf.slice(i + 1);
-        if (m?.type === 'hello') { hello = m; sock.write(JSON.stringify({ ...cmd, id: 1 }) + '\n'); }
+        if (m?.type === 'hello') { hello = m; sock.write((reach ? JSON.stringify({ type: 'reach', ...reach }) + '\n' : '') + JSON.stringify({ ...cmd, id: 1 }) + '\n'); }
         else if (m?.type === 'reply' && m.id === 1) end({ hello, ...m });
       }
     });

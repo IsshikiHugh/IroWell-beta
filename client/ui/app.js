@@ -204,6 +204,7 @@ function openStream() {
   const q = 't=' + TOKEN + (serverId ? '&target=' + encodeURIComponent(serverId) : '');
   const me = es = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?${q}`);
   me.onmessage = (m) => { if (me === es) onStream(JSON.parse(m.data)); };
+  me.onopen = () => { if (me === es) dropPeerAsks(); }; // (those still waiting come again on the new stream)
   me.onclose = async (ev) => {
     if (me !== es) return;
     brandLogo.hold('connect', true);
@@ -220,6 +221,21 @@ function openStream() {
       else if (fresh !== null) return openStream(); // (a new token, or the same client back)
     }
   };
+}
+// A session on one of the user's servers asks to read sessions on another (skills/session-context: peers): the
+// user allows each one (client/main.mjs, allowPeer), in any tab; the others' dialogs then close.
+const peerAsks = new Map(); // id -> AbortController
+// (the stream came back: one settled meanwhile, its end not heard, would answer nothing)
+function dropPeerAsks() { for (const [id, ctl] of peerAsks) { peerAsks.delete(id); ctl.abort(); } }
+async function allowPeer({ id, from, to, brief }) {
+  if (peerAsks.has(id)) return;
+  const ctl = new AbortController();
+  peerAsks.set(id, ctl);
+  const name = (x) => (x === 'local' ? 'this computer' : x);
+  const text = `A session on ${name(from)} asks to read sessions on ${name(to)}: a reader there reads them and sends its report back.\n\n${String(brief || '').trim()}`;
+  const yes = await ask(text, { ok: `Allow reading on ${name(to)}`, signal: ctl.signal, clickOnly: true });
+  if (peerAsks.get(id) === ctl) peerAsks.delete(id);
+  if (!ctl.signal.aborted) post('peerAllow', { id, allow: yes });
 }
 function showServer() {
   const u = new URL(location.href);
@@ -277,7 +293,9 @@ function onStream(d) {
     if (d.up && !was) { recheckBtw(); setTimeout(loadOverview, 500); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadAway(); loadForward(); }
     // (the log replayed meanwhile: the open session is drawn now, once, from its last turns)
     if (replaying) { replaying = false; if (current && sessions[current]) opened(current); else renderFeed(); }
-  } else if (d.type === 'seen') {
+  } else if (d.type === 'peerAllow') allowPeer(d);
+  else if (d.type === 'peerAllowDone') peerAsks.get(d.id)?.abort();
+  else if (d.type === 'seen') {
     for (const [sid, end] of Object.entries(d.ends || {})) gotSeen(sid, end);
   } else if (d.type === 'event' && d.seq > lastSeq) {
     lastSeq = d.seq;

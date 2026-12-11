@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 
 const DIR = process.env.IRO_DIR || path.join(os.homedir(), '.iro-coding');
 const SOCK = path.join(DIR, 'daemon.sock');
+// Only this user enters the state folder (as shared.mjs's privateDir: this file runs without the rest of server/).
+try { fs.mkdirSync(DIR, { recursive: true, mode: 0o700 }); if ((fs.statSync(DIR).mode & 0o077) !== 0) fs.chmodSync(DIR, 0o700); } catch {}
 // A host runs the release `current` points to (installed by client/client.mjs); a checkout runs
 // the daemon next to this file. The real path, so `ps` shows which release a daemon runs.
 const HERE = path.dirname(fileURLToPath(import.meta.url));

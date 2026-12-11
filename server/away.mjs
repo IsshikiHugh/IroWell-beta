@@ -25,7 +25,7 @@
 // `summaryModel`), and what was decided, waited for, refused. From it, the report when the user is back (a Markdown file).
 // It runs in the main daemon only: a retiring one (an update) leaves it to the new one, which sees the old
 // one's events relayed and acts through the same commands as a page (call(): forwarded there).
-import { codexTurnItems, isTurnEnd, sessionIdOf, turnStatus } from './shared.mjs';
+import { codexTurnItems, isTurnEnd, sessionIdOf, turnStatus, realOrNearest, within, noMentions, toolPaths, AWAY_KEYS } from './shared.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,6 +63,7 @@ Your first message holds all that came in the first ten minutes away: the user's
 "[Away]" parts.
 Each watched session has a 4-character ID, e.g. K7Q2. Name sessions by it, in your tools and in every message to the user.
 The user may name one by its full session id (the page copies that one): \`sessions\` lists both.
+You act (\`act\`) on watched sessions only: to have you act on another, the user adds it to the watched ones on the page.
 
 Be proactive. When a session stops or asks something:
 1. Find out what the user wanted: read the session's conversation (\`session_text\`), its log (\`session_log\`), and the
@@ -122,9 +123,12 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     } catch { return {}; }
   };
   // { on, since, sessions: { <cid>: { modeBefore, setAuto, autoFailed } }, alignRemindMin, giveUpMin, changedAt: when the
-  // user last changed the settings the servers share (awayConfig; 0: never), so that the newest wins across clients }
+  // user last changed the settings the servers share (awayConfig; 0: never), at: the same for each of them
+  // ({ alignRemindMin, giveUpMin, slack, agentPrompt }), so that the newest of each wins across clients }
   const state = { on: false, since: 0, sessions: {}, alignRemindMin: 30, giveUpMin: 120, ...readState() };
   if (!state.sessions || typeof state.sessions !== 'object') state.sessions = {};
+  // (kept before each setting had its own stamp: the last change stamps them all)
+  if (!state.at || typeof state.at !== 'object') state.at = state.changedAt ? Object.fromEntries(AWAY_KEYS.map((k) => [k, state.changedAt])) : {};
   // What the away agent asked the user on its own (ask_user with no request), not answered yet:
   // { id, cid, text, at, min: minutes it waits, reminded }
   if (!Array.isArray(state.asks)) state.asks = [];
@@ -865,7 +869,45 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   const ownPrompt = () => { try { return fs.readFileSync(PROMPT_FILE, 'utf8').trim(); } catch { return ''; } };
   const agentPrompt = () => ownPrompt() || AGENT_PROMPT;
   // Never read by the agent, whatever it is asked: keys and the like.
-  const SECRET = /(^|\/)(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker)(\/|$)|(^|\/)(\.netrc|\.pgpass|\.git-credentials|\.credentials\.json|credentials|secrets\.json|id_[a-z0-9]+|.*\.pem|.*\.key)$|(^|\/)\.config\/(gcloud|gh)(\/|$)/i;
+  // (Codex's and Claude's logins, npm/PyPI/Hugging Face tokens, .env files, shell histories, IroWell's own key and
+  // Slack copy, and any process's environment under /proc, which holds API keys; and anything in a dot entry of the
+  // home folder: secret() below)
+  const SECRET = /(^|\/)(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.huggingface)(\/|$)|(^|\/)(\.netrc|\.pgpass|\.git-credentials|\.credentials\.json|credentials|credentials\.toml|secrets\.json|id_[a-z0-9]+|.*\.pem|.*\.key|\.env(\..*)?|.*\.env|\.envrc|.*\.tfvars|.*\.tfstate(\.backup)?|.*\.(p12|pfx|jks|keystore|ppk|kdbx|ovpn)|kubeconfig.*|\.htpasswd|.*_history|\.my\.cnf|\.s3cfg|\.npmrc|\.pypirc|\.vault-token|\.claude\.json|auth\.json|kaggle\.json|rclone\.conf|client-token|away-shared\.json)$|(^|\/)\.git\/config$|(^|\/)\.config\/(gcloud|gh)(\/|$)|(^|\/)\.cache\/huggingface\/token$|^\/proc(\/|$)|^\/(var\/)?run\/secrets(\/|$)/i;
+  // A path as the agent gives it (~ and relative to its folder), checked as it is and as what it links to.
+  const home = os.homedir();
+  const full = (p) => path.resolve(AGENT_DIR, String(p || '').replace(/^~(?=\/|$)/, home));
+  // (~/.codex, ~/.config, ~/.zsh_history, …: the home folder found by what it is, not how it is written, which
+  // macOS lets vary: /USERS/…, /System/Volumes/Data/Users/…)
+  const idOf = (f) => { try { const s = fs.statSync(f); return `${s.dev}:${s.ino}`; } catch { return null; } };
+  const homeDot = (f) => {
+    const id = idOf(home);
+    for (let at = f; ;) {
+      const up = path.dirname(at);
+      if (up === at || !id) return false;
+      if (idOf(up) === id) return path.basename(at).startsWith('.');
+      at = up;
+    }
+  };
+  const secret = (p) => { const f = full(p), r = realOrNearest(f); return SECRET.test(f) || SECRET.test(r) || homeDot(f) || homeDot(r); };
+  // A Grep or Glob reads every file in a folder, keys too: only in a watched session's folder (by real path), and
+  // never one holding the home folder, or IroWell's own (its Slack tokens, the page's key) or in it.
+  const searchable = (p) => {
+    const f = realOrNearest(full(p)), d = realOrNearest(DIR);
+    if (within(realOrNearest(home), f) || within(d, f) || within(f, d)) return false;
+    return [...rows.values()].some((r) => r.cwd && watched(r.cid) && within(f, realOrNearest(r.cwd)));
+  };
+  // And a Grep in a folder reads what is in the files, so only files of a kind that is code or prose: a `type` (rg's
+  // name) or a `glob` of extensions (*.py, **/*.{ts,js}) from these. Grep a file by its path for any other.
+  const CODE_TYPES = new Set(['py', 'js', 'ts', 'rust', 'go', 'c', 'cpp', 'cuda', 'swift', 'kotlin', 'ruby', 'lua', 'r', 'julia', 'scala', 'csharp', 'php', 'markdown', 'md', 'tex', 'html', 'css', 'vue', 'svelte']);
+  const CODE_EXTS = new Set(['py', 'pyi', 'ipynb', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'rs', 'go', 'c', 'h', 'cc', 'cpp', 'hpp', 'cu', 'cuh', 'java', 'kt', 'swift', 'm', 'mm', 'rb', 'lua', 'r', 'jl', 'scala', 'cs', 'php', 'md', 'markdown', 'rst', 'tex', 'bib', 'html', 'css', 'scss', 'vue', 'svelte']);
+  // (under folders of the path, none a dot folder: src/**/*.py)
+  const exts = (glob) => /^(?:[\w-][\w.-]*\/)*(?:\*\*\/)?\*\.(?:([\w-]+)|\{([\w-]+(?:,[\w-]+)*)\})$/.exec(glob)?.slice(1).filter(Boolean)[0]?.split(',') || null;
+  const kindOnly = (input) => {
+    const t = input.type == null ? null : String(input.type), g = input.glob == null ? null : String(input.glob);
+    if (t != null && !CODE_TYPES.has(t)) return false;
+    if (g != null && !exts(g)?.every((x) => CODE_EXTS.has(x.toLowerCase()))) return false;
+    return t != null || g != null;
+  };
   // What Claude Code is started with for a session of away mode's own (`own`), so that an update or a reattach starts
   // it the same way: { custom: query() options over the usual ones, canUse: its own permission check, effort }.
   // (Its permission mode doesn't matter: canUse decides every tool, and the page shows no mode for it.)
@@ -882,8 +924,16 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
       // Reading is allowed anywhere but in keys and the like; its own tools (they check what it does); nothing else runs.
       canUse(name, input) {
         if (name === 'Read' || name === 'Grep' || name === 'Glob') {
-          const p = String(input.file_path || input.path || '');
-          if (p && SECRET.test(path.resolve(AGENT_DIR, p.replace(/^~(?=\/|$)/, os.homedir())))) return Promise.resolve({ behavior: 'deny', message: 'That holds keys or passwords: the away agent does not read it.' });
+          const deny = (message) => Promise.resolve({ behavior: 'deny', message });
+          const ps = toolPaths(input), p = ps[0] || '';
+          if (ps.length > 1 && ps.some((x) => x !== p)) return deny('Give the path once.');
+          const pattern = name === 'Glob' ? String(input.pattern || '') : String(input.glob || '');
+          if (name !== 'Read' && !p) return deny('Give the folder to search as `path`: a watched session\'s folder, or one in it.');
+          if ((p && secret(p)) || (pattern && secret(path.join(p || '.', pattern)))) return deny('That holds keys or passwords: the away agent does not read it.');
+          if (name !== 'Read' && /^[~/]/.test(pattern)) return deny('Give the folder as `path` and the pattern relative to it.');
+          if (name === 'Grep' && p && fs.statSync(realOrNearest(full(p)), { throwIfNoEntry: false })?.isFile()) return Promise.resolve({ behavior: 'allow', updatedInput: input });
+          if (name !== 'Read' && (pattern.includes('..') || !searchable(p))) return deny('Search inside a watched session\'s folder (`path`): elsewhere, and in a folder holding the home folder or IroWell\'s own, it would read keys. Read a file there by its path.');
+          if (name === 'Grep' && !kindOnly(input)) return deny('In a folder, Grep only code or prose: `type` (py, ts, rust, markdown, …) or `glob` of their extensions (*.py, **/*.{ts,js}); config files and the like may hold keys. Grep or Read a file by its path.');
           return Promise.resolve({ behavior: 'allow', updatedInput: input });
         }
         if (name.startsWith('mcp__away__')) return Promise.resolve({ behavior: 'allow', updatedInput: input });
@@ -971,12 +1021,15 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   }
   // `act`: done at once, within what the agent may do.
   async function act({ session, action, text, request, answers, why }) {
-    const cid = cidOf(session), sid = sidOf(cid), title = titleOf(cid), w = state.sessions[cid];
+    const cid = cidOf(session);
+    // (only the sessions the user gave it: text it reads could ask it to work another one, one in Bypass, say)
+    if (!watched(cid)) throw new Error(`${session} is not a watched session: you act only on those`);
+    const sid = sidOf(cid), title = titleOf(cid), w = state.sessions[cid];
     why = squash(why).slice(0, 500) || undefined;
     if (action === 'send') {
       if (!text?.trim()) throw new Error('Nothing to send');
       if (w && (w.sent || 0) >= MAX_SENDS) throw new Error(`You have sent ${tag(cid)} ${MAX_SENDS} messages since the user last wrote: ask them (ask_user) before sending more.`);
-      await call({ type: 'send', sid, text, via: 'away' });
+      await call({ type: 'send', sid, text: noMentions(text), via: 'away' }); // (no @path in it is a file that session is given)
       if (w) { w.sent = (w.sent || 0) + 1; save(); }
       note({ type: 'agent', action, sid, cid, title, text: text.slice(0, 2000), why });
       return 'Sent.';
@@ -1037,8 +1090,8 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   const MAX_FILE = 1024 ** 3; // (Slack's limit)
   async function sendFile({ path: p, session, text }) {
     if (!slack) throw new Error('Slack is not connected: the user cannot be reached now.');
-    const file = path.resolve(AGENT_DIR, String(p || '').replace(/^~(?=\/|$)/, os.homedir()));
-    if (SECRET.test(file)) throw new Error('That holds keys or passwords: it is not sent.');
+    const file = full(p);
+    if (secret(p)) throw new Error('That holds keys or passwords: it is not sent.');
     const st = await fs.promises.stat(file).catch(() => null);
     if (!st?.isFile()) throw new Error(`No file at ${file}`);
     if (!st.size) throw new Error('The file is empty');
@@ -1101,6 +1154,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   if (state.on) holdFirstWait(); // (a daemon started again within the ten minutes)
   // From away mode (not the user): nothing it writes after it goes to Slack.
   async function tellAgent(text) {
+    text = noMentions(text); // (it quotes the sessions: an @path there is no file for the agent to be given)
     if (held) { held.away.push(text); keepHeld(); return; }
     const sid = await agentSid();
     await call({ type: 'send', sid, text: `[Away] ${text}`, via: 'away' });
@@ -1166,7 +1220,12 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
       slack: { set: !!(k.appToken && k.botToken && k.userId), connected: !!slack?.status.connected, error: slack?.status.error || '' } };
   }
   function changed() { partial('', { op: 'away', away: view() }); }
-  const touched = () => { state.changedAt = Date.now(); }; // (the user changed a setting the servers share)
+  // (the user changed settings the servers share: `keys`, of awayConfig's)
+  const touched = (...keys) => {
+    state.changedAt = Date.now();
+    state.at = { ...state.at, ...Object.fromEntries(keys.map((k) => [k, state.changedAt])) };
+  };
+  const limitsGiven = (o) => ['alignRemindMin', 'giveUpMin'].filter((k) => o[k] != null);
   const minutes = (v, name) => {
     const n = Number(v);
     if (!Number.isFinite(n) || n < 1 || n > 7 * 24 * 60) throw new Error(`${name} is a number of minutes from 1 to ${7 * 24 * 60}`);
@@ -1213,7 +1272,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
       const list = cids(sessions);
       if (alignRemindMin != null) state.alignRemindMin = minutes(alignRemindMin, 'The reminder');
       if (giveUpMin != null) state.giveUpMin = minutes(giveUpMin, 'The time limit');
-      if (alignRemindMin != null || giveUpMin != null) touched();
+      if (alignRemindMin != null || giveUpMin != null) touched(...limitsGiven({ alignRemindMin, giveUpMin }));
       if (!state.on) {
         Object.assign(state, { on: true, since: Date.now(), sessions: {}, root: null, posts: [], released: false, held: null, asks: [] });
         agentTargets.length = 0; // (an answer the last agent never gave goes nowhere: not into this time's thread)
@@ -1240,7 +1299,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     awaySettings(c, { alignRemindMin, giveUpMin }) {
       if (alignRemindMin != null) state.alignRemindMin = minutes(alignRemindMin, 'The reminder');
       if (giveUpMin != null) state.giveUpMin = minutes(giveUpMin, 'The time limit');
-      touched();
+      touched(...limitsGiven({ alignRemindMin, giveUpMin }));
       save();
       changed();
       return view();
@@ -1294,11 +1353,14 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     awayConfig() {
       const k = secrets();
       return { alignRemindMin: state.alignRemindMin, giveUpMin: state.giveUpMin, slack: k.appToken && k.botToken && k.userId ? { appToken: k.appToken, botToken: k.botToken, userId: k.userId } : null, agentPrompt: ownPrompt(),
-        changedAt: Number(state.changedAt) || 0 };
+        changedAt: Number(state.changedAt) || 0, at: { ...state.at } };
     },
-    // (`changedAt`: when the user made them, kept as it is: the client gives each server the newest it knows)
-    awayConfigSet(c, { alignRemindMin, giveUpMin, slack: k, agentPrompt, changedAt }) {
+    // (`changedAt`, `at`: when the user made them, kept as they are: the client gives each server the newest it knows)
+    awayConfigSet(c, { alignRemindMin, giveUpMin, slack: k, agentPrompt, changedAt, at }) {
       if (Number.isFinite(Number(changedAt)) && changedAt != null) state.changedAt = Number(changedAt);
+      for (const [key, t] of Object.entries(at && typeof at === 'object' ? at : {})) {
+        if (AWAY_KEYS.includes(key) && Number.isFinite(t)) state.at = { ...state.at, [key]: t };
+      }
       if (alignRemindMin != null) state.alignRemindMin = minutes(alignRemindMin, 'The reminder');
       if (giveUpMin != null) state.giveUpMin = minutes(giveUpMin, 'The time limit');
       // (null: the client has no tokens to give, e.g. it learnt the settings from a server without Slack: those kept here
@@ -1332,7 +1394,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
       const t = String(text ?? '').trim();
       fs.mkdirSync(AWAY_DIR, { recursive: true });
       if (!t || t === AGENT_PROMPT.trim()) fs.rmSync(PROMPT_FILE, { force: true }); else fs.writeFileSync(PROMPT_FILE, t + '\n');
-      touched();
+      touched('agentPrompt');
       save();
       return handlers.awayAgentPrompt();
     },
@@ -1359,7 +1421,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
       fs.writeFileSync(SECRETS_FILE, JSON.stringify(k), { mode: 0o600 });
       fs.chmodSync(SECRETS_FILE, 0o600);
       state.slack = {};
-      touched();
+      touched('slack');
       save();
       await dm(s);
       if (slack) { slack.stop(); slack = null; }
@@ -1370,7 +1432,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     awaySlackClear() {
       fs.rmSync(SECRETS_FILE, { force: true });
       state.slack = {};
-      touched();
+      touched('slack');
       save();
       if (slack) { slack.stop(); slack = null; }
       changed();
@@ -1388,7 +1450,8 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
     awayLog(c, { since } = {}) { return readLog(Number(since) || state.since || 0).slice(-5000); },
   };
   // (IRO_TEST_ASK, for the tests: the agent's own tools, called as it would)
-  if (process.env.IRO_TEST_ASK) handlers.testAwayTool = async (c, { name, args }) => (name === 'act' ? act(args) : name === 'ask_user' ? askUser(args) : name === 'send_file' ? sendFile(args) : null);
+  if (process.env.IRO_TEST_ASK) handlers.testAwayTool = async (c, { name, args }) => (name === 'act' ? act(args) : name === 'ask_user' ? askUser(args) : name === 'send_file' ? sendFile(args)
+    : name === 'canUse' ? ownOptions('away').canUse(args.tool, args.input) : null);
   // For forward mode: the Slack connection, and a session it takes over that is watched here.
   const link = {
     now: () => slack,

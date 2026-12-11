@@ -46,7 +46,12 @@ export async function openPicker({ post, onPick, required = false }) {
   async function pick(t, newTab = false) {
     err.textContent = '';
     if (newTab) {
-      window.open('/?server=' + encodeURIComponent(t.id), '_blank');
+      // (opened at once, while the click still counts, and sent to the server once the client has it: a tab may
+      // only ask for a server the client was given)
+      const tab = window.open('', '_blank');
+      const r = await post('connect', { target: t.id, newTab: true });
+      if (r.error) { tab?.close(); err.textContent = r.error; return; }
+      if (tab) tab.location = '/?server=' + encodeURIComponent(t.id);
       if (!required) closePicker();
       return;
     }

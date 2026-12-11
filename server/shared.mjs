@@ -7,6 +7,39 @@ import { createHash } from 'node:crypto';
 // The code of server/ a release carries (package*.json: npm rewrites them)
 export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'away.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'codex.mjs', 'codex-rpc.mjs', 'codex-usage.mjs', 'codex-runtime.json'];
 
+// IroWell's state folder (~/.iro-coding), made and kept private: only this user enters it. It holds what no
+// one else may read (pasted images, logs of tool inputs, side questions) or change (the releases and the socket
+// a client runs and talks to as this user). A folder made with a loose umask (a shared server's 022 or 002)
+// is closed on the next start. (attach.mjs does the same on its own: it runs without the rest of server/.)
+export function privateDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if ((fs.statSync(dir).mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
+}
+
+// How long the user has to allow a session's read of another server (client/main.mjs allowPeer), and how long a
+// brief that is shown to them may be. (The asking session's Bash call waits 10 minutes in all: this, then the
+// reader's 8 minutes.)
+export const PEER_ALLOW_MS = 90e3;
+// Away mode's settings that every server shares (the client keeps them: client/main.mjs, away.mjs awayConfig).
+export const AWAY_KEYS = ['alignRemindMin', 'giveUpMin', 'slack', 'agentPrompt'];
+// The paths a Read, Grep or Glob call names: each is checked (some Claude Codes read a Grep's `file_path` as its `path`).
+export const toolPaths = (input) => ['file_path', 'path'].filter((k) => input?.[k] != null && input[k] !== '').map((k) => String(input[k]));
+// A path by its real path: links followed (one not there yet: by the real path of its nearest folder that is).
+export function realOrNearest(p) {
+  for (let at = p, rest = ''; ;) {
+    try { return path.join(fs.realpathSync(at), rest); } catch {}
+    const up = path.dirname(at);
+    if (up === at) return p;
+    rest = path.join(path.basename(at), rest);
+    at = up;
+  }
+}
+// Text from elsewhere, put in a user message to Claude: an @ that starts a word gets a zero-width space after it,
+// so Claude Code reads no `@path` in it as a file to attach (it does so before any permission check).
+export const noMentions = (text) => String(text).replace(/(^|\s)@/g, '$1@\u200b');
+// Whether path `a` is `b` or inside it.
+export const within = (a, b) => a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+
 // What an editor or the OS leaves in a folder (Finder's .DS_Store, vim's swap files, emacs' backups and
 // locks, a half-written file): not part of skills/, so a fingerprint doesn't change with it.
 const LITTER = /^(\.DS_Store|.*\.sw[po]|.*~|#.*#|\.#.*|.*\.tmp)$/;

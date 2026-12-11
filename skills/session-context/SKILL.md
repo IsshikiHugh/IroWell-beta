@@ -54,7 +54,7 @@ Steps
 
 When the session is on another server than this one, don't spawn the subagent: a reader on that server reads it there, and its report comes back here through the IroWell client on the user's computer. `node <abs path>/peers.mjs` (next to this file) lists the servers the client is connected to; `local` is the user's own computer.
 
-Send the brief on stdin, and give the Bash call a timeout of 600000 (a read takes a few minutes):
+Send the brief on stdin (the user is asked in the IroWell page to allow each read, and sees the brief), and give the Bash call a timeout of 600000 (a read takes a few minutes):
 
 ```sh
 node <abs path>/peers.mjs ask <server> <<'EOF'
@@ -70,6 +70,8 @@ The script prints the reader's report: go on to step 3 with it. If it says:
 |---|---|
 | `not connected to "<server>"`, `no connection to <server> right now` | Ask the user to connect to it in the UI, or which of the servers listed they mean |
 | `runs an older IroWell` | Ask the user to update that server (Reconnect to update) |
+| `did not allow`, `whether to allow`, `none with a server is open now` | The user allows each read in the IroWell page: tell them, and ask again only if they want it |
+| `keep it under`, `already waiting` | Shorten the brief (the user reads it whole), or wait for their answer to the read already asked |
 | `Cannot reach the IroWell daemon`, `No IroWell client is connected` | Read it over ssh instead: step 2, with the host in the brief |
 | another error | Report it as it is |
 
