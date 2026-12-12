@@ -159,9 +159,10 @@ export function browserPath() {
   return undefined; // let Playwright look for its own
 }
 
-// Environment for a Claude session started from a test (drop the variables of an outer Claude Code session).
+// Environment for a Claude session started from a test (drop the variables of an outer Claude Code session, and
+// what an outer IroWell's daemon was told as it took over: the sessions it starts inherit it).
 export function cleanEnv(extra = {}) {
-  const env = { ...process.env, ...extra };
+  const env = { ...process.env, IRO_TAKEOVER_ENGINES: undefined, ...extra };
   for (const k of Object.keys(env)) if (k.startsWith('CLAUDE_CODE_') || ['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'].includes(k)) delete env[k];
   return env;
 }

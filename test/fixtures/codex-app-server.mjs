@@ -95,7 +95,10 @@ async function handle(method,p) {
  if (method==='turn/interrupt') {finish(p.threadId,'interrupted');return {};}
  if (method==='turn/start') {
   if (!loaded.has(p.threadId)) throw Error('Thread is not loaded');
+  if (fs.existsSync(path.join(dir,'refuse-turns'))) throw Error('The model is overloaded');
+  if (p.input[0].text==='crash before answering') process.exit(9);
   const t=read(p.threadId), turn={id:randomUUID(),status:'inProgress',items:[{id:randomUUID(),type:'userMessage',content:p.input}]};
+  if (p.input[0].text==='no answer') {t.turns.push(turn);t.status={type:'active'};save(t);return new Promise(()=>{});} // (taken, but the client is never told)
   t.turns.push(turn);t.status={type:'active'};save(t);
   notify('turn/started',{threadId:t.id,turn});
   notify('item/started',{threadId:t.id,turnId:turn.id,item:turn.items[0]});

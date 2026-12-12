@@ -34,6 +34,8 @@ const SCRIPT_TOOL = { type: 'function', name: 'irowell',
     properties: { script: { type: 'string', enum: Object.keys(SCRIPTS) }, args: { type: 'array', items: { type: 'string' } } } } };
 const busy = s => s.starting || s.turnId || s.pending.size || s.outbox.length || s.recovering || s.runningCommand || s.detaching;
 const read = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
+// What went wrong, readable: Node has no name for a full quota ("Unknown system error -122", "UNKNOWN: unknown error").
+const reason = e => e.errno === -os.constants.errno.EDQUOT ? 'Disk quota exceeded' : e.errno === -os.constants.errno.ENOSPC ? 'No space left on device' : e.message;
 
 function providerInfo(config) {
   const id = config.model_provider || 'openai', p = config.model_providers?.[id] || {};
@@ -98,21 +100,38 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       if (running) throw new Error('Another IroWell runtime still owns this Codex conversation');
       fs.rmSync(file, { force: true });
     }
-    fs.writeFileSync(file, JSON.stringify({ pid: rpc.proc.pid }), { flag: 'wx', mode: 0o600 });
+    try { fs.writeFileSync(file, JSON.stringify({ pid: rpc.proc.pid }), { flag: 'wx', mode: 0o600 }); }
+    catch (e) { throw new Error(`Cannot open this conversation: ${reason(e)} (${file})`); }
     leases.add(id);
   }
   function unclaim(id) { if (leases.delete(id)) fs.rmSync(leasePath(id), { force: true }); }
   const find = id => own().find(s => s.nativeSessionId === id && !s.closed);
   const event = (s, e) => emit(s.id, { engine: 'codex', nativeSessionId: s.nativeSessionId, ...e });
-  function save(s, extra = {}) {
+  // Throws when the disk won't take it (nothing half-written stays).
+  function write(s, extra = {}) {
     if (!s.nativeSessionId) return;
     fs.mkdirSync(recordsDir, { recursive: true });
     const file = recordPath(s.nativeSessionId), previous = read(file);
     const record = { ...previous, nativeSessionId: s.nativeSessionId, cwd: s.cwd, title: s.title, color: s.color, t: s.lastMsgAt || s.created || previous.t,
       ...(s.pending ? { model: s.modelChoice, effort: s.effortChoice, mode: s.mode, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, outbox: s.outbox } : {}), ...extra };
     const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+      throw e;
+    }
+  }
+  // The record is for a later start: a disk that won't take it (a full quota) never stops the conversation, which
+  // goes on from memory. Said once, until a save goes through again (each one writes the whole record).
+  function save(s, extra) {
+    try { write(s, extra); s.unsaved = false; } catch (e) {
+      if (s.unsaved) return;
+      s.unsaved = true;
+      console.error(new Date().toISOString(), `[${s.id}] cannot save the Codex session: ${reason(e)}`);
+      event(s, { kind: 'error', text: `IroWell cannot save this session's queue and settings: ${reason(e)}. The session goes on; free some space, or they are lost if the server restarts.` });
+    }
   }
   const state = (s, value) => { s.state = value; event(s, { kind: 'state', state: value }); };
   const queueChanged = s => { save(s); event(s, { kind: 'queue', items: s.outbox.filter(m => m.qid !== s.announced).map(m => ({ qid: m.qid, text: m.text, images: m.images.length })) }); };
@@ -150,7 +169,6 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     s.effectiveReviewer = result.approvalsReviewer;
     s.historyMode = result.thread.historyMode;
     s.starting = false;
-    save(s, { hidden: false, managed: true });
   }
   async function threadParams(args) {
     const { config } = await rpc.call('config/read', { cwd: args.cwd });
@@ -166,6 +184,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     const { params, nativePermissionSettings } = await threadParams({ ...args, cwd });
     const s = create({ ...args, cwd }, sid);
     s.nativePermissionSettings = nativePermissionSettings;
+    const loaded = leases.has(args.nativeSessionId); // (its row ended on an unknown result: this runtime still has the thread, see drain)
     try {
       if (method === 'thread/resume') claim(args.nativeSessionId);
       const result = await rpc.call(method, { ...params, ...(args.nativeSessionId ? { threadId: args.nativeSessionId, excludeTurns: true } : { serviceName: 'irowell', ...(skillsDir ? { dynamicTools: [SCRIPT_TOOL] } : {}) }),
@@ -175,18 +194,24 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       if (!args.permissions) s.nativePermissionSettings = { permissions: s.nativePermissions, approvalPolicy: result.approvalPolicy, approvalsReviewer: result.approvalsReviewer };
       if (method !== 'thread/resume') claim(s.nativeSessionId);
       if (method === 'thread/start' && args.title) {
-        await rpc.call('thread/name/set', { threadId: s.nativeSessionId, name: s.title }).catch(() => {}); // save(s) already kept it for IroWell.
+        await rpc.call('thread/name/set', { threadId: s.nativeSessionId, name: s.title }).catch(() => {}); // (save keeps it for IroWell)
       }
       addFolder(s.cwd);
       event(s, { kind: 'created', cwd: s.cwd, title: s.title, nonce: args.nonce, model: s.model, modelChoice: s.modelChoice, mode: s.mode, effort: s.effort, effortChoice: s.effortChoice,
         color: s.color, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, historyMode: s.historyMode, resumed: method !== 'thread/start', fromUi: true });
+      save(s, { hidden: false, managed: true }); // (after 'created': what it may have to say needs the row)
       event(s, { kind: 'init', model: s.model, effort: s.effort, mode: s.mode, permissionLabel: s.permissionLabel,
         nativePermissions: s.nativePermissions || sandboxPermission[result.sandbox?.type], effectiveReviewer: s.effectiveReviewer, historyMode: s.historyMode });
       if (method !== 'thread/start') {
         const page = await history(s.nativeSessionId).catch(e => { event(s, { kind: 'error', text: e.message }); return { turns: [], cursor: null }; });
-        s.finishedTurn ||= page.turns.at(-1)?.id; // (what a side question is asked after, until a turn of this daemon's ends)
+        s.finishedTurn ||= page.turns.findLast(t => t.status !== 'inProgress')?.id; // (what a side question is asked after, until a turn of this daemon's ends)
         event(s, { kind: 'codex_history', ...page });
         event(s, { kind: 'sys', subtype: method === 'thread/fork' ? 'branched' : 'resumed' });
+        const last = page.turns.at(-1);
+        if (method === 'thread/resume' && loaded && last?.status === 'inProgress' && !s.turnId && s.finishedTurn !== last.id) {
+          s.turnId = last.id; turnItems.set(s.id, new Map((last.items || []).map(item => [item.id, item])));
+          state(s, 'running');
+        }
       }
       if (s.outbox.length) { s.recovering = true; queueChanged(s); }
       return s;
@@ -223,11 +248,11 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   }
   async function send(s, input) {
     if (changingAccount) throw new Error('Complete or cancel Codex sign-in before sending');
-    if (s.recovering) throw new Error('The last execution ended unexpectedly. Reattach before sending; queued messages have been kept.');
     if (s.detaching || s.runningCommand === 'clear') throw new Error('Wait for the session to finish closing');
     const qid = input.messageId || randomUUID();
     if (s.sent.has(qid)) return;
     s.sent.add(qid);
+    s.recovering = false; // (a queue that was held goes on, in its order, with this message behind it)
     const images = (Array.isArray(input.images) ? input.images : []).filter(im =>
       /^image\/(png|jpeg|gif|webp)$/.test(im?.media_type) && typeof im.data === 'string' && im.data.length < 7_000_000).slice(0, 5);
     const canHold = !busy(s) && holdMs > 0;
@@ -273,6 +298,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       return;
     }
     s.starting = true;
+    let dispatched = false;
     try {
       const input = [{ type: 'text', text: message.text }];
       for (const { name, path } of message.skills || []) input.push({ type: 'skill', name, path });
@@ -299,16 +325,24 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       }
       // Remove only after dispatch. An unknown result is never retried automatically.
       const response = compact ? rpc.request('thread/compact/start', { threadId: s.nativeSessionId }) : rpc.request('turn/start', params);
+      dispatched = true;
       s.outbox.shift(); queueChanged(s);
       const { turn } = await response; // (a compaction answers with none: its turn is told as it starts)
       if (s.announced === message.qid) bindTurn(s, turn?.id);
       if (turn && s.finishedTurn !== turn.id) s.turnId = turn.id;
     } catch (e) {
-      if (s.announced === message.qid) retract(s);
+      if (s.closed) throw e; // (the runtime stopped: its 'exit' has ended the session)
+      if (dispatched && s.announced !== message.qid) return; // (its turn has started: only the answer to the request is missing)
+      if (dispatched && e.code == null) { // no answer: whether Codex took it is not known, so the session shows as ended
+        lost(s, e.message);
+        throw e;
+      }
+      // It did not start: it waits at the head of the queue, until the next message or its own Send now.
+      retract(s);
+      if (dispatched) s.outbox.unshift(message);
       s.recovering = true;
-      state(s, 'idle');
-      event(s, { kind: 'error', text: `${e.message}. Reattach to reconcile the conversation before continuing.` });
-      throw e;
+      queueChanged(s); state(s, 'idle');
+      event(s, { kind: 'error', text: `Not sent: ${reason(e)}. The message is kept in the queue.` });
     } finally {
       s.starting = false;
       if (!s.recovering && !s.turnId) void drain(s).catch(() => {});
@@ -460,19 +494,21 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     event(s, { kind: 'codex_approval', rid, method, params: children.has(params.threadId) ? { ...params, nativeTurnId: params.turnId, turnId: s.turnId } : params });
     if (params.isBlocking !== false) state(s, 'waiting');
   });
+  // Ends a session whose conversation can't go on as it is: its row shows it, with Reattach.
+  function lost(s, why) {
+    clearTimeout(s.hold); s.hold = null;
+    retract(s);
+    clearApprovals(s); s.turnId = null; s.onStopped?.();
+    event(s, { kind: 'error', text: `${why}. Reattach to read the saved conversation; no input was resent.` });
+    state(s, 'ended'); s.closed = true; s.finished(); save(s);
+  }
   rpc.on('exit', why => {
     changingAccount = false; loginId = null;
     children.clear();
     for (const id of [...leases]) unclaim(id);
     for (const done of [...closing.values(), ...dropped.values()]) done();
     closing.clear(); dropped.clear();
-    for (const s of own().filter(s => !s.closed)) {
-      clearTimeout(s.hold); s.hold = null;
-      retract(s);
-      clearApprovals(s); s.recovering = true; s.turnId = null; s.onStopped?.();
-      event(s, { kind: 'error', text: `${why}. Reattach to read the saved conversation; no input was resent.` });
-      state(s, 'ended'); s.closed = true; s.finished(); save(s);
-    }
+    for (const s of own().filter(s => !s.closed)) lost(s, why);
   });
   async function drop(s) {
     const id = s.nativeSessionId;
@@ -606,6 +642,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const i = s.outbox.findIndex(m => m.qid === args.qid && m.qid !== s.announced);
       if (i < 0) throw new Error('That message is no longer queued');
       const [m] = s.outbox.splice(i, 1);
+      if (!s.outbox.length) s.recovering = false;
       if (args.op === 'remove') { queueChanged(s); return { ...m, parts: [m] }; }
       s.outbox.unshift(m); s.recovering = false; queueChanged(s);
       if (s.turnId) await rpc.call('turn/interrupt', { threadId: s.nativeSessionId, turnId: s.turnId });
@@ -786,7 +823,8 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const s = sessions.get(args.sid) || { ...read(recordPath(args.nativeSessionId)), id: args.sid, nativeSessionId: args.nativeSessionId };
       if (s.pending && !s.closed) await close(s, { unload: false });
       closeShells(args.sid);
-      save(s, { hidden: true }); event(s, { kind: 'archived' });
+      try { write(s, { hidden: true }); } catch (e) { throw new Error(`Cannot archive the session: ${reason(e)}`); } // (unsaved, it would be back after a restart)
+      event(s, { kind: 'archived' });
     },
   };
   function stats(s) {
