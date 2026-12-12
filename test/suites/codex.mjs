@@ -130,6 +130,8 @@ try {
  // IroWell's own layer is the same as Claude's: the UI prompt and IroWell's skills.
  const started=wire().find(x=>x.method==='thread/start').params;
  check(started.developerInstructions.includes('Keep native instructions.')&&started.developerInstructions.includes('# IroWell UI')&&started.developerInstructions.includes(':::reply'),'a Codex session gets the UI prompt Claude gets, after its own developer instructions');
+ const codexFormat = started.developerInstructions.split('## Codex messages in IroWell\n')[1] || '';
+ check(codexFormat.includes('In commentary, start progress updates with `:::log`')&&codexFormat.includes('In the final answer, start with `:::reply`')&&codexFormat.includes('`:::ask[1]`'),'Codex gets explicit format instructions for each kind of user-visible text');
  check(JSON.parse(fs.readFileSync(path.join(state,'extra-roots.json'),'utf8'))[0]===path.join(REPO,'skills'),'IroWell\'s skills are offered to Codex as an extra skills root');
  { // the progress list: the skill's script finds a Codex session by its thread id, and the rail shows the list
    const out=await new Promise((res)=>{const p=spawn(process.execPath,[path.join(REPO,'skills/progress/progress.mjs'),'add','Port the thin harness'],{env:{...process.env,CLAUDE_CODE_SESSION_ID:'',CODEX_THREAD_ID:native}});let o='';p.stdout.on('data',d=>o+=d);p.stderr.on('data',d=>o+=d);p.on('close',()=>res(o));});
@@ -255,6 +257,7 @@ try {
  await until(()=>wire().some(x=>x.method==='thread/resume'&&x.params.threadId===native&&x.pid!==pidBefore),20000,'idle conversation handed over');
  const w=wire(), unloaded=w.findIndex(x=>x.method==='unloaded'&&x.threadId===native&&x.pid===pidBefore), resumed=w.findIndex(x=>x.method==='thread/resume'&&x.params.threadId===native&&x.pid!==pidBefore);
  check(unloaded>=0&&resumed>unloaded,'old writer unloads before new writer resumes');
+ check(resumed>=0&&w[resumed].params.developerInstructions===started.developerInstructions,'a resumed Codex session receives the same UI format instructions');
  await queuedDuringMove;
  await until(()=>T.state(A)==='idle',5000,'message sent during migration completes');
  check(wire().filter(x=>x.method==='turn/start'&&x.params.clientUserMessageId==='migration').length===1,'message during migration executes once');

@@ -7,7 +7,21 @@ import { codexTurnItems, queuedSessionCommand } from './shared.mjs';
 import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 import { codexTokenUsage } from './codex-usage.mjs';
 
-const UI_INSTRUCTIONS = 'The user reads this conversation in IroWell, a web UI. Use Markdown links with absolute paths for local files. Use Markdown links for web URLs. Tool output, plans, progress messages and final answers have their own UI; no custom text markers are needed.';
+const UI_INSTRUCTIONS = 'The user reads this conversation in IroWell, a web UI. Use Markdown links with absolute paths for local files. Use Markdown links for web URLs.';
+const CODEX_TEXT_FORMAT = `## Codex messages in IroWell
+Use IroWell block markers in the text of every user-visible message, including short updates. Codex's message phase and IroWell's block markers both apply.
+
+- In commentary, start progress updates with \`:::log\`.
+- In the final answer, start with \`:::reply\`.
+- If the user needs to answer a question or take action, put it in a separate \`:::ask[1]\` block. Number further questions in order within the message.
+
+Put each opening marker on its own line, leave a blank line above and below the block body, and end each block with \`:::\` on its own line before sending the message. For example, a one-line final answer is:
+
+:::reply
+
+The tests passed.
+
+:::`;
 const approvals = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput', 'mcpServer/elicitation/request']);
 // IroWell's skill scripts, run for Codex: a command in Codex's sandbox can't reach IroWell's socket (read-only:
 // EPERM), so a thread started here has this tool (dynamicTools: kept with the thread, through unload and resume),
@@ -61,12 +75,10 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   const installation = codexInstallation(dir), rpc = new CodexRpc(installation);
   // IroWell's skills (irowell:mermaid, progress…) are found as Codex's own are, from this release's skills/.
   if (skillsDir) rpc.afterStart = r => r.request('skills/extraRoots/set', { extraRoots: [skillsDir] });
-  // What a Codex session is told about the UI: the same as a Claude session, but its skills go by their bare names.
-  const instructions = () => {
-    const prompt = uiPrompt();
-    return prompt ? `${prompt}\n\n(In this session the \`irowell:*\` skills are the skills in ${skillsDir}, listed by their names without the \`irowell:\` prefix. `
-      + `When you have the \`${SCRIPT_TOOL.name}\` tool, run their scripts with it, not in a shell: a sandboxed command may not reach IroWell.)` : UI_INSTRUCTIONS;
-  };
+  const instructions = () => [uiPrompt() || UI_INSTRUCTIONS, CODEX_TEXT_FORMAT,
+    skillsDir && `(In this session the \`irowell:*\` skills are the skills in ${skillsDir}, listed by their names without the \`irowell:\` prefix. `
+      + `When you have the \`${SCRIPT_TOOL.name}\` tool, run their scripts with it, not in a shell: a sandboxed command may not reach IroWell.)`]
+    .filter(Boolean).join('\n\n');
   const turnItems = new Map(); // session -> items of its current turn
   const starting = new Map(), nonces = new Map(), closing = new Map(), children = new Map();
   const dropped = new Map(); // (threads let go of without waiting for Codex to unload them: their leases go when it does)
