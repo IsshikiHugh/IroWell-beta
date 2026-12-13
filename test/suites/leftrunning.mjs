@@ -85,6 +85,9 @@ page.on('dialog', (d) => { nativeDialogs++; d.dismiss(); }); // the page draws i
   check(/stopped the IroWell server/.test(stopCli()), 'client.mjs --local --stop stops it');
   check(!daemonUp() && await seen(page.locator('#startServer')), 'the open page hears of it and does not restart it');
   check(/no IroWell server is running/.test(stopCli()), '--stop with no server running says so');
+  // (the page asks for a few things just after it has connected: one that comes once the server is stopped again gets
+  // a 503, which the browser puts in its console)
+  api.errors.splice(0, Infinity, ...api.errors.filter((e) => !/status of 503/.test(e)));
 }
 
 check(nativeDialogs === 0, `no native confirm/alert (${nativeDialogs})`);
