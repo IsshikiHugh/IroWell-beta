@@ -20,6 +20,9 @@ export function privateDir(dir) {
 // brief that is shown to them may be. (The asking session's Bash call waits 10 minutes in all: this, then the
 // reader's 8 minutes.)
 export const PEER_ALLOW_MS = 90e3;
+// A conversation gone cold: idle this long and with this much context, the next message has all of it written to the
+// API's cache again, and the page asks first.
+export const COLD_MS = 3600e3, COLD_TOKENS = 100_000;
 // Away mode's settings that every server shares (the client keeps them: client/main.mjs, away.mjs awayConfig).
 export const AWAY_KEYS = ['alignRemindMin', 'giveUpMin', 'slack', 'agentPrompt'];
 // The paths a Read, Grep or Glob call names: each is checked (some Claude Codes read a Grep's `file_path` as its `path`).

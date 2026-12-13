@@ -5,8 +5,9 @@ import path from 'node:path';
 import { facts } from './_f2.mjs';
 
 // Written when a side question is asked: the long main turn waits for it, so the side question is answered
-// while the main turn still runs.
+// while the main turn still runs. It holds what the side question's CLI was started with, MAIN what the session's was.
 const ASKED = path.join(process.env.CLAUDE_CONFIG_DIR, 'btw-asked');
+const MAIN = path.join(process.env.CLAUDE_CONFIG_DIR, 'btw-main');
 const textOf = (c) => (typeof c === 'string' ? c : (c || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n'));
 
 export default [
@@ -16,7 +17,7 @@ export default [
   { match: (t, ctx) => ctx.oneShot && (t.startsWith('(Side question.') || ctx.session.btw), steps: (m, ctx) => {
     const S = ctx.session, t = ctx.text, q = t.split('Next question: ').pop(); // (the question, past any recap)
     S.btw = true;
-    fs.writeFileSync(ASKED, '');
+    fs.writeFileSync(ASKED, JSON.stringify(process.argv.slice(2)));
     const before = S.btwLast || [...t.matchAll(/^A: (.*)$/gm)].pop()?.[1] || '';
     let answer = 'ok';
     if (/backwards/i.test(q)) answer = [...before].reverse().join('');
@@ -28,6 +29,7 @@ export default [
   // the main turn that is busy while a side question is asked
   { match: /^Write 40 numbered one-sentence facts about rivers/, steps: () => {
     fs.rmSync(ASKED, { force: true });
+    fs.writeFileSync(MAIN, JSON.stringify(process.argv.slice(2)));
     const lines = facts(40, 'rivers').split('\n');
     return (function* () {
       yield { text: lines.slice(0, 20).join('\n') };

@@ -2,6 +2,8 @@
 // a fork of the session, with follow-ups, listed in the rail's btw tab, asked while the main turn runs, and still
 // there (and able to go on) after a daemon restart.
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { PORT, startSuite, startSession, newDraft, openFolderHistory, killDaemon, daemonPids, hold, until, check, expectSoon, seen, waitResults, turn, command, workDir, endSuite } from '../lib.mjs';
 
 const WORK = workDir('btw');
@@ -89,11 +91,17 @@ check(await waitResults(page, 5, { timeout: 30000, approve: false }), 'the main 
 check(await turns() === 5 && !/codeword/i.test(await page.locator('.turn').last().textContent()), 'the side question did not get into the conversation');
 await page.locator('#btw .btw-close').click();
 
-// ---- detaching the session ends its side threads' CLIs too (the threads stay: one goes on below) ----
+// ---- the side question's CLI: started as the session's is (its tools too: the API's cache of the conversation serves
+// only a request that begins alike), and gone with its answer ----
+const startedWith = (f) => JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, f), 'utf8'));
+const own = /^--(resume|fork-session|no-session-persistence|max-turns|replay-user-messages|include-hook-events)\b/; // (what only one of them has; none of it is in a request's beginning)
+const shared = (argv) => argv.filter((a, i) => !own.test(a) && !(own.test(argv[i - 1] || '') && !a.startsWith('--'))).map((a) => a.replace(/claude-opus-5-5|claude-sonnet-5-5/, 'M')).sort().join(' ');
+const side = startedWith('btw-asked'), main = startedWith('btw-main');
+check(side.some((a) => a.startsWith('--fork-session')) && !side.some((a) => /^--(tools|disallowedTools)\b/.test(a)), 'a side question goes to a fork that has the session\'s tools');
+check(shared(main).split(' ').every((a) => shared(side).includes(a)), `… started with what the session was\n  ${shared(main)}\n  ${shared(side)}`);
 const forks = () => daemonPids().flatMap((pid) => { try { return execFileSync('pgrep', ['-f', '-P', pid, 'fork-session']).toString().trim().split('\n').filter(Boolean); } catch { return []; } });
-check(forks().length === 2, `its two side threads each have a CLI of their own (${forks().length})`);
+check(await until(() => !forks().length, 10000), 'its CLI has ended with its answer (the threads stay: one goes on below)');
 await hold(page, '#closeSess');
-check(await until(() => !forks().length, 10000), 'detaching the session ends them');
 
 // ---- after a daemon restart the thread is still there and goes on ----
 killDaemon();

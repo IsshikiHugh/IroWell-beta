@@ -17,7 +17,7 @@ import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 // The tests' stand-in for Claude Code (test/fakeclaude/claude.mjs): started in place of the real CLI, by every query.
 const FAKE_CLAUDE = process.env.IRO_FAKE_CLAUDE || '';
 const query = FAKE_CLAUDE ? (args) => sdkQuery({ ...args, options: { ...args.options, pathToClaudeCodeExecutable: FAKE_CLAUDE } }) : sdkQuery;
-import { CODE_FILES, conversationEvent, fingerprint, lines, reading, olderReading, weekForecast, queuedSessionCommand, privateDir, PEER_ALLOW_MS, realOrNearest, within as inside, noMentions, toolPaths } from './shared.mjs';
+import { CODE_FILES, COLD_MS, COLD_TOKENS, conversationEvent, fingerprint, lines, reading, olderReading, weekForecast, queuedSessionCommand, privateDir, PEER_ALLOW_MS, realOrNearest, within as inside, noMentions, toolPaths } from './shared.mjs';
 import { createAway } from './away.mjs';
 import { createForward } from './forward.mjs';
 import { machine } from './machine.mjs';
@@ -429,6 +429,32 @@ function transcriptEntry(file, uuid) {
     const size = fs.statSync(file).size, n = Math.min(size, 1 << 20);
     const l = readRange(file, size - n, n).toString('utf8').split('\n').reverse().find((x) => x.includes(`"uuid":"${uuid}"`) && x.includes('"type":"user"'));
     return l ? JSON.parse(l) : null;
+  } catch { return null; }
+}
+
+// The newest answer in a session's transcript, read from its end: { t: when, tokens: the context it left }, or null
+// when there is none since the conversation was last compacted. `at`: the conversation ends at this assistant message
+// (a rewind, a branch): the context is that one's.
+function lastAnswer(id, at) {
+  try {
+    const file = transcriptIndex().get(id), size = fs.statSync(file).size;
+    for (let n = 256 << 10; ; n *= 4) {
+      const len = Math.min(n, size), lines = readRange(file, size - len, len).toString('utf8').split('\n');
+      if (len < size) lines.shift(); // (cut at its start)
+      let t = 0;
+      for (const l of lines.reverse()) {
+        if (!at && l.includes('"subtype":"compact_boundary"')) return null;
+        if (!l.includes('"type":"assistant"') || !l.includes('"usage"')) continue;
+        let m;
+        try { m = JSON.parse(l); } catch { continue; }
+        const u = m.message?.usage;
+        if (m.type !== 'assistant' || m.isSidechain || !u || m.message.model === '<synthetic>') continue;
+        t ||= Date.parse(m.timestamp) || 0;
+        if (at && m.uuid !== at) continue;
+        return { t, tokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) };
+      }
+      if (len === size) return null;
+    }
   } catch { return null; }
 }
 
@@ -872,30 +898,39 @@ const harness = () => ({
   env: { ...process.env, CLAUDE_CODE_ARTIFACT: process.env.CLAUDE_CODE_ARTIFACT ?? '1', CLAUDE_CODE_FORK_SUBAGENT: process.env.CLAUDE_CODE_FORK_SUBAGENT ?? '1' },
 });
 
+// What the CLI of a Claude session is started with that its requests to the API begin with (the tools, the system
+// prompt, the model, the effort). A side question's fork (btwAsk) is started with the same: the API's cache of the
+// conversation only serves a request that begins exactly alike.
+// As close to the terminal's `claude` as a headless CLI gets: Claude Code's own system prompt (without it the SDK
+// sends an empty one), and after it what the terminal's prompt can't know about this UI (skills/system-prompt.md);
+// the permission mode from settings.json (permissions.defaultMode; the SDK would force "default"); and Stop sparing
+// background tasks (the Tasks tab stops them one by one). Bypass permissions can be picked (like `claude
+// --allow-dangerously-skip-permissions`; the UI asks first). The output style (Settings → Output style) is Claude
+// Code's own setting.
+const sessionOptions = ({ cwd, model, mode, effort }) => ({
+  cwd,
+  ...ownPromptOption(),
+  ...harness(),
+  resolvePermissionModeInCli: true,
+  perTaskStopAffordance: true,
+  allowDangerouslySkipPermissions: true,
+  includePartialMessages: true,
+  ...(model ? { model } : {}),
+  ...(mode ? { permissionMode: mode } : {}),
+  ...(effort ? { effort } : {}),
+});
+
 async function run(s) {
   // (query() itself throws when there is no Claude Code to start: that ends the session like a failed one)
   try {
     s.q = query({
       prompt: s.inbox,
       options: {
-        cwd: s.cwd,
-        // As close to the terminal's `claude` as a headless CLI gets: Claude Code's own system prompt
-        // (without it the SDK sends an empty one), the permission mode from settings.json
-        // (permissions.defaultMode; the SDK would force "default"), file checkpoints as the terminal
-        // keeps them, and Stop sparing background tasks (the Tasks tab stops them one by one).
-        // Bypass permissions can be picked (like `claude --allow-dangerously-skip-permissions`; the UI
-        // asks first).
-        // The prompt has, after Claude Code's, what the terminal's prompt can't know about this UI
-        // (skills/system-prompt.md). The output style (Settings → Output style) is Claude Code's own setting.
-        ...ownPromptOption(),
-        ...harness(),
+        ...sessionOptions(s),
         // Each message the CLI takes in comes back on its stream, a report or another session's message too:
         // the UI shows what Claude answers (see trigger()).
         extraArgs: { 'replay-user-messages': null, ...thinkingArgs(s.cwd) },
-        resolvePermissionModeInCli: true,
-        enableFileCheckpointing: true,
-        perTaskStopAffordance: true,
-        allowDangerouslySkipPermissions: true,
+        enableFileCheckpointing: true, // (as the terminal keeps them)
         // Hook runs and a one-line summary of what each subagent is doing, as the terminal shows them.
         includeHookEvents: true,
         agentProgressSummaries: true,
@@ -911,10 +946,6 @@ async function run(s) {
           UserPromptSubmit: [{ hooks: [async (input) => { s.workplaceAsked?.clear(); return progressNews(input.session_id); }] }],
           PostToolUse: [{ hooks: [async (input) => workplaceCheck(s, input)] }],
         },
-        includePartialMessages: true,
-        ...(s.model ? { model: s.model } : {}),
-        ...(s.mode ? { permissionMode: s.mode } : {}),
-        ...(s.effort ? { effort: s.effort } : {}),
         ...(s.resume ? { resume: s.resume } : {}),
         ...(s.custom || {}), // (a session of away mode's own: its prompt, tools and settings)
         stderr: (d) => log(`[${s.id}] stderr`, d.trimEnd()),
@@ -1841,6 +1872,19 @@ function deliver(s, msg) {
   s.inbox.push(msg);
 }
 
+// ---- a conversation gone cold ----
+// The API keeps a conversation cached for an hour after its last answer. The next message then has all of it written
+// to the cache again, at twenty times what reading it costs: with a long context, the page asks first, and offers to
+// compact it before. { idle: ms since the last answer, tokens }, or null: nothing to ask. (A Codex session: codex.mjs.)
+const NO_TURN = /^\s*\/(compact|context|cost|usage|model|effort|config|mcp|status|agents|help)(\s|$)/; // (commands that don't send the conversation, or make it short)
+function coldContext(s, text) {
+  if (s.own || NO_TURN.test(text)) return null;
+  // (a branch not written to yet: the conversation it copies)
+  const last = s.claudeSessionId ? lastAnswer(s.claudeSessionId, rewindPoint(s.claudeSessionId)) : s.resume && lastAnswer(s.resume, s.fork?.at);
+  const idle = last ? Date.now() - last.t : 0;
+  return idle >= COLD_MS && last.tokens >= COLD_TOKENS ? { idle, tokens: last.tokens } : null;
+}
+
 // ---- a message held for a moment ----
 // A message that starts a turn at once (nothing going on) shows as sent at once, everywhere, and the
 // session as busy; it goes to the CLI only HOLD_MS later. A Stop (or Ctrl+C) before then takes it back:
@@ -2517,7 +2561,7 @@ function saveBtw(t) {
 // The thread as the file has it (`saved`), unless it is in use here.
 function btwFresh(saved) {
   const here = btwThreads.get(saved.bid);
-  if (here?.proc || here?.busy) return here;
+  if (here?.busy) return here;
   if (here) return Object.assign(here, saved);
   btwThreads.set(saved.bid, saved);
   return saved;
@@ -2526,18 +2570,20 @@ function btwThread(bid) {
   const saved = readJson(BTW_FILE, []).find((x) => x.bid === bid);
   return saved ? btwFresh(saved) : btwThreads.get(bid);
 }
-const BTW_IDLE = 20 * 60 * 1000;
 // A Claude session id the page sent (a uuid), else null.
 const btwSessionId = (id) => (typeof id === 'string' && /^[\w-]{8,64}$/.test(id) ? id : null);
 
-// One CLI process per open thread, fed through an inbox like a session. If it has gone
-// (idle timeout, daemon restart) the thread is re-forked with its earlier Q&A in the prompt.
+// Each question has a CLI of its own, a fork of the conversation closed once it has answered: kept for the next
+// question, the fork would run the schedules it took along from the session (a /loop's, say) a second time. The
+// thread's earlier questions and answers go in the prompt. The fork is started as the session itself is, tools
+// included, so the API serves the conversation from its cache; with no tools it began differently, and the whole
+// conversation was written to the cache again, at twenty times the price. What keeps the tools from running is a hook.
 function btwAsk(t, text) {
   const out = (p) => partial(t.sid, { bid: t.bid, ...p });
   // (the live copy of the session first: one whose CLI ended is still listed before its reattached copy)
   const same = (x) => (x.claudeSessionId || x.nativeSessionId) === t.claudeSessionId;
   t.sid = ([...sessions.values()].find((x) => same(x) && alive(x)) || [...sessions.values()].find((x) => same(x) && !x.closed))?.id || t.sid;
-  const PREFIX = '(Side question. Answer briefly from what you already know in this conversation; do not use tools.)\n\n';
+  const PREFIX = '(Side question. Answer briefly from what you already know in this conversation; do not use tools: none runs here.)\n\n';
   const earlier = t.messages.slice(0, -1);
   const recap = earlier.length
     ? 'Earlier in this side discussion:\n' + earlier.map((m) => `${m.role === 'user' ? 'Q' : 'A'}: ${m.text}`).join('\n') + '\n\nNext question: '
@@ -2559,76 +2605,60 @@ function btwAsk(t, text) {
     });
     return;
   }
-  if (!t.proc) {
-    const box = inbox();
-    const proc = t.proc = { q: null, box, answer: '' };
-    (async () => {
-      try {
-        // (query() itself throws when there is no Claude Code to start: the question fails as below)
-        const q = proc.q = query({
-          prompt: box,
-          options: {
-            cwd: t.cwd, resume: t.claudeSessionId, forkSession: true, persistSession: false,
-            // (a session rewound since its last message: the side question sees the conversation as the page shows it)
-            ...(rewindPoint(t.claudeSessionId) ? { resumeSessionAt: rewindPoint(t.claudeSessionId) } : {}),
-            tools: [], includePartialMessages: true,
-            stderr: (d) => log(`[btw ${t.bid}] stderr`, d.trimEnd()),
-          },
-        });
-        for await (const m of q) {
-          if (m.type === 'stream_event' && m.event.type === 'content_block_delta' && m.event.delta?.type === 'text_delta') {
-            out({ op: 'btw', text: m.event.delta.text });
-          } else if (m.type === 'assistant') {
-            proc.answer += m.message.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-          } else if (m.type === 'result') {
-            const answer = proc.answer || (m.subtype === 'success' ? String(m.result || '') : `(${m.subtype})`);
-            proc.answer = '';
-            t.messages.push({ role: 'assistant', text: answer, at: Date.now() });
-            t.busy = false;
-            saveBtw(t);
-            out({ op: 'btw-done', text: answer });
-            clearTimeout(proc.idle);
-            const end = () => {
-              if (t.proc === proc) t.proc = null; // the next question starts a fresh process, not this closing one
-              try { q.close(); } catch {}
-            };
-            if (proc.release) end(); // (its session was detached while it answered: btwRelease)
-            else proc.idle = setTimeout(end, BTW_IDLE);
-          }
+  const proc = t.proc = { q: null }, box = inbox();
+  box.push({ type: 'user', message: { role: 'user', content: PREFIX + recap + text }, parent_tool_use_id: null });
+  (async () => {
+    let answer = null, said = '', error = 'The side conversation stopped before answering';
+    try {
+      // (query() itself throws when there is no Claude Code to start: the question fails as below)
+      proc.q = query({
+        prompt: box,
+        options: {
+          ...btwOptions(t),
+          resume: t.claudeSessionId, forkSession: true, persistSession: false, maxTurns: 5, // (a few, should it try a tool all the same)
+          // (a session rewound since its last message: the side question sees the conversation as the page shows it)
+          ...(rewindPoint(t.claudeSessionId) ? { resumeSessionAt: rewindPoint(t.claudeSessionId) } : {}),
+          stderr: (d) => log(`[btw ${t.bid}] stderr`, d.trimEnd()),
+        },
+      });
+      for await (const m of proc.q) {
+        if (m.type === 'stream_event' && m.event.type === 'content_block_delta' && m.event.delta?.type === 'text_delta') {
+          out({ op: 'btw', text: m.event.delta.text });
+        } else if (m.type === 'assistant') {
+          said += m.message.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+        } else if (m.type === 'result') {
+          answer = said || (m.subtype === 'success' ? String(m.result || '') : `(${m.subtype})`);
+          const u = m.usage || {};
+          log(`[btw ${t.bid}] answered: ${u.cache_read_input_tokens || 0} tokens from the cache, ${u.cache_creation_input_tokens || 0} written to it`);
+          break;
         }
-      } catch (e) {
-        log(`[btw ${t.bid}] failed`, e);
-        proc.error = String(e?.message || e);
       }
-      clearTimeout(proc.idle);
-      if (t.proc !== proc) return; // replaced by a newer process, which owns t.busy now
-      t.proc = null;
-      // Ended (crashed, closed) in the middle of an answer: without this the thread stays "answering" for good.
-      if (t.busy) {
-        t.busy = false;
-        t.messages.pop(); // the question never got an answer; let it be asked again
-        saveBtw(t);
-        out({ op: 'btw-done', error: proc.error || 'The side conversation stopped before answering' });
-      }
-    })();
-    box.push({ type: 'user', message: { role: 'user', content: PREFIX + recap + text }, parent_tool_use_id: null });
-  } else {
-    clearTimeout(t.proc.idle);
-    t.proc.box.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
-  }
-}
-// A session detached or archived: the CLIs of its side threads go with it, an idle one now, one that is
-// answering once its answer is in. The threads stay: the next question starts a fresh CLI, as after BTW_IDLE.
-function btwRelease(cid) {
-  if (!cid) return;
-  for (const t of btwThreads.values()) {
-    const proc = t.claudeSessionId === cid && t.proc;
-    if (!proc) continue;
-    if (t.busy) { proc.release = true; continue; }
-    clearTimeout(proc.idle);
-    t.proc = null;
+    } catch (e) {
+      log(`[btw ${t.bid}] failed`, e);
+      error = String(e?.message || e);
+    }
     try { proc.q?.close(); } catch {}
-  }
+    t.proc = null;
+    t.busy = false;
+    if (answer == null) t.messages.pop(); // the question never got an answer; let it be asked again
+    else t.messages.push({ role: 'assistant', text: answer, at: Date.now() });
+    saveBtw(t);
+    out(answer == null ? { op: 'btw-done', error } : { op: 'btw-done', text: answer });
+  })();
+}
+// What a side question's CLI is started with: as the session it is about (as it runs now; a detached one, as it last
+// ran), with every tool refused. Away mode's own agent has tools only its own CLI can have: none there.
+function btwOptions(t) {
+  const of = [...sessions.values()].filter((x) => x.claudeSessionId === t.claudeSessionId);
+  const s = of.find(alive) || of.at(-1), st = s?.stats?.model ? s.stats : null; // (the model and effort its CLI last reported, as for a branch)
+  if (s?.own || away.ownOf(t.claudeSessionId)) return { cwd: t.cwd, tools: [], includePartialMessages: true };
+  const no = 'A side question runs no tools: answer from the conversation.';
+  return {
+    ...sessionOptions({ cwd: t.cwd, model: st?.model || s?.model, mode: s?.mode || settings.defaults.mode, effort: (st ? st.effort : s ? s.effort : settings.defaults.effort) || undefined }),
+    extraArgs: thinkingArgs(t.cwd),
+    canUseTool: async () => ({ behavior: 'deny', message: no }), // (with none, the CLI leaves out the tools that ask the user)
+    hooks: { PreToolUse: [{ hooks: [async () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: no } })] }] },
+  };
 }
 
 // ---- files: @-mention completion and the file viewer ----
@@ -3336,7 +3366,9 @@ const handlers = {
     if (!dir) throw new Error('The session\'s directory no longer exists');
     return upToRewind(claudeSessionId, await historyEvents(claudeSessionId, dir));
   },
-  send(c, { sid, text, images, via, shown }) {
+  // `cold`: 'ask' has a message to a conversation gone cold not sent, and what it would cost returned ({ cold }: see
+  // coldContext); 'compact' compacts the conversation first (the message waits in the queue, and goes after it).
+  send(c, { sid, text, images, via, shown, cold }) {
     via = via === 'away' || via === 'slack' ? via : undefined;
     const s = sessions.get(sid);
     if (!alive(s)) throw new Error('Session is not running');
@@ -3344,6 +3376,9 @@ const handlers = {
     if (typeof text !== 'string' || !text.trim()) return;
     letGo(s); // a second message while one is held: that one goes now, and this one waits behind it
     if (turnBusy(s) || s.holding || s.outbox?.length) return enqueue(s, text, images, null, via, shown);
+    const was = cold === 'ask' && coldContext(s, text);
+    if (was) return { cold: was };
+    if (cold === 'compact') { sendText(s, '/compact'); return enqueue(s, text, images, null, via, shown); }
     sendText(s, text, images, {}, via, shown);
   },
   // A queued message: 'now' sends it next, interrupting the turn; 'remove' takes it back (its text is returned).
@@ -3795,7 +3830,7 @@ const handlers = {
     for (const rid of [...s.pending.keys()]) settle(s, rid, false, { cancelled: true });
     try { s.q?.close(); } catch {}
     // Its side threads and systemd units go with it (not while a reattached copy of it runs here: they are that copy's now).
-    if (![...sessions.values()].some((x) => alive(x) && x.claudeSessionId === s.claudeSessionId)) { btwRelease(s.claudeSessionId); stopUnitsOf(s.claudeSessionId); }
+    if (![...sessions.values()].some((x) => alive(x) && x.claudeSessionId === s.claudeSessionId)) stopUnitsOf(s.claudeSessionId);
     emit(s.id, { kind: 'closed' });
     return reclaim && unsent ? { unsent } : undefined;
   },

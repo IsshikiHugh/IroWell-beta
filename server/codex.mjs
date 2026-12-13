@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { codexTurnItems, queuedSessionCommand } from './shared.mjs';
+import { COLD_MS, COLD_TOKENS, codexTurnItems, queuedSessionCommand } from './shared.mjs';
 import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 import { codexTokenUsage } from './codex-usage.mjs';
 
@@ -219,6 +219,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       if (method !== 'thread/start') {
         const page = await history(s.nativeSessionId).catch(e => { event(s, { kind: 'error', text: e.message }); return { turns: [], cursor: null }; });
         s.finishedTurn ||= page.turns.findLast(t => t.status !== 'inProgress')?.id; // (what a side question is asked after, until a turn of this daemon's ends)
+        s.answeredAt = (page.turns.findLast(t => t.completedAt)?.completedAt || 0) * 1000;
         event(s, { kind: 'codex_history', ...page });
         event(s, { kind: 'sys', subtype: method === 'thread/fork' ? 'branched' : 'resumed' });
         const last = page.turns.at(-1);
@@ -267,16 +268,27 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     starting.set(id, work);
     try { return await work; } finally { starting.delete(id); }
   }
+  // A conversation gone cold (see the daemon's coldContext): { idle, tokens }, or null. OpenAI keeps the cache half an
+  // hour at least and longer when it can, so after an hour it may be gone, where Claude's is.
+  function coldContext(s, text) {
+    if (busy(s) || text.trim() === '/compact') return null;
+    const idle = s.answeredAt ? Date.now() - s.answeredAt : 0, tokens = s.tokenUsage?.last?.totalTokens || 0;
+    return idle >= COLD_MS && tokens >= COLD_TOKENS ? { idle, tokens } : null;
+  }
   async function send(s, input) {
     if (changingAccount) throw new Error('Complete or cancel Codex sign-in before sending');
     if (s.detaching || s.runningCommand === 'clear') throw new Error('Wait for the session to finish closing');
     const qid = input.messageId || randomUUID();
     if (s.sent.has(qid)) return;
+    const was = input.cold === 'ask' && coldContext(s, input.text);
+    if (was) return { cold: was };
     s.sent.add(qid);
     s.recovering = false; // (a queue that was held goes on, in its order, with this message behind it)
     const images = (Array.isArray(input.images) ? input.images : []).filter(im =>
       /^image\/(png|jpeg|gif|webp)$/.test(im?.media_type) && typeof im.data === 'string' && im.data.length < 7_000_000).slice(0, 5);
-    const canHold = !busy(s) && holdMs > 0;
+    const compactFirst = input.cold === 'compact' && !busy(s); // (asked about just now: not held either)
+    const canHold = !busy(s) && holdMs > 0 && !compactFirst;
+    if (compactFirst) s.outbox.push({ qid: randomUUID(), text: '/compact', images: [] });
     const message = { qid, text: input.text, images, skills: input.skills || [], shown: shownOf(input.shown) };
     s.outbox.push(message);
     if (canHold) {
@@ -357,10 +369,13 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
         params.additionalContext = Object.fromEntries(Object.entries(notes).filter(([, text]) => text).map(([name, value]) => [name, { kind: 'application', value }]));
       }
       // Remove only after dispatch. An unknown result is never retried automatically.
+      const began = compact && new Promise(resolve => { s.onTurnStarted = resolve; });
       const response = compact ? rpc.request('thread/compact/start', { threadId: s.nativeSessionId }) : rpc.request('turn/start', params);
       dispatched = true;
       if (!reports) { s.outbox.shift(); queueChanged(s); }
       const { turn } = await response; // (a compaction answers with none: its turn is told as it starts)
+      // (which is a moment after the answer: a message sent in between would be lost, so the next one waits for it)
+      if (compact) await Promise.race([began, new Promise(resolve => { setTimeout(resolve, 10000).unref(); })]);
       if (s.announced === message.qid) bindTurn(s, turn?.id);
       if (turn && s.finishedTurn !== turn.id) s.turnId = turn.id;
       for (const r of reports || []) r.done();
@@ -483,9 +498,9 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       if (method.startsWith('turn/') || method === 'thread/tokenUsage/updated') return;
       p = { ...p, nativeTurnId: p.turnId, turnId: s.turnId, sourceThreadId: p.threadId };
     }
-    if (method === 'turn/started') { bindTurn(s, p.turn.id); s.turnId = p.turn.id; turnItems.set(s.id, new Map((p.turn.items || []).map(item => [item.id, item]))); state(s, 'running'); }
+    if (method === 'turn/started') { bindTurn(s, p.turn.id); s.turnId = p.turn.id; s.onTurnStarted?.(); turnItems.set(s.id, new Map((p.turn.items || []).map(item => [item.id, item]))); state(s, 'running'); }
     else if (method === 'turn/completed') {
-      s.turnId = null; s.finishedTurn = p.turn.id; s.onStopped?.();
+      s.turnId = null; s.finishedTurn = p.turn.id; s.answeredAt = Date.now(); s.onStopped?.();
       const items = new Map(turnItems.get(s.id));
       clearApprovals(s);
       for (const item of p.turn.items || []) items.set(item.id, withNotes(item));
@@ -737,6 +752,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       await rpc.call('thread/revert', { threadId: s.nativeSessionId, beforeTurnId: args.turnId });
       const page = await history(s.nativeSessionId);
       s.finishedTurn = page.turns.at(-1)?.id;
+      s.answeredAt = 0; // (how long the conversation is now, Codex tells only after its next turn)
       resetEvents(s.id); s.items.clear();
       event(s, { kind: 'codex_reset', ...page });
       return { files: [], text: args.text || '' };

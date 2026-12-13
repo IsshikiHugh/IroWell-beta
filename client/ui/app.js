@@ -5384,7 +5384,16 @@ async function send() {
         sid = r.sid;
       }
       if (isCommand(body)) pendingCommand = { sid, text: body.trim() };
-      ok = await call('send', { sid, text: body, images, shown, skills, messageId: nonce() });
+      const msg = { sid, text: body, images, shown, skills, messageId: nonce() };
+      ok = await call('send', { ...msg, cold: 'ask' });
+      if (ok?.cold) {
+        // Not sent: after an hour idle the cache of the conversation is gone (Codex's: it may be), and a long one costs a lot to write again.
+        const { idle, tokens } = ok.cold;
+        const how = await ask(`Idle for ${ago(Date.now() - idle).replace(' ago', '')}: the cached context has ${s.engine === 'codex' ? 'probably ' : ''}expired. Sending writes its ${fmtK(tokens)} tokens again.`,
+          { ok: 'Send', also: 'Compact, then send' });
+        if (!how) { pendingCommand = null; return; } // (what was typed stays in the input)
+        ok = await call('send', how === 'also' ? { ...msg, cold: 'compact' } : msg);
+      }
     }
   } finally { sending = false; }
   // Only what was sent leaves the input: the send can take seconds (a reattach first), and what was

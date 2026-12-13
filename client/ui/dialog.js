@@ -40,8 +40,9 @@ let queue = Promise.resolve();
 // `text`: only what the person can't already see; null for none. `signal`: aborted, it closes (false), e.g. once
 // another tab answered the same question. `clickOnly`: for a question nobody asked for by what they just did (it
 // comes from elsewhere): only a click on its button says yes, never a key typed meanwhile (Enter, a Space).
-export function ask(text, { ok = 'OK', signal, clickOnly = false } = {}) {
-  const p = queue.then(() => (signal?.aborted ? false : show(text == null ? '' : String(text), ok, signal, clickOnly)));
+// `also`: a second action below the first (Tab or ↑/↓ goes between them); picked, it resolves 'also'.
+export function ask(text, { ok = 'OK', also, signal, clickOnly = false } = {}) {
+  const p = queue.then(() => (signal?.aborted ? false : show(text == null ? '' : String(text), ok, also, signal, clickOnly)));
   queue = p;
   return p;
 }
@@ -49,7 +50,7 @@ export function ask(text, { ok = 'OK', signal, clickOnly = false } = {}) {
 // A double click, or a key held down, must not answer a confirmation the moment it opens (one that comes from
 // elsewhere: nor a click meant for what was under the pointer, made just as it opened).
 const SETTLE = 300, SETTLE_ELSEWHERE = 1000;
-function show(text, ok, signal, clickOnly) {
+function show(text, ok, also, signal, clickOnly) {
   return new Promise((resolve) => {
     hideLayer();
     const before = document.activeElement;
@@ -60,7 +61,9 @@ function show(text, ok, signal, clickOnly) {
     const yes = h('button', 'ctx-item dlg-ok', ok);
     // (one from elsewhere: its text first, read before the button is reached, and in the middle of the window)
     const say = text ? [h('div', 'dlg-text', text)] : [];
-    box.append(...(clickOnly ? [...say, yes] : [yes, ...say]));
+    const other = also ? h('button', 'ctx-item dlg-ok', also) : null;
+    const acts = other ? [yes, other] : [yes];
+    box.append(...(clickOnly ? [...say, ...acts] : [...acts, ...say]));
     back.append(box);
     document.body.append(back);
     if (clickOnly) centre(box); else place(box, anchor());
@@ -82,12 +85,16 @@ function show(text, ok, signal, clickOnly) {
     const onKey = (ev) => {
       ev.stopPropagation();
       if (ev.key === 'Escape') { ev.preventDefault(); done(false); }
-      else if (ev.key === 'Enter') { ev.preventDefault(); if (!clickOnly && !ev.repeat && !settling(ev)) done(true); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); if (!clickOnly && !ev.repeat && !settling(ev)) done(other && document.activeElement === other ? 'also' : true); }
       else if (clickOnly && ev.key === ' ') ev.preventDefault();
-      else if (ev.key === 'Tab') ev.preventDefault();
+      else if (ev.key === 'Tab' || (other && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp'))) {
+        ev.preventDefault();
+        if (other && !clickOnly) (document.activeElement === yes ? other : yes).focus();
+      }
     };
     window.addEventListener('keydown', onKey, true);
     yes.onclick = (ev) => { if (!settling(ev)) done(true); };
+    if (other) other.onclick = (ev) => { if (!settling(ev)) done('also'); };
     back.onmousedown = (ev) => { if (ev.target === back && !settling(ev)) done(false); };
     signal?.addEventListener('abort', () => done(false), { once: true });
     if (clickOnly) { box.tabIndex = -1; box.focus(); } else yes.focus();

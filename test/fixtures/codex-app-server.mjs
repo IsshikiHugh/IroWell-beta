@@ -62,7 +62,11 @@ async function handle(method,p) {
   return response(t);
  }
  if (method==='thread/read') return {thread:read(p.threadId)};
- if (method==='thread/resume') {const t=read(p.threadId);loaded.add(t.id);return response(t);}
+ if (method==='thread/resume') { // (what its last request took is told again, as 0.173 does)
+  const t=read(p.threadId);loaded.add(t.id);
+  if (t.usage) setTimeout(()=>notify('thread/tokenUsage/updated',{threadId:t.id,turnId:t.turns.at(-1).id,tokenUsage:{last:t.usage,total:t.usage,modelContextWindow:400000}}));
+  return response(t);
+ }
  if (method==='thread/turns/list') {const t=read(p.threadId),start=Number(p.cursor)||0,all=[...t.turns].reverse();const data=all.slice(start,start+Math.min(p.limit,2));return {data,nextCursor:start+data.length<all.length?String(start+data.length):null};}
  if (method==='thread/list') return {data:p.ancestorThreadId?[]:fs.readdirSync(dir).filter(n=>n.endsWith('.json')).map(n=>JSON.parse(fs.readFileSync(path.join(dir,n),'utf8'))).filter(t=>!p.cwd||t.cwd===p.cwd),nextCursor:null};
  if (method==='thread/name/set') {const t=read(p.threadId);t.name=p.name;save(t);return {};}
@@ -76,10 +80,10 @@ async function handle(method,p) {
  if (method==='thread/backgroundTerminals/list') return {data:fs.existsSync(path.join(dir,'background-'+p.threadId))?[{itemId:'bg',command:'fixture background process',processId:'42',cwd:read(p.threadId).cwd}]:[],nextCursor:null};
  if (method==='thread/backgroundTerminals/clean') {fs.rmSync(path.join(dir,'background-'+p.threadId),{force:true});return {};}
  if (method==='thread/backgroundTerminals/terminate') {if(p.processId!=='42')throw Error('No such terminal');fs.rmSync(path.join(dir,'background-'+p.threadId),{force:true});return {};}
- if (method==='thread/compact/start') { // (as 0.173 does: a turn of its own, with one contextCompaction item, told only by notifications)
-  const t=read(p.threadId), turn={id:randomUUID(),status:'inProgress',items:[]}, item={id:randomUUID(),type:'contextCompaction'};
-  t.turns.push(turn);save(t);notify('turn/started',{threadId:t.id,turn});notify('item/started',{threadId:t.id,turnId:turn.id,item});
-  setTimeout(()=>{const t=read(p.threadId),turn=t.turns.at(-1);turn.items.push(item);turn.status='completed';save(t);notify('item/completed',{threadId:t.id,turnId:turn.id,item});notify('turn/completed',{threadId:t.id,turn});},80);
+ if (method==='thread/compact/start') { // (as 0.173 does: a turn of its own, with one contextCompaction item, told only by notifications, the first a moment after the answer)
+  const turn={id:randomUUID(),status:'inProgress',items:[]}, item={id:randomUUID(),type:'contextCompaction'};
+  setTimeout(()=>{const t=read(p.threadId);t.turns.push(turn);delete t.usage;save(t);notify('turn/started',{threadId:t.id,turn});notify('item/started',{threadId:t.id,turnId:turn.id,item});},30);
+  setTimeout(()=>{const t=read(p.threadId),turn=t.turns.at(-1);turn.items.push(item);turn.status='completed';save(t);notify('item/completed',{threadId:t.id,turnId:turn.id,item});notify('turn/completed',{threadId:t.id,turn});},110);
   return {};
  }
  if (method==='thread/sample') { // (answers from the thread as it is, and adds nothing to it)
