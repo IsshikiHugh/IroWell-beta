@@ -112,10 +112,12 @@ export function weekForecast(samples) {
   return { week: { t: last.t, pct, resets: last.week.resets, slopePerHour: slope * 3600e3, hitAt: hitAt && hitAt <= resets ? hitAt : null, atReset } };
 }
 
+// (`reports`: what started the turn when that was no message of yours, but something that ended: server/codex.mjs, withNotes)
 export function codexTurnItems(items = [], { outputs = true } = {}) {
-  const prompt = [], replies = [], tools = [];
+  const prompt = [], replies = [], tools = [], reports = [];
   for (const item of items) {
-    if (item.type === 'userMessage') {
+    if (item.notes) reports.push(...item.notes.map(note => note.title || ''));
+    else if (item.type === 'userMessage') {
       prompt.push(...item.content.map(part => part.type === 'text' ? part.text : ['image', 'localImage'].includes(part.type) ? '[image]' : ''));
     } else if (item.type === 'agentMessage' && item.text?.trim()) {
       replies.push({ text: item.text, phase: item.phase });
@@ -128,7 +130,7 @@ export function codexTurnItems(items = [], { outputs = true } = {}) {
     } else if (item.type === 'contextCompaction') prompt.push('/compact');
   }
   const last = replies.findLast(reply => reply.phase === 'final_answer') || replies.at(-1);
-  return { prompt: prompt.join('\n'), text: last?.text || '', replies, tools };
+  return { prompt: prompt.join('\n'), text: last?.text || '', replies, tools, reports };
 }
 
 export const sessionIdOf = e => e.engine === 'codex' ? e.nativeSessionId : e.claudeSessionId;

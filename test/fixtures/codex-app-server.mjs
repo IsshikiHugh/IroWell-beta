@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import {randomUUID} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 if (process.argv.includes('--version')) { console.log('codex-cli 0.174.0'); process.exit(); }
 const dir = process.env.IRO_TEST_CODEX_STATE;
 fs.mkdirSync(dir, {recursive:true});
@@ -19,7 +20,7 @@ const response = t => ({thread:t,model:'fixture-model',cwd:t.cwd,reasoningEffort
 function finish(threadId,status='completed') {
  const t=read(threadId), turn=t.turns.at(-1); if (!turn || turn.status!=='inProgress') return;
  clearTimeout(timers.get(threadId));
- const item={id:turn.id+'-answer',type:'agentMessage',phase:'final_answer',text:'Answer: '+turn.items[0].content.find(x=>x.type==='text').text};
+ const item={id:turn.id+'-answer',type:'agentMessage',phase:'final_answer',text:'Answer: '+turn.items[0].content.find(x=>x.type==='text').text.replace(/<task-notification>[\s\S]*/,'noted')};
  notify('item/started',{threadId,turnId:turn.id,item:{...item,text:''}});
  notify('item/agentMessage/delta',{threadId,turnId:turn.id,itemId:item.id,delta:'Answer: '});
  notify('item/agentMessage/delta',{threadId,turnId:turn.id,itemId:item.id,delta:item.text.slice(8)});
@@ -122,6 +123,14 @@ async function handle(method,p) {
    turn.items.push(item);save(t);notify('item/started',{threadId:t.id,turnId:turn.id,item});
    const id=++requestId;toolCalls.set(id,t.id);
    write({id,method:'item/tool/call',params:{threadId:t.id,turnId:turn.id,callId:item.id,namespace:null,tool:item.tool,arguments:item.arguments}});
+  } else if (/^(sub)?leave /.test(text)) { // (a command, or a subagent's, that leaves the script it names running on its own)
+   const script=text.slice(text.indexOf(' ')+1), thread=text.startsWith('sub')?randomUUID():t.id;
+   if(thread!==t.id)notify('thread/started',{thread:{id:thread,parentThreadId:t.id}});
+   const item={id:turn.id+'-tool',type:'commandExecution',command:`/bin/zsh -lc 'nohup node ${script} &'`,cwd:t.cwd,aggregatedOutput:'',status:'inProgress'};
+   notify('item/started',{threadId:thread,turnId:turn.id,item});
+   execFileSync('/bin/sh',['-c','"$0" "$1" >/dev/null 2>&1 &',process.execPath,script],{env:{...process.env,CODEX_THREAD_ID:thread},stdio:'ignore'});
+   notify('item/completed',{threadId:thread,turnId:turn.id,item:{...item,status:'completed',exitCode:0}});
+   timers.set(t.id,setTimeout(()=>finish(t.id),80));
   } else if (text==='stream-hold') {
     const item={id:turn.id+'-answer',type:'agentMessage',phase:'commentary',text:''};
     notify('item/started',{threadId:t.id,turnId:turn.id,item});

@@ -69,19 +69,27 @@ export function codexReplay(events, from) {
   return replay;
 }
 
-export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadImage, completed, plan, step, stepChanged }) {
+export function createCodexFeed({ startTurn, startReport, turn, preamble, sendApproval, loadImage, completed, plan, step, stepChanged }) {
   const turns = new Map(), items = new Map(), pending = new Map(), images = new Set();
   const questions = new Map();
   function question(e) {
     startTurn(e);
     questions.set(e.uuid, turn());
   }
+  // A report of something that ended (the daemon's, not a message of yours) heads its own turn.
+  function report(e) {
+    startReport(e);
+    questions.set(e.uuid, turn());
+  }
   function ensure(id, item) {
-    if (!turns.has(id)) {
+    if (!turns.has(id) && item?.notes) {
+      item.notes.forEach((note, i) => startReport({ ...note, turn: !i }));
+      turn().codexId = id; turns.set(id, turn());
+    } else if (!turns.has(id)) {
       const text = item?.content?.filter(x => x.type === 'text').map(x => x.text).join('\n') || (item?.type === 'contextCompaction' ? '/compact' : 'Codex');
       startTurn({ text, turnId: id, uuid: item?.id, engine: 'codex' });
       const t = turn(); t.codexId = id; turns.set(id, t);
-    } else if (item?.type === 'userMessage' && !turns.get(id).shownByIroWell) {
+    } else if (item?.type === 'userMessage' && !item.notes && !turns.get(id).shownByIroWell) {
       turns.get(id).sec.querySelector('.turn-q-text').textContent = item.content.filter(x => x.type === 'text').map(x => x.text).join('\n');
     }
     return turns.get(id);
@@ -223,7 +231,7 @@ export function createCodexFeed({ startTurn, turn, preamble, sendApproval, loadI
         pending.delete(e.rid); }
     }
   }
-  return { event, question };
+  return { event, question, report };
 }
 
 function approvalCard(e, send) {

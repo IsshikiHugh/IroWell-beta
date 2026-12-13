@@ -451,7 +451,7 @@ export function createAway({ DIR, log, events, call, emit, oneShot, partial, sta
   function turnOf(end) {
     if (end.kind === 'codex_turn') {
       const turn = end.summary || codexTurnItems(end.turn.items);
-      return { asked: turn.prompt ? ['The user: ' + turn.prompt] : [], tools: turn.tools.map(toolLine),
+      return { asked: [...(turn.prompt ? ['The user: ' + turn.prompt] : []), ...(turn.reports || []).map(title => `A report came in: ${title}`)], tools: turn.tools.map(toolLine),
         said: turn.replies.map(reply => reply.text).join('\n'), start: end.turn.startedAt ? end.turn.startedAt * 1000 : end.ts };
     }
     const evs = events.filter((e) => e.sid === end.sid);

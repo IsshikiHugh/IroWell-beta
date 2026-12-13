@@ -53,6 +53,8 @@ Native plans are read-only. The progress list and the workplace work as in a Cla
 
 `/compact` has Codex summarize the conversation so far (`thread/compact/start`). The context meter in the status line follows Codex's token usage; click it for the context window's breakdown (cached input, new input, reasoning, output). Managed background terminals appear in Tasks as they start and end, each with **Stop**; detaching stops them all.
 
+Processes a session leaves running on its own (`nohup … &`) are followed as a Claude session's, by the `CODEX_THREAD_ID` in their environment (a subagent's carry the subagent's thread: the session's record keeps which those are): they are in Tasks, they stop when the session is detached or archived or its runtime ends (an update keeps them), Codex is told when one ends (a turn of its own, after the queue), and what got away is under the ghost by the server's name. The ghost lists only threads that were sessions in IroWell, and leaves out a process that runs under another Codex (the thread is open in a terminal or the desktop app too). systemd units (`systemd-run --user`) are not followed.
+
 ## Recovery and updates
 
 A runtime crash invalidates pending approvals and marks affected conversations detached. Reattach reads native history. Requests with uncertain execution results are never resent automatically. Unsent queued messages remain available through **Send now** or can be taken back into the composer.

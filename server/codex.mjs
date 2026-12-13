@@ -32,7 +32,7 @@ const SCRIPT_TOOL = { type: 'function', name: 'irowell',
     + '(progress, workplace, remote, session-context) tells you to run: `script` is the script\'s name without `.mjs`, `args` the arguments of that command, one string each.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['script', 'args'],
     properties: { script: { type: 'string', enum: Object.keys(SCRIPTS) }, args: { type: 'array', items: { type: 'string' } } } } };
-const busy = s => s.starting || s.turnId || s.pending.size || s.outbox.length || s.recovering || s.runningCommand || s.detaching;
+const busy = s => s.starting || s.turnId || s.pending.size || s.outbox.length || (s.reports.length && !s.reportsHeld) || s.recovering || s.runningCommand || s.detaching;
 const read = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
 // What went wrong, readable: Node has no name for a full quota ("Unknown system error -122", "UNKNOWN: unknown error").
 const reason = e => e.errno === -os.constants.errno.EDQUOT ? 'Disk quota exceeded' : e.errno === -os.constants.errno.ENOSPC ? 'No space left on device' : e.message;
@@ -67,8 +67,12 @@ const sandboxPermission = { readOnly: ':read-only', workspaceWrite: ':workspace'
 // What a Claude session is told through its hooks, a Codex one gets as its next turn's additional context:
 // `turnNotes(s)`: { name: text } to go with the user's message (their changes to the progress list);
 // `toolRan(s, input)`: text about a tool that just ran ('' for none: it ran in another worktree than the one shown).
+// What a session leaves running on its own is the daemon's to follow, as a Claude session's: `procsOf(s)` lists it,
+// `commandRan(s, item, ended)` tells of each command as it starts and ends, `ended(s)` that the session is over here
+// (what it left running stops). One that ends is put in `s.reports` ([{ text, done }]), then report(s) sends it;
+// `notesOf(text)`: such a report's notes, as the page shows them ([] for what you wrote).
 export function createCodex({ dir, sessions, remote, emit, partial, resetEvents, resolveDir, addFolder, holdMs, saveMedia, shownOf, closeShells = () => {}, uiPrompt = () => '', skillsDir = null, workOf = () => null,
-  turnNotes = () => ({}), toolRan = () => '', suggests = () => false }) {
+  turnNotes = () => ({}), toolRan = () => '', suggests = () => false, procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [] }) {
   const home = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'));
   const stateDir = path.join(dir, 'codex', createHash('sha256').update(home).digest('hex').slice(0, 12));
   const recordsDir = path.join(stateDir, 'threads');
@@ -83,6 +87,16 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     .filter(Boolean).join('\n\n');
   const turnItems = new Map(); // session -> items of its current turn
   const starting = new Map(), nonces = new Map(), closing = new Map(), children = new Map();
+  // Subagent -> its session's thread: what a subagent leaves running carries its own thread's id, and can outlive
+  // this runtime and this daemon, so the session's record has them too (`subagents`). Read at the first question.
+  let roots = null;
+  const adopt = r => { for (const id of r.subagents || []) roots.set(id, r.nativeSessionId); };
+  function rootOf(id) {
+    if (!roots) { roots = new Map(); for (const r of Object.values(records())) adopt(r); }
+    return roots.get(id) || id;
+  }
+  // The name and folder of a thread that was a session here, or null.
+  const labelOf = id => { const r = read(recordPath(id)); return r.managed ? { title: r.title, cwd: r.cwd } : null; };
   const dropped = new Map(); // (threads let go of without waiting for Codex to unload them: their leases go when it does)
   const requestKey = id => `${process.pid}:${id}`;
   let loginId = null, changingAccount = false, account = null, limits = null;
@@ -151,7 +165,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   function create(args, sid = randomUUID().slice(0, 8)) {
     const s = { id: sid, engine: 'codex', nativeSessionId: args.nativeSessionId, cwd: args.cwd, title: args.title || args.text?.trim().slice(0, 60) || 'New session',
       modelChoice: args.model, effortChoice: args.effort, mode: args.mode || 'default', permissions: args.permissions, approvalsReviewer: args.approvalsReviewer,
-      color: args.color, state: 'idle', created: Date.now(), pending: new Map(), tasks: new Map(), outbox: args.outbox || [],
+      color: args.color, state: 'idle', created: Date.now(), pending: new Map(), tasks: new Map(), bash: new Map(), reports: [], outbox: args.outbox || [],
       items: new Map(), sent: new Set(args.sent || []), starting: true };
     s.done = new Promise(resolve => { s.finished = resolve; });
     sessions.set(sid, s);
@@ -222,11 +236,17 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       sessions.delete(s.id); s.finished(); throw e;
     }
   }
+  // (a report of IroWell's, which Codex keeps as a message of yours: shown as what it is)
+  function withNotes(item) {
+    const notes = item.type === 'userMessage' ? notesOf(item.content.filter(x => x.type === 'text').map(x => x.text).join('\n')) : [];
+    return notes.length ? { ...item, notes } : item;
+  }
   async function history(threadId, cursor) {
     const mode = find(threadId)?.historyMode || (await rpc.call('thread/read', { threadId, includeTurns: false })).thread.historyMode;
-    if (mode === 'legacy') { const r = await rpc.call('thread/read', { threadId, includeTurns: true }); return { turns: r.thread.turns, cursor: null, historyMode: mode }; }
+    const noted = turns => turns.map(t => ({ ...t, items: t.items?.map(withNotes) }));
+    if (mode === 'legacy') { const r = await rpc.call('thread/read', { threadId, includeTurns: true }); return { turns: noted(r.thread.turns), cursor: null, historyMode: mode }; }
     const page = await rpc.call('thread/turns/list', { threadId, limit: 30, sortDirection: 'desc', itemsView: 'full', ...(cursor ? { cursor } : {}) });
-    return { turns: [...page.data].reverse(), cursor: page.nextCursor || null, historyMode: mode };
+    return { turns: noted(page.data).reverse(), cursor: page.nextCursor || null, historyMode: mode };
   }
   async function resume(args, sid) {
     const id = args.nativeSessionId;
@@ -236,6 +256,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     if (upstream) return { sid: upstream[0], existing: true };
     if (starting.has(id)) return starting.get(id);
     const record = read(recordPath(id));
+    if (roots) adopt(record); // (subagents another daemon's runtime started)
     if (!record?.managed && !args.confirmStopped) throw new Error('Confirm the original Codex client has stopped, or continue in a new branch.');
     const work = (async () => {
       const old = own().find(s => s.nativeSessionId === id && s.closed);
@@ -275,6 +296,14 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     const images = message.images.map(im => ({ media_type: im.media_type, ...saveMedia(im), placed: !!im.placed, label: im.label }));
     event(s, { kind: 'user_text', text: message.text, uuid: message.qid, images, shown: message.shown });
   }
+  // The same for a report: a turn headed by its notes, as a Claude session's (the daemon's trigger()).
+  function announceReport(s, message) {
+    s.turnStart = Date.now();
+    s.announced = message.qid;
+    notesOf(message.text).forEach((note, i) => event(s, { kind: 'notify', ...note, uuid: message.qid, turn: !i }));
+    state(s, 'running');
+  }
+  function report(s) { s.reportsHeld = false; void drain(s).catch(() => {}); }
   function retract(s, text) {
     if (!s.announced) return;
     event(s, { kind: 'unsent', uuid: s.announced, ...text });
@@ -286,8 +315,11 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     s.announced = null;
   }
   async function drain(s) {
-    if (s.closed || s.detaching || s.hold || s.starting || s.turnId || s.pending.size || s.recovering || s.releasing || s.runningCommand || !s.outbox.length) return;
-    const message = s.outbox[0];
+    if (s.closed || s.detaching || s.hold || s.starting || s.turnId || s.pending.size || s.recovering || s.releasing || s.runningCommand) return;
+    // (what ended meanwhile is told after the messages you queued, all of it together)
+    if (!s.outbox.length && (!s.reports.length || s.reportsHeld || changingAccount)) return;
+    const reports = s.outbox.length ? null : s.reports.splice(0);
+    const message = reports ? { qid: randomUUID(), text: reports.map(r => r.text).join('\n\n'), images: [] } : s.outbox[0];
     if (message.command) {
       s.outbox.shift();
       s.runningCommand = message.command.name;
@@ -310,7 +342,8 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
         fs.writeFileSync(file, bytes, { mode: 0o600 });
         input.push({ type: 'localImage', path: file });
       }
-      if (!s.announced) announce(s, message);
+      if (reports) announceReport(s, message);
+      else if (!s.announced) announce(s, message);
       s.lastMsgAt = Date.now();
       const params = { threadId: s.nativeSessionId, input, clientUserMessageId: message.qid,
         ...permissionSettings(s), model: s.modelChoice || s.model };
@@ -319,23 +352,31 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const compact = s.compacting = message.text.trim() === '/compact' && input.length === 1;
       // What IroWell has to tell Codex with this message (a map replaces the last turn's: none of it is said twice).
       if (!compact) {
-        const notes = { ...turnNotes(s), ...(s.notes?.length ? { 'irowell:workplace': s.notes.join('\n\n') } : {}) };
+        const notes = { ...turnNotes(s), ...(reports ? { 'irowell:report': 'This message was not written by the user: IroWell reports that something this session left running in the background has ended. Go on from it as the work needs; with nothing to do, say so in a line.' } : {}), ...(s.notes?.length ? { 'irowell:workplace': s.notes.join('\n\n') } : {}) };
         s.notes = []; s.workplaceAsked?.clear();
         params.additionalContext = Object.fromEntries(Object.entries(notes).filter(([, text]) => text).map(([name, value]) => [name, { kind: 'application', value }]));
       }
       // Remove only after dispatch. An unknown result is never retried automatically.
       const response = compact ? rpc.request('thread/compact/start', { threadId: s.nativeSessionId }) : rpc.request('turn/start', params);
       dispatched = true;
-      s.outbox.shift(); queueChanged(s);
+      if (!reports) { s.outbox.shift(); queueChanged(s); }
       const { turn } = await response; // (a compaction answers with none: its turn is told as it starts)
       if (s.announced === message.qid) bindTurn(s, turn?.id);
       if (turn && s.finishedTurn !== turn.id) s.turnId = turn.id;
+      for (const r of reports || []) r.done();
     } catch (e) {
       if (s.closed) throw e; // (the runtime stopped: its 'exit' has ended the session)
       if (dispatched && s.announced !== message.qid) return; // (its turn has started: only the answer to the request is missing)
       if (dispatched && e.code == null) { // no answer: whether Codex took it is not known, so the session shows as ended
         lost(s, e.message);
         throw e;
+      }
+      if (reports) { // (it did not start: told again once a turn has ended)
+        retract(s);
+        s.reports.unshift(...reports); s.reportsHeld = true;
+        state(s, 'idle');
+        event(s, { kind: 'error', text: `Codex was not told that a background job has ended: ${reason(e)}. It is told after the next turn.` });
+        return;
       }
       // It did not start: it waits at the head of the queue, until the next message or its own Send now.
       retract(s);
@@ -405,7 +446,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   async function showTasks(s) {
     if (s.closed) return;
     const had = s.tasks.size;
-    try { const tasks = await tasksOf(s); if (tasks.length || had) partial(s.id, { op: 'tasks', tasks, procs: [] }); } catch {}
+    try { const tasks = await tasksOf(s); if (tasks.length || had) partial(s.id, { op: 'tasks', tasks, procs: procsOf(s) }); } catch {}
   }
   // A command or an edit of the session's own (not a subagent's) is done: what there is to say about it goes with the next turn.
   function ran(s, p) {
@@ -427,7 +468,13 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     if (method === 'account/login/completed') { loginId = null; changingAccount = false; partial('', { op: 'codex-login', ...p }); return; }
     if (method === 'account/updated') { account = limits = null; partial('', { op: 'codex-account' }); return; }
     if (method === 'account/rateLimits/updated') { limits = p; partial('', { op: 'codex-limits', limits }); return; }
-    if (method === 'thread/started' && p.thread.parentThreadId) { children.set(p.thread.id, children.get(p.thread.parentThreadId) || p.thread.parentThreadId); return; }
+    if (method === 'thread/started' && p.thread.parentThreadId) {
+      const root = children.get(p.thread.parentThreadId) || p.thread.parentThreadId, s = find(root);
+      children.set(p.thread.id, root);
+      rootOf(root); roots.set(p.thread.id, root);
+      if (s) save(s, { subagents: [...(read(recordPath(root)).subagents || []), p.thread.id].slice(-200) });
+      return;
+    }
     if (method === 'thread/closed') { closing.get(p.threadId)?.(); dropped.get(p.threadId)?.(); children.delete(p.threadId); return; }
     const child = children.get(p.threadId);
     const s = find(child || p.threadId);
@@ -441,14 +488,17 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       s.turnId = null; s.finishedTurn = p.turn.id; s.onStopped?.();
       const items = new Map(turnItems.get(s.id));
       clearApprovals(s);
-      for (const item of p.turn.items || []) items.set(item.id, item);
+      for (const item of p.turn.items || []) items.set(item.id, withNotes(item));
       const summary = codexTurnItems([...items.values()], { outputs: false });
       event(s, { kind: 'codex_turn', turn: p.turn, summary });
       state(s, 'idle'); save(s);
+      s.reportsHeld = false;
       void showTasks(s);
       if (p.turn.status === 'completed' && !s.compacting) predict(s, p.turn.id);
       void drain(s).catch(() => {});
     } else if (method === 'item/started' || method === 'item/completed') {
+      p.item = withNotes(p.item);
+      if (p.item.type === 'commandExecution') commandRan(s, p.item, method === 'item/completed');
       s.items.set(p.item.id, p.item);
       event(s, { kind: 'codex_item', item: p.item, turnId: p.turnId, sourceThreadId: p.sourceThreadId, completed: method === 'item/completed' });
       if (!child && (method === 'item/completed' || p.item.type === 'userMessage')) turnItems.get(s.id)?.set(p.item.id, p.item);
@@ -501,14 +551,17 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     clearApprovals(s); s.turnId = null; s.onStopped?.();
     event(s, { kind: 'error', text: `${why}. Reattach to read the saved conversation; no input was resent.` });
     state(s, 'ended'); s.closed = true; s.finished(); save(s);
+    over(s);
   }
+  // (what only a running session needs)
+  function over(s) { clearTimeout(s.reportTimer); s.reports = []; s.bash.clear(); }
   rpc.on('exit', why => {
     changingAccount = false; loginId = null;
     children.clear();
     for (const id of [...leases]) unclaim(id);
     for (const done of [...closing.values(), ...dropped.values()]) done();
     closing.clear(); dropped.clear();
-    for (const s of own().filter(s => !s.closed)) lost(s, why);
+    for (const s of own().filter(s => !s.closed)) { lost(s, why); ended(s); }
   });
   async function drop(s) {
     const id = s.nativeSessionId;
@@ -561,6 +614,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const messages = s.outbox;
       s.outbox = []; queueChanged(s);
       s.closed = true; state(s, 'ended'); s.finished(); event(s, { kind: 'closed' });
+      over(s); ended(s);
       return messages;
     } finally {
       clearTimeout(timer); delete s.onStopped; s.detaching = false;
@@ -612,8 +666,8 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     async codexContextTurns(_c, { nativeSessionId, cursor }) {
       const page = await history(nativeSessionId, cursor);
       return { cursor: page.cursor, turns: page.turns.map(turn => {
-        const { prompt, replies, tools } = codexTurnItems(turn.items);
-        return { at: turn.startedAt ? turn.startedAt * 1000 : 0, prompt, items: [
+        const { prompt, replies, tools, reports } = codexTurnItems(turn.items);
+        return { at: turn.startedAt ? turn.startedAt * 1000 : 0, prompt: prompt || reports.map(title => `(report: ${title})`).join('\n'), items: [
           ...replies.map(reply => ({ kind: 'text', text: reply.text })),
           ...tools.map(tool => ({ ...tool, kind: 'tool' })),
         ] };
@@ -777,7 +831,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     stats: (_c, { sid }) => stats(requireSession(sid)),
     async activity(_c, { sid }) {
       const s = requireSession(sid);
-      return { state: s.state, turnStart: s.turnStart, tasks: await tasksOf(s), procs: [] };
+      return { state: s.state, turnStart: s.turnStart, tasks: await tasksOf(s), procs: procsOf(s) };
     },
     // (the page's own commands aside: what a Codex session takes as a message)
     commands: () => [{ name: 'compact', description: 'Summarize the conversation so far, to free its context window' }],
@@ -834,7 +888,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       ctx: usage && max ? { used: usage.totalTokens, max, pct: usage.totalTokens / max * 100 } : null, tokenUsage: s.tokenUsage, work: workOf(s) };
   }
   return {
-    handlers, rpc, installation, release, validatePermissions, sample,
+    handlers, rpc, installation, release, validatePermissions, sample, report, rootOf, labelOf,
     canMove: s => !busy(s),
     async handover(s) {
       if (!await release(s)) return null;

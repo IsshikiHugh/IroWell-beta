@@ -564,7 +564,7 @@ function apply(e) {
   if (e.kind === 'created') s.pastLoading = !!e.resumed;
   if (e.kind === 'sys' && (e.subtype === 'resumed' || e.subtype === 'branched')) s.pastLoading = false;
   if (e.kind === 'unsent') { // a message taken back before Claude got it (Stop right after sending it): as if never sent
-    s.events = s.events.filter((x) => !(x.kind === 'user_text' && x.uuid === e.uuid));
+    s.events = s.events.filter((x) => !((x.kind === 'user_text' || x.kind === 'notify') && x.uuid === e.uuid));
     if (pendingCommand && (pendingCommand.sid ?? e.sid) === e.sid) pendingCommand = null;
     if (s.act) s.act.turnStart = null;
     s.unsentAt = Date.now(); // (the logo under the feed stops at once, not at the end of its turn: syncThinking)
@@ -2746,7 +2746,7 @@ function renderFeed() {
     pendingCmd: null, // a slash command whose turn is shown only if the model actually runs
   } : null;
   if (s?.engine === 'codex') view.codex = createCodexFeed({
-    startTurn: e => startTurn({ ...e, sid: current }), turn: () => view.turn, preamble: () => view.preamble,
+    startTurn: e => startTurn({ ...e, sid: current }), startReport: triggerEvent, turn: () => view.turn, preamble: () => view.preamble,
     sendApproval: (rid, result) => call('approve', { sid: current, rid, result }),
     loadImage: path => call('codexImage', { path }, { quiet: true }),
     plan: () => renderCodexPlan(s),
@@ -3329,7 +3329,7 @@ function appendEvent(e) {
     // The folder and the model are in the header and the settings line; only a reopen is worth a line here.
     case 'created': if (e.resumed) view.preamble.append(meta('reopened from history')); break;
     case 'init': break;
-    case 'notify': triggerEvent(e); break;
+    case 'notify': if (view.codex) view.codex.report(e); else triggerEvent(e); break;
     // What away mode sent to Slack (the away agent's session): an edit there comes again with the same id.
     case 'away_post': {
       const el = assistantText(e.text);

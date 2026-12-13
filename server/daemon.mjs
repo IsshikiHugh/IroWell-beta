@@ -481,6 +481,8 @@ const codex = createCodex({ dir: DIR, sessions, remote: () => remote, emit, part
   turnNotes: (s) => ({ 'irowell:progress': progressNews(s.nativeSessionId).hookSpecificOutput?.additionalContext }),
   toolRan: (s, input) => workplaceCheck(s, input).hookSpecificOutput?.additionalContext || '',
   suggests: () => settings.suggest && subscribers.size > 0, // (as predictNext: not while no page is open)
+  procsOf: (s) => procsOf(s), commandRan: (s, item, ended) => noteCommand(s, item, ended), ended: (s) => stopLeftovers(s),
+  notesOf: (text) => (text.trimStart().startsWith('<task-notification>') ? parseNotifications(text) : []),
   closeShells(sid) { for (const t of shellsOf(sid)) closeShell(t); },
   resetEvents(sid) {
     const removed = events.filter(e => e.sid === sid && !['created', 'init'].includes(e.kind)).map(e => e.seq);
@@ -981,6 +983,8 @@ function sendTasks(s) {
 // CLAUDE_PID) in its environment, and keeps them when it is left running on its own (nohup/setsid/`&`).
 // From that: what a live session runs beside its CLI (its Tasks tab), what a session that ends leaves
 // running (stopped with it), and what sessions that have ended left behind all the same (Left running).
+// A Codex session's carry its thread's CODEX_THREAD_ID the same way (a subagent's its own thread's: it counts as
+// its session's, codex.rootOf), but nothing that names the Codex they came from.
 // Linux reads /proc; a Mac asks `ps -E`, which shows the environment of the user's own processes, except
 // for the system's own programs (/bin/sleep, say: those go unseen). An app a session opened on a Mac (`open
 // deck.pptx` starting PowerPoint) is the user's from then on: it is none of the session's processes.
@@ -996,15 +1000,29 @@ function procStat(pid) {
   } catch { return null; }
 }
 const SID_VAR = /(?:^|[\0 ])CLAUDE_CODE_SESSION_ID=([0-9a-f-]{36})/, CLI_VAR = /(?:^|[\0 ])CLAUDE_PID=(\d+)/;
-// Every process of a Claude session: { list: [{ pid, ppid, start (ms), cid, cli, cmd }], info(pid): { ppid,
-// start } of any process, or null }. Null when the scan failed (`ps` timed out on a busy Mac, say): what
+const THREAD_VAR = /(?:^|[\0 ])CODEX_THREAD_ID=([0-9a-f-]{36})/;
+// Whose a process is, by its environment: { cid, cli, codex }, or null. With both ids it is the Claude session's,
+// unless that one is only what this daemon was started with (its Codex inherits it).
+function ownerIn(env) {
+  const cid = SID_VAR.exec(env)?.[1], thread = THREAD_VAR.exec(env)?.[1];
+  if (cid && !(thread && cid === process.env.CLAUDE_CODE_SESSION_ID)) return { cid, cli: Number(CLI_VAR.exec(env)?.[1] || 0), codex: false };
+  return thread ? { cid: thread, cli: 0, codex: true } : null;
+}
+const sessionOf = (o) => (o.codex ? codex.rootOf(o.cid) : o.cid);
+// The id a session's processes are known by: its Claude session's, or its Codex thread's.
+const cidOf = (s) => (s.engine === 'codex' ? s.nativeSessionId : s.claudeSessionId) || null;
+// The session that started this daemon is none of ours: its processes are left alone.
+const startedUs = (cid) => !!cid && (cid === process.env.CLAUDE_CODE_SESSION_ID || cid === process.env.CODEX_THREAD_ID);
+// Every process of a session: { list: [{ pid, ppid, start (ms), cid, cli, codex, cmd }], info(pid): { ppid,
+// start } of any process, or null, cmd(pid): its command }. Null when the scan failed (`ps` timed out on a busy Mac, say): what
 // runs is not known, which is not "nothing".
-// What each process's environment says ({ start, cid, cli, sure }), by pid: a scan used to read every
+// What each process's environment says ({ start, owner, sure }), by pid: a scan used to read every
 // process's environ (thousands of reads every 10 s on the event loop, and an exception for each one of
 // another user's). An environment is fixed at exec, so it is read when a process is first seen (maybe
 // between its fork and its exec) and once more on the next scan, then kept while that pid has the same
 // start time (a later process that takes the pid is read afresh: the scan is also what stops processes).
 let procEnvs = new Map();
+const cmdline = (pid) => { try { return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim(); } catch { return ''; } };
 function scanProcs() {
   const list = [];
   if (HAS_PROC) {
@@ -1018,21 +1036,15 @@ function scanProcs() {
       let pe = procEnvs.get(d);
       if (!pe || pe.start !== st.start || !pe.sure) {
         const again = !!pe && pe.start === st.start;
-        pe = { start: st.start, cid: null, cli: 0, sure: again };
-        try {
-          const env = fs.readFileSync(`/proc/${d}/environ`, 'latin1');
-          const m = SID_VAR.exec(env);
-          if (m) { pe.cid = m[1]; pe.cli = Number(CLI_VAR.exec(env)?.[1] || 0); }
-        } catch {}
+        pe = { start: st.start, owner: null, sure: again };
+        try { pe.owner = ownerIn(fs.readFileSync(`/proc/${d}/environ`, 'latin1')); } catch {}
       }
       seen.set(d, pe);
-      if (!pe.cid) continue;
-      let cmd = '';
-      try { cmd = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8').replace(/\0/g, ' ').trim(); } catch {}
-      list.push({ pid: Number(d), ppid: st.ppid, start: Math.round(st.start * 1000), cid: pe.cid, cli: pe.cli, cmd: cmd.slice(0, 300) });
+      if (!pe.owner) continue;
+      list.push({ pid: Number(d), ppid: st.ppid, start: Math.round(st.start * 1000), ...pe.owner, cid: sessionOf(pe.owner), cmd: cmdline(d).slice(0, 300) });
     }
     procEnvs = seen; // (pids that are gone drop out)
-    return { list, info: (pid) => { const st = procStat(pid); return st && { ppid: st.ppid, start: Math.round(st.start * 1000) }; } };
+    return { list, cmd: cmdline, info: (pid) => { const st = procStat(pid); return st && { ppid: st.ppid, start: Math.round(st.start * 1000) }; } };
   }
   // (two lists: the commands alone, and the commands with their environment after them)
   const ps = (args) => { try { return execFileSync('ps', args, { encoding: 'utf8', timeout: 5000, maxBuffer: 64 << 20, env: { ...process.env, LC_ALL: 'C' } }); } catch { return null; } };
@@ -1044,15 +1056,27 @@ function scanProcs() {
     if (m) all.set(Number(m[1]), { ppid: Number(m[2]), start: Date.parse(m[3]), cmd: m[4] });
   }
   for (const l of envs.split('\n')) {
-    const m = SID_VAR.exec(l), pid = Number(/^\s*(\d+)/.exec(l)?.[1]), p = m && all.get(pid);
-    if (p && !APP.test(p.cmd)) list.push({ pid, ppid: p.ppid, start: p.start, cid: m[1], cli: Number(CLI_VAR.exec(l)?.[1] || 0), cmd: p.cmd.slice(0, 300) });
+    const owner = ownerIn(l), pid = Number(/^\s*(\d+)/.exec(l)?.[1]), p = owner && all.get(pid);
+    if (p && !APP.test(p.cmd)) list.push({ pid, ppid: p.ppid, start: p.start, ...owner, cid: sessionOf(owner), cmd: p.cmd.slice(0, 300) });
   }
-  return { list, info: (pid) => all.get(pid) || null };
+  return { list, cmd: (pid) => all.get(pid)?.cmd || '', info: (pid) => all.get(pid) || null };
 }
 function descendsFrom(pid, ancestor, info) {
   for (let p = pid, i = 0; p > 1 && i < 64; i++) {
     if (p === ancestor) return true;
     p = info(p)?.ppid ?? 0;
+  }
+  return false;
+}
+// Still under what runs its session, as a tool call or an MCP server is: its CLI; for a Codex thread this daemon
+// (its app server, a skill's script run for it) or any other Codex (the thread is open in a terminal or the desktop
+// app too), but not one the session itself started (`nohup codex exec …`).
+function attached(p, scan) {
+  if (!p.codex) return !!p.cli && descendsFrom(p.pid, p.cli, scan.info);
+  for (let at = p.ppid, i = 0; at > 1 && i < 64; i++) {
+    if (at === process.pid) return true;
+    if (/(?:^|\/)codex(?: |$)/.test(scan.cmd(at)) && !scan.list.some((x) => x.pid === at && x.cid === p.cid)) return true;
+    at = scan.info(at)?.ppid ?? 0;
   }
   return false;
 }
@@ -1077,7 +1101,7 @@ function jobs(procs) {
 let lastScan = null; // (the last scan that worked: Left running is told of the units with it)
 function procScan() {
   const byId = new Map();
-  for (const s of sessions.values()) if (s.claudeSessionId) byId.set(s.claudeSessionId, s);
+  for (const s of sessions.values()) if (cidOf(s)) byId.set(cidOf(s), s);
   if (!byId.size && !subscribers.size) return;
   const scan = scanProcs();
   if (!scan) return; // (this round is skipped: the pages keep what they were told)
@@ -1086,7 +1110,7 @@ function procScan() {
   for (const p of scan.list) {
     const s = byId.get(p.cid);
     if (!s) continue;
-    if (p.cli && descendsFrom(p.pid, p.cli, scan.info)) continue; // still under the CLI: a tool call or MCP server
+    if (attached(p, scan)) continue;
     if (!found.has(s)) found.set(s, []);
     found.get(s).push(p);
   }
@@ -1151,11 +1175,12 @@ function stopProcs(procs) {
   return job;
 }
 function stopLeftovers(s) {
-  const cid = s.claudeSessionId;
-  if (!cid || cid === process.env.CLAUDE_CODE_SESSION_ID) return; // (the session that started this daemon is none of ours)
+  const cid = cidOf(s);
+  if (!cid || startedUs(cid)) return;
   const scan = scanProcs();
   if (!scan) return log(`[${s.id}] what it left running could not be looked up (the process scan failed): it shows in Left running`);
-  const procs = scan.list.filter((p) => p.cid === cid && p.pid !== process.pid);
+  // (a Codex session's runtime goes on, and looks after what is still under it)
+  const procs = scan.list.filter((p) => p.cid === cid && p.pid !== process.pid && !(p.codex && attached(p, scan)));
   if (!procs.length) return;
   log(`[${s.id}] stopping what it left running: ${jobs(procs).map((p) => `${p.pid} ${p.cmd.slice(0, 80)}`).join(' | ')}`);
   stopProcs(procs);
@@ -1163,16 +1188,18 @@ function stopLeftovers(s) {
 
 // ---- Left running: what sessions that have ended left behind all the same ----
 // (this daemon killed, say, or a session that ran in a terminal) A process whose session runs nowhere here
-// and whose CLI has exited. Not this daemon's own processes, nor those of the session that started it.
+// and whose CLI has exited. Not this daemon's own processes, nor those of the session that started it. Of Codex
+// threads, only the ones that were sessions here: whether another client still has its thread open can't be told.
 function liveCids() {
   const ids = new Set(resuming.keys());
-  for (const s of sessions.values()) if (s.claudeSessionId && (alive(s) || moving.has(s.id) || s.rewinding)) ids.add(s.claudeSessionId);
-  for (const r of remote.values()) if (!r.closed && r.claudeSessionId) ids.add(r.claudeSessionId);
+  for (const s of sessions.values()) if (cidOf(s) && (alive(s) || moving.has(s.id) || s.rewinding)) ids.add(cidOf(s));
+  for (const r of remote.values()) if (!r.closed && cidOf(r)) ids.add(cidOf(r));
   return ids;
 }
 function leftBehind(scan) {
-  const live = liveCids(), own = process.env.CLAUDE_CODE_SESSION_ID;
-  const left = scan.list.filter((p) => p.cid !== own && !live.has(p.cid) && !cliRuns(p, scan.info) && !descendsFrom(p.pid, process.pid, scan.info));
+  const live = liveCids();
+  const left = scan.list.filter((p) => !startedUs(p.cid) && !live.has(p.cid) && !cliRuns(p, scan.info) && !descendsFrom(p.pid, process.pid, scan.info)
+    && (!p.codex || (codex.labelOf(p.cid) && !attached(p, scan))));
   const by = new Map();
   for (const p of left) (by.get(p.cid) || by.set(p.cid, []).get(p.cid)).push(p);
   return by; // cid -> its processes
@@ -1180,8 +1207,10 @@ function leftBehind(scan) {
 // The session's name and folder: of a row here, a remembered one, else of its transcript (looked up once).
 const transcriptLabels = new Map();
 async function sessionLabel(cid) {
-  const s = [...sessions.values()].filter((x) => x.claudeSessionId === cid).pop();
+  const s = [...sessions.values()].filter((x) => cidOf(x) === cid).pop();
   if (s) return { title: s.title, cwd: s.cwd };
+  const thread = codex.labelOf(cid);
+  if (thread) return thread;
   for (const [dir, list] of Object.entries(recent)) {
     const x = listOf(list).find((e) => e?.id === cid);
     if (x) return { title: x.title || '', cwd: dir };
@@ -1514,7 +1543,7 @@ function noteJobs(s, roots) {
     const words = jobWords(j.cmd);
     const by = words.length && [...(s.bash?.values() || [])].some((c) => j.started >= c.t0 - 2000 && j.started <= callEnd(c) + 5000 && words.some((w) => c.cmd.includes(w)));
     if (!by) continue;
-    try { fs.mkdirSync(JOBS_DIR, { recursive: true }); fs.writeFileSync(jobFile(j), s.claudeSessionId || ''); } catch {}
+    try { fs.mkdirSync(JOBS_DIR, { recursive: true }); fs.writeFileSync(jobFile(j), cidOf(s) || ''); } catch {}
   }
 }
 const reportable = (j) => fs.existsSync(jobFile(j));
@@ -1561,7 +1590,7 @@ async function jobEnded(s, job, noteOf, done = () => {}) {
   (s.reports ||= []).push({ text, done });
   // (a moment later: the others that ended in the same scan, whose notes are still being read, go with it)
   clearTimeout(s.reportTimer);
-  s.reportTimer = setTimeout(() => drainQueue(s), 1500);
+  s.reportTimer = setTimeout(() => (s.engine === 'codex' ? codex.report(s) : drainQueue(s)), 1500);
 }
 // Every report not sent yet, as one message: each shown as its note (the first heads the turn). The units'
 // records go only once it is in the CLI.
@@ -1596,7 +1625,17 @@ function noteBash(s, m) {
       }
     }
   }
-  for (const [id, c] of s.bash) if (s.bash.size > 300 || now - c.t0 > 3600e3) s.bash.delete(id); else break;
+  trimBash(s);
+}
+function trimBash(s) { for (const [id, c] of s.bash) if (s.bash.size > 300 || Date.now() - c.t0 > 3600e3) s.bash.delete(id); else break; }
+// The same for a command of a Codex session (or of its subagent), as it starts and as it ends. Codex gives the
+// shell it ran it with around it: /bin/zsh -lc '…'.
+function noteCommand(s, item, ended) {
+  const c = s.bash.get(item.id);
+  if (ended) { if (c) c.t1 = Date.now(); return; }
+  const cmd = String(item.command || '').replace(/^\S*sh\s+-l?c\s+(['"])([\s\S]*)\1$/, '$2');
+  s.bash.set(item.id, { cmd: cmd.slice(0, 4000), t0: Date.now(), t1: 0, bg: false });
+  trimBash(s);
 }
 
 // Returns true when the message is only activity information.
@@ -3415,7 +3454,7 @@ const handlers = {
       // The whole job, as Left running stops one: its top process and every process of it under that (a
       // `bash run.sh` stopped alone leaves its python on as the job's new top), SIGKILL after the grace.
       const scan = scanProcs();
-      const procs = scan ? scan.list.filter((x) => x.cid === s.claudeSessionId && descendsFrom(x.pid, pid, scan.info)) : [];
+      const procs = scan ? scan.list.filter((x) => x.cid === cidOf(s) && descendsFrom(x.pid, pid, scan.info)) : [];
       if (!procs.some((x) => x.pid === pid)) { process.kill(pid, 'SIGTERM'); setTimeout(procScan, 1500); return; } // (no scan: the top one, as before)
       stopProcs(procs);
     } catch (e) { s.quiet.delete(key); throw e; } // (it runs on: its end is news)
