@@ -28,7 +28,7 @@ const job = (name) => {
     pid: () => { try { const pid = Number(fs.readFileSync(`${script}.pid`, 'utf8')); pids.add(pid); return pid; } catch { return 0; } } };
 };
 process.on('exit', () => { for (const pid of pids) if (pid) try { process.kill(pid, 'SIGKILL'); } catch {} });
-const runs = (j) => { try { process.kill(j.pid(), 0); return true; } catch { return false; } };
+const runs = (j) => { const pid = j.pid(); try { return pid > 0 && process.kill(pid, 0); } catch { return false; } }; // (no pid yet: 0 would be the suite's own group)
 const turns = (sid) => stream.of(sid).filter((e) => e.kind === 'codex_turn').length;
 const notes = (sid) => stream.of(sid).filter((e) => e.kind === 'notify');
 const idle = (sid, n) => until(() => turns(sid) >= n && stream.state(sid) === 'idle', 8000, `turn ${n} ends`);
