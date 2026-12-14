@@ -94,6 +94,19 @@ for (const name of ['Claude', 'Codex', 'Fake A']) {
   await soon(lines, (n) => n >= 2, `${name}: the page drawn last is there at once, with no answer yet`, 1000);
 }
 await unroute();
+// A browser that has drawn none of it yet draws what the client has on file, before the machines have been asked: for an
+// engine whose login reports no limits too (its samples are none, what its work cost is there).
+for (const [name, limits] of [['Claude', true], ['Codex', true], ['Codex', false]]) {
+  await tab('Fake B').click();
+  await page.evaluate(() => localStorage.removeItem('iro-usage-page'));
+  const late = await routeCmd(page, ['usageHistory', 'usageForecast', 'usageCost'], (route, c) => {
+    if (!c.cached) return; // (the round never ends)
+    return !limits && c.type !== 'usageCost' ? route.fulfill({ json: { data: c.type === 'usageHistory' ? [] : null } }) : route.continue();
+  });
+  await tab(name).click();
+  await soon(() => page.locator('.tok-svg path.k-in').count(), (n) => n > 0, `${name}${limits ? '' : ', with no limits to show'}: what is on file is drawn while the machines are still being asked`, 5000);
+  await late();
+}
 
 // ---- a newer level is told to the card and the page, whichever engine's ----
 await tab('Codex').click();

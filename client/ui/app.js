@@ -3892,11 +3892,14 @@ async function showUsagePage({ quiet = false, engine = usageEngine } = {}) {
   // (A client from before `cached` answers it only after its round: by then the fresh answer is in, and
   // its cost is not asked for twice at once.)
   call('usageHistory', { engine, days: 35, all: true, cached: true }, { quiet: true }).then(async (s) => {
-    if (fresh || !s?.length) return;
-    const f = await call('usageForecast', { engine, cached: true }, { quiet: true });
-    if (open() && !fresh) { samples = s; forecast = f; draw(); }
+    if (fresh || !s) return;
+    const f = s.length ? await call('usageForecast', { engine, cached: true }, { quiet: true }) : null;
+    if (s.length && open() && !fresh) { samples = s; forecast = f; draw(); }
     const c = fresh ? null : await post('usageCost', { engine, days: 35, cached: true }).catch(() => null);
-    if (open() && c?.data && !costFresh) { cost = c.data; draw(); }
+    if (!open() || !c?.data || costFresh || !(s.length || c.data.length)) return;
+    if (!fresh) samples ||= s; // (a login with no limits to sample: what its work cost is on file all the same)
+    cost = c.data;
+    draw();
   });
   const [s, f] = await Promise.all([call('usageHistory', { engine, days: 35, all: true }, { quiet }), call('usageForecast', { engine }, { quiet: true })]);
   if (!open()) return;
