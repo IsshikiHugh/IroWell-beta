@@ -43,8 +43,18 @@ const inMenu = (label) => async () => {
 };
 const both = (...probes) => async () => { const r = []; for (const p of probes) r.push(await p()); return r.every((x) => x === r[0]) ? r[0] : r.join(' / '); };
 
-// Settings, usage, sign-in and the helpers aren't drawn from the contract yet (step 5 of notes/engine-contract.md).
-const LATER = ['runtime.install', 'account', 'usage.limits', 'usage.spend', 'mcp.status', 'mcp.manage', 'helper.agent'];
+// Settings, sign-in and the helpers aren't drawn from the contract yet (step 5 of notes/engine-contract.md).
+const LATER = ['runtime.install', 'account', 'mcp.status', 'mcp.manage', 'helper.agent'];
+// The Usage page on this engine's tab: there (a level on the tiles, bars on the card), or what the empty card says.
+const onUsage = (card, level) => async () => {
+  await page.click('#usageBtn');
+  await page.locator('#usageProvider button', { hasText: new RegExp(`^${engineLabel.replace('.', '\\.')}$`) }).click();
+  const note = page.locator(`#usageView ${card} .chart-note`).first(), there = level ? page.locator('#usageView .stat-v', { hasText: level }).first() : page.locator(`#usageView ${card} path.k-in`).first();
+  await until(async () => await there.count() || (await note.count() && /^this fake/.test(await note.innerText())), 8000, 'the Usage page is drawn').catch(() => {});
+  const said = await there.count() ? 'on' : `grey: ${await note.innerText()}`;
+  await page.click('#usageBack');
+  return said;
+};
 // say: what is sent first (else a plain message); settled: false: not waited for; want: what it shows without the
 // feature, where the contract leaves it to the page's other way (`fallback`, `note`).
 const ROWS = {
@@ -109,6 +119,8 @@ const ROWS = {
   }, command('context')) },
   tasks: { say: 'Leave the tests running', probe: () => comes(page.locator('#busy', { hasText: 'background task' })) },
   side: { probe: command('btw') },
+  'usage.limits': { probe: onUsage('.chart-sec', /\d%/) },
+  'usage.spend': { probe: onUsage('.tok-sec') },
   suggest: { probe: () => comes(page.locator('#ghost .g', { hasText: 'And now the tests' })) },
 };
 for (const f of optional) check(!!ROWS[f] !== LATER.includes(f), `${f} has a row here`);

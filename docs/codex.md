@@ -20,7 +20,9 @@ Codex shares Claude’s model/effort panel, dropdowns, tool cards and diff rende
 
 ## Login and subscription
 
-An existing native Codex login is recognized automatically. **Codex account** shows the account, subscription windows and reset times. Missing quota data stays unavailable; checking it never sends a model request.
+An existing native Codex login is recognized automatically. **Codex account** shows the account, subscription windows and reset times. Missing quota data stays unavailable; checking it never sends a model request. The account view opens with `/login` in a Codex conversation, or from Settings → Codex.
+
+The Usage page’s **Codex** tab is the same page as Claude’s: limits sampled on the clock (while the Codex runtime is up on that host), their history and estimate, and tokens and cost by half hour, read off Codex’s own session records. With a provider that reports no limits, the limit charts say so and the rest works.
 
 Custom providers configured through native Codex settings (including cc-switch) are supported. The toolbar shows **Codex · <provider id>**; its account panel shows the provider name, API endpoint and authentication method separately from any native Codex login. Provider credentials stay in Codex configuration or the execution host’s environment. Third-party balance and usage are checked with that provider, not through ChatGPT subscription limits.
 

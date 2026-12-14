@@ -5,7 +5,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { COLD_MS, COLD_TOKENS, codexTurnItems, queuedSessionCommand } from './shared.mjs';
 import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
-import { codexTokenUsage } from './codex-usage.mjs';
+import { CODEX_PRICES, codexModelUsage, codexSpend } from './codex-usage.mjs';
+import { accountKey } from './usage.mjs';
 
 const UI_INSTRUCTIONS = 'The user reads this conversation in IroWell, a web UI. Use Markdown links with absolute paths for local files. Use Markdown links for web URLs.';
 const CODEX_TEXT_FORMAT = `## Codex messages in IroWell
@@ -99,7 +100,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   const labelOf = id => { const r = read(recordPath(id)); return r.managed ? { title: r.title, cwd: r.cwd } : null; };
   const dropped = new Map(); // (threads let go of without waiting for Codex to unload them: their leases go when it does)
   const requestKey = id => `${process.pid}:${id}`;
-  let loginId = null, changingAccount = false, account = null, limits = null;
+  let loginId = null, changingAccount = false, account = null, limits = null, gotLimits = null;
   const own = () => [...sessions.values()].filter(s => s.engine === 'codex');
   const leases = new Set();
   const leasePath = id => path.join(stateDir, `lease-${createHash('sha256').update(id).digest('hex')}`);
@@ -483,7 +484,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   rpc.on('notification', ({ method, params: p }) => {
     if (method === 'account/login/completed') { loginId = null; changingAccount = false; partial('', { op: 'codex-login', ...p }); return; }
     if (method === 'account/updated') { account = limits = null; partial('', { op: 'codex-account' }); return; }
-    if (method === 'account/rateLimits/updated') { limits = p; partial('', { op: 'codex-limits', limits }); return; }
+    if (method === 'account/rateLimits/updated') { limits = p; gotLimits?.({ windows: windowsOf(p) }); return; }
     if (method === 'thread/started' && p.thread.parentThreadId) {
       const root = children.get(p.thread.parentThreadId) || p.thread.parentThreadId, s = find(root);
       children.set(p.thread.id, root);
@@ -791,12 +792,6 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       } while (cursor);
       return { mcp, threadId };
     },
-    async codexLimits() {
-      if (limits) return limits;
-      const reading = await rpc.call('account/rateLimits/read').catch(() => null);
-      return limits ||= reading;
-    },
-    codexTokenUsage: () => codexTokenUsage(home),
     async engineAccount(_c, { cwd } = {}) {
       const [result, { config }] = await Promise.all([rpc.call('account/read'), rpc.call('config/read', { cwd })]);
       const provider = providerInfo(config);
@@ -854,7 +849,17 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       await rpc.call('thread/backgroundTerminals/terminate', { threadId: s.nativeSessionId, processId: t.processId });
       void showTasks(s);
     },
-    usage: () => handlers.engineAccount(),
+    // /usage: the plan's limits, and what this conversation used (its subagents' too), as every engine's (daemon.mjs).
+    async usage(_c, { sid }) {
+      const s = requireSession(sid), id = s.nativeSessionId;
+      const [a, rates, models] = await Promise.all([rpc.call('account/read'), rpc.call('account/rateLimits/read').catch(() => null),
+        codexModelUsage(home, [id, ...(read(recordPath(id)).subagents || [])])]);
+      // (no rollout to read yet, or not where it is looked for: the totals Codex told, with no price)
+      const t = s.tokenUsage?.total;
+      if (!models.length && t) models.push({ model: s.modelChoice || s.model || '', input: t.inputTokens - (t.cachedInputTokens || 0), cache: t.cachedInputTokens || 0, output: t.outputTokens, cost: null });
+      const plan = a.account?.planType;
+      return { plan: plan ? `ChatGPT ${plan[0].toUpperCase()}${plan.slice(1)}` : '', windows: windowsOf(rates, true), models };
+    },
     // The context window as the page's panel draws it (Claude's getContextUsage): Codex tells what the last request took.
     context(_c, { sid }) {
       const s = requireSession(sid), u = s.tokenUsage?.last, max = s.tokenUsage?.modelContextWindow;
@@ -898,7 +903,24 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       effort: s.effortChoice || s.effort, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, permissionLabel: s.permissionLabel,
       ctx: usage && max ? { used: usage.totalTokens, max, pct: usage.totalTokens / max * 100 } : null, tokenUsage: s.tokenUsage, work: workOf(s) };
   }
+  // The windows of Codex's plan limits ([{ label?, used, resets, minutes }], the times in ms): those of its own bucket,
+  // or (`all`) every bucket's.
+  function windowsOf(r, all = false) {
+    const by = r?.rateLimitsByLimitId || (r?.rateLimits ? { codex: r.rateLimits } : {});
+    return Object.entries(by).filter(([id]) => all || id === 'codex').flatMap(([id, b]) => [b?.primary, b?.secondary].filter(w => Number.isFinite(w?.usedPercent))
+      .map(w => ({ ...(id === 'codex' ? {} : { label: b.limitName || id }), used: w.usedPercent, ...(Number.isFinite(w.resetsAt) ? { resets: w.resetsAt * 1000 } : {}), ...(w.windowDurationMins ? { minutes: w.windowDurationMins } : {}) })));
+  }
+  // Codex's side of the plan usage (engineUsage, ./usage.mjs). `gotLimits`: where a reading it reports by itself goes.
+  const usage = {
+    id: 'codex', prices: CODEX_PRICES, spend: codexSpend(home, (...a) => console.error(...a)), up: () => !!rpc.proc,
+    // (asked whatever the provider, see engineAccount; without a ChatGPT login Codex answers an error: no limits)
+    async ask() {
+      const { account: a } = await rpc.call('account/read');
+      return { account: accountKey(a?.email && `codex ${a.email}`), windows: windowsOf(await rpc.call('account/rateLimits/read').catch(() => null)) };
+    },
+  };
   return {
+    usage, onLimits(fn) { gotLimits = fn; },
     handlers, rpc, installation, release, validatePermissions, sample, report, rootOf, labelOf,
     canMove: s => !busy(s),
     async handover(s) {

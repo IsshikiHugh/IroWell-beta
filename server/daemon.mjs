@@ -18,7 +18,8 @@ import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 // The tests' stand-in for Claude Code (test/fakeclaude/claude.mjs): started in place of the real CLI, by every query.
 const FAKE_CLAUDE = process.env.IRO_FAKE_CLAUDE || '';
 const query = FAKE_CLAUDE ? (args) => sdkQuery({ ...args, options: { ...args.options, pathToClaudeCodeExecutable: FAKE_CLAUDE } }) : sdkQuery;
-import { CODE_FILES, COLD_MS, COLD_TOKENS, conversationEvent, fingerprint, lines, reading, olderReading, weekForecast, queuedSessionCommand, privateDir, PEER_ALLOW_MS, realOrNearest, within as inside, noMentions, toolPaths } from './shared.mjs';
+import { CODE_FILES, COLD_MS, COLD_TOKENS, conversationEvent, fingerprint, lines, queuedSessionCommand, privateDir, PEER_ALLOW_MS, realOrNearest, within as inside, noMentions, toolPaths } from './shared.mjs';
+import { KEEP_DAYS, accountKey, engineUsage, tally, usageStore } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
 import { createForward } from './forward.mjs';
 import { machine } from './machine.mjs';
@@ -139,7 +140,7 @@ function checkAuth() {
     try {
       const st = JSON.parse(stdout);
       loggedIn = st.loggedIn === true;
-      if (!process.env.IRO_TEST_ACCOUNT) ACCOUNT = loggedIn && (st.email || st.orgId) ? createHash('sha1').update(`${st.email || ''}\n${st.orgId || ''}`).digest('hex').slice(0, 16) : '';
+      if (!process.env.IRO_TEST_ACCOUNT) ACCOUNT = loggedIn ? accountKey(st.email, st.orgId) : '';
     } catch { // (it couldn't tell, e.g. it timed out: keep what we had, and while logged out ask again)
       if (AUTH.loggedIn === false) { clearTimeout(authTimer); authTimer = setTimeout(checkAuth, AUTH_POLL_MS); }
       return;
@@ -2267,22 +2268,11 @@ async function collectStats(s) {
 // The usage API is the endpoint the terminal status line uses, with the CLI's own OAuth token
 // (Linux: ~/.claude/.credentials.json). It is asked at most once per USAGE_GAP, whoever asks (the
 // sampler, a client coming back to the page), except that the sampler's first ask in a slot goes.
-const USAGE_FILE = path.join(DIR, 'usage.jsonl');
-// What this machine keeps of its usage samples, and counts of what its work cost: the last KEEP_DAYS. client.mjs
-// collects both on the computer it runs on and keeps them there for good.
-const KEEP_DAYS = 14;
-const USAGE_KEEP = KEEP_DAYS * 24 * 3600 * 1000;
 const USAGE_GAP = (Number(process.env.IRO_USAGE_GAP_MIN) || 5) * 60 * 1000;
-// An older level: either limit's reading is older (olderReading, ./shared.mjs).
-const isOlder = (l, than) => olderReading(l.five, than?.five) || olderReading(l.week, than?.week);
-let lastRecord = readUsage().at(-1) || {}; // the newest sample on file
-function recordUsage(limits) {
-  if (!limits || (!limits.five && !limits.week)) return;
-  if (process.env.IRO_NO_USAGE_RECORD) return; // a test that brings its own usage history (and asks no API)
-  if (limits.t <= (lastRecord.t || 0) || isOlder(limits, lastRecord)) return;
-  lastRecord = { t: limits.t, five: limits.five, week: limits.week };
-  try { fs.appendFileSync(USAGE_FILE, JSON.stringify(lastRecord) + '\n'); } catch {}
-}
+// What is kept of it and pushed is every engine's the same (./usage.mjs); how Claude's is asked is below.
+// (IRO_NO_USAGE_RECORD: a test that brings its own usage history, and asks no API.)
+const USAGE_FILES = { write: writeFileAtomic, off: () => !!retiring, idle: !!process.env.IRO_NO_USAGE_RECORD, log };
+const claudeLog = usageStore({ ...USAGE_FILES, file: path.join(DIR, 'usage.jsonl'), told: (limits) => partial('', { op: 'limits', limits }) });
 // (IRO_TEST_USAGE_API: the tests' own usage API, which needs no login and has no CLI behind it.)
 const USAGE_API = process.env.IRO_TEST_USAGE_API || 'https://api.anthropic.com/api/oauth/usage';
 let retryUntil = 0; // (a 429's Retry-After: not asked before that)
@@ -2369,7 +2359,7 @@ function askUsage(gap = USAGE_GAP) {
   askedAt = now;
   asking = usageFromApi().catch((e) => { log('usage API', e.message); return null; }).then((l) => {
     asking = null;
-    if (l) { fails = 0; nextAt = 0; lastApi = l; setLimits(l); return lastApi; }
+    if (l) { fails = 0; nextAt = 0; lastApi = l; claudeLog.setLevel(l); return lastApi; }
     nextAt = fails < USAGE_RETRY.length ? Date.now() + USAGE_RETRY[fails] : Infinity;
     fails++;
     const next = Math.max(nextAt, retryUntil);
@@ -2394,80 +2384,29 @@ async function sampleUsage() {
   const every = settings.usageInterval;
   const slot = new Date(now).setMinutes(now.getMinutes() - (now.getMinutes() % every), 0, 0);
   if (slotNow !== slot) { slotNow = slot; fails = 0; nextAt = 0; }
-  if ((lastRecord.t || 0) >= slot) return;
+  if (claudeLog.lastAt() >= slot) return;
   const l = await askUsage(Math.min(USAGE_GAP, now - slot));
-  let got = l && l.t >= slot ? l : limitsNow && limitsNow.t >= slot ? limitsNow : null;
+  const shown = claudeLog.level();
+  let got = l && l.t >= slot ? l : shown && shown.t >= slot ? shown : null;
   if (!got && slotTurn !== slot && Math.max(nextAt, retryUntil) >= slot + every * 60e3) {
     slotTurn = slot;
     log('usage: asked with a message');
     got = await usageFromTurn();
-    setLimits(got);
+    claudeLog.setLevel(got);
   }
-  if (got) recordUsage({ ...got, t: slot });
+  if (got) claudeLog.record({ ...got, t: slot });
 }
 
-// The level the status line shows: one per account, the newest reading from the usage API or from
-// a session that just finished a turn (its numbers came with the API call it just made). Every
-// change is pushed to the clients; nothing on the page polls.
-let limitsNow = null;
-function setLimits(l) {
-  if (!l || (!l.five && !l.week)) return;
-  if (limitsNow && (l.t <= limitsNow.t || isOlder(l, limitsNow))) return;
-  limitsNow = { t: l.t, five: l.five, week: l.week };
-  const msg = line({ type: 'partial', op: 'limits', limits: limitsNow });
-  for (const c of subscribers) c.write(msg);
-}
-if (lastRecord.t) limitsNow = { t: lastRecord.t, five: lastRecord.five, week: lastRecord.week };
-
-// (every interval Settings offers is a multiple of 5 minutes, and so is every sample on the clock)
-const onSlot = (t) => { const d = new Date(t); return d.getMinutes() % 5 === 0 && !d.getSeconds() && !d.getMilliseconds(); };
-// The samples in usage.jsonl, oldest first (unreadable lines skipped).
-function readUsage() {
-  let lines = [];
-  try { lines = fs.readFileSync(USAGE_FILE, 'utf8').split('\n'); } catch {}
-  const out = [];
-  for (const l of lines) { if (!l) continue; try { out.push(JSON.parse(l)); } catch {} }
-  return out;
-}
-// The samples of the last `days` (at most KEEP_DAYS), only those on the clock: an older daemon still running its
-// busy sessions (see "rolling updates") wrote one at every turn end, and those would show as stray points in the charts.
-function clockSamples(days) {
-  const cut = Date.now() - Math.min(KEEP_DAYS, days) * 24 * 3600 * 1000;
-  return readUsage().filter((x) => x.t >= cut && onSlot(x.t));
-}
-// Samples another machine took (same account: its daemon asks the same API on its own clock) for the slots
-// this one has none for: asleep, off, or refused by the API at the time. client.mjs carries them over
-// (usageDump / usageMerge). Returns how many were new.
-function mergeUsage(samples) {
-  if (retiring || !Array.isArray(samples)) return 0; // (an update has begun: the new daemon keeps the history)
-  const now = Date.now();
-  const all = readUsage();
-  const have = new Set(all.map((x) => x.t));
-  let added = 0;
-  for (const x of samples) {
-    if (!x || !Number.isFinite(x.t) || x.t > now || x.t < now - USAGE_KEEP || !onSlot(x.t) || have.has(x.t)) continue;
-    const five = reading(x.five), week = reading(x.week);
-    if (!five && !week) continue;
-    all.push({ t: x.t, five, week });
-    have.add(x.t);
-    added++;
-  }
-  if (!added) return 0;
-  all.sort((a, b) => a.t - b.t);
-  writeFileAtomic(USAGE_FILE, all.map((x) => JSON.stringify(x) + '\n').join(''));
-  lastRecord = all[all.length - 1];
-  setLimits(lastRecord); // (when it is newer than the level on screen)
-  log(`usage: ${added} sample(s) from another machine`);
-  return added;
-}
-function pruneUsage() {
-  if (retiring) return; // (an update has begun: the new daemon keeps the history, one writer only)
-  const all = readUsage();
-  const keep = all.filter((x) => x.t >= Date.now() - USAGE_KEEP);
-  if (keep.length < all.length) try { writeFileAtomic(USAGE_FILE, keep.map((x) => JSON.stringify(x) + '\n').join('')); } catch {}
-}
-setTimeout(sampleUsage, 20 * 1000);
-setInterval(sampleUsage, 60 * 1000);
+// The other engines' samples, on the same clock.
+const sampleOthers = () => {
+  if (retiring) return;
+  const now = new Date(), slot = new Date(now).setMinutes(now.getMinutes() - (now.getMinutes() % settings.usageInterval), 0, 0);
+  for (const u of usages.values()) void u.sample?.(slot);
+};
+const sampleAll = () => { void sampleUsage(); sampleOthers(); };
+const pruneUsage = () => { for (const u of usages.values()) u.store.prune(); };
+setTimeout(sampleAll, 20 * 1000);
+setInterval(sampleAll, 60 * 1000);
 // Once soon after the start as well: a daemon replaced by an update within 6 hours would never prune.
 setTimeout(pruneUsage, 60 * 1000);
 setInterval(pruneUsage, 6 * 3600 * 1000);
@@ -2476,7 +2415,7 @@ setInterval(pruneUsage, 6 * 3600 * 1000);
 async function refreshStats(s, turnEnd) {
   try {
     s.stats = await collectStats(s);
-    if (turnEnd && s.stats.limits) setLimits({ t: Date.now(), ...s.stats.limits });
+    if (turnEnd && s.stats.limits) claudeLog.setLevel({ t: Date.now(), ...s.stats.limits });
     emit(s.id, { kind: 'stats', ...s.stats });
   } catch (e) { log(`[${s.id}] stats failed`, e.message); }
 }
@@ -3076,7 +3015,7 @@ function closeShell(t) {
 // or, when that isn't known, the day it was put in here (the work before keeps the old price); a wrong
 // price is mended where it stands, which reprices the work before too.
 // A cache write costs 1.25× the input price (kept 5 minutes) or 2× (kept an hour), fast mode twice the lot.
-// A model no row covers costs nothing here. (IRO_TEST_PRICES: the tests' own table, as JSON.)
+// A model no row covers costs nothing here: its tokens are counted as unpriced. (IRO_TEST_PRICES: the tests' own table, as JSON.)
 const PRICE_ROWS = process.env.IRO_TEST_PRICES ? JSON.parse(process.env.IRO_TEST_PRICES) : [
   { model: 'fable-5-1|mythos-5-1', input: 10, output: 50, read: 0.25 },
   { model: 'fable|mythos', input: 10, output: 50, read: 1 },
@@ -3096,7 +3035,7 @@ const PRICES = PRICE_ROWS.map((r) => ({ ...r, re: new RegExp(r.model), from: r.s
 const PRICES_VERSION = createHash('sha1').update(JSON.stringify(PRICE_ROWS)).digest('hex').slice(0, 12);
 function answerCost(model, u, t) {
   const p = u && PRICES.find((r) => r.re.test(model || '') && r.from <= t);
-  if (!p) return 0;
+  if (!p) return null;
   const w = u.cache_creation, written = u.cache_creation_input_tokens || 0;
   const hour = w ? w.ephemeral_1h_input_tokens || 0 : 0, five = w ? w.ephemeral_5m_input_tokens || 0 : written;
   const input = u.input_tokens || 0, read = u.cache_read_input_tokens || 0;
@@ -3109,60 +3048,32 @@ function answerTokens(u) {
   const w = u?.cache_creation, written = Math.max(u?.cache_creation_input_tokens || 0, w ? (w.ephemeral_5m_input_tokens || 0) + (w.ephemeral_1h_input_tokens || 0) : 0);
   return [u?.input_tokens || 0, (u?.cache_read_input_tokens || 0) + written, u?.output_tokens || 0];
 }
-// The answers of one transcript as [message id, time, $, input, cache, output] (see answerTokens), read
-// again only when the file has changed.
+// What the answers of one transcript used (see tally, ./usage.mjs).
 // An answer is written once per block of its content, with the counts so far: the last line of an id counts.
 const COST_ROOT = process.env.IRO_COST_DIR || path.join(CLAUDE_DIR, 'projects'); // (the tests point it at their own transcripts)
-const costCache = new Map(); // file -> { mtimeMs, size, rows }
-async function costRows(file, st) {
-  const had = costCache.get(file);
-  if (had && had.mtimeMs === st.mtimeMs && had.size === st.size) return had.rows;
-  const byId = new Map();
-  const rows = () => [...byId.values()].filter((r) => r[2] > 0 || r[3] + r[4] + r[5] > 0);
-  try {
-    for await (const l of readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity })) {
-      if (!l.includes('"usage"') || !l.includes('"assistant"')) continue;
-      let d;
-      try { d = JSON.parse(l); } catch { continue; }
-      const m = d.message, t = Date.parse(d.timestamp);
-      if (d.type !== 'assistant' || !m?.usage || !t) continue;
-      byId.set(m.id || d.uuid, [m.id || d.uuid, t, answerCost(m.model, m.usage, t), ...answerTokens(m.usage)]);
-    }
-  } catch (e) {
-    log('cost: cannot read', file, e.message);
-    return rows(); // (what was read, not kept: the file is read again next time)
+async function readCost(file, rows) {
+  for await (const l of readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity })) {
+    if (!l.includes('"usage"') || !l.includes('"assistant"')) continue;
+    let d;
+    try { d = JSON.parse(l); } catch { continue; }
+    const m = d.message, t = Date.parse(d.timestamp);
+    if (d.type !== 'assistant' || !m?.usage || !t) continue;
+    const usd = answerCost(m.model, m.usage, t), tok = answerTokens(m.usage);
+    rows.set(m.id || d.uuid, [t, usd || 0, ...tok, usd === null ? tok[0] + tok[1] + tok[2] : 0]);
   }
-  const all = rows();
-  costCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, rows: all });
-  return all;
 }
-// $ and tokens per half hour on this machine over the last KEEP_DAYS, as [[start of the half hour, $, input,
-// cache, output], …] (those with any), oldest first. Sessions, and the subagents each ran (<session>/subagents/*.jsonl); an answer copied
-// into another transcript (a resumed or branched session) counts once.
-const COST_SLOT = 30 * 60 * 1000;
-let costRun = null; // one scan at a time: a second caller waits for the one under way
-function ownCost() {
-  return (costRun ||= (async () => {
-    const cut = Date.now() - KEEP_DAYS * 24 * 3600 * 1000;
-    const files = [];
-    for (const f of transcriptFiles(COST_ROOT, { subagents: true })) {
-      try { const st = fs.statSync(f); if (st.mtimeMs >= cut) files.push([f, st]); } catch {}
-    }
-    const seen = new Set(), slots = new Map();
-    for (const [file, st] of files) {
-      for (const [id, t, ...v] of await costRows(file, st)) {
-        if (t < cut || seen.has(id)) continue;
-        seen.add(id);
-        const slot = Math.floor(t / COST_SLOT) * COST_SLOT;
-        const sum = slots.get(slot) || slots.set(slot, [0, 0, 0, 0]).get(slot);
-        v.forEach((x, i) => { sum[i] += x; });
-      }
-    }
-    const listed = new Set(files.map(([f]) => f));
-    for (const f of costCache.keys()) if (!listed.has(f)) costCache.delete(f);
-    return [...slots].map(([t, v]) => [t, ...v]).sort((a, b) => a[0] - b[0]);
-  })().finally(() => { costRun = null; }));
-}
+// $ and tokens per half hour on this machine over the last KEEP_DAYS: sessions, and the subagents each ran
+// (<session>/subagents/*.jsonl).
+const claudeSpend = tally({ days: KEEP_DAYS, log, read: readCost, files: () => [...transcriptFiles(COST_ROOT, { subagents: true })].flatMap((f) => { try { return [[f, fs.statSync(f)]]; } catch { return []; } }) });
+// The usage of each engine here: Claude's, and the others' (engineUsage, ./usage.mjs).
+const told = (engine) => (account, limits) => partial('', { op: 'limitsOf', engine, account, limits }); // (a client from before this takes no notice; client.mjs passes it on as `limits`)
+const usages = new Map([['claude', { store: claudeLog, ask: askUsage, get account() { return ACCOUNT; }, spend: claudeSpend, prices: PRICES_VERSION }]]);
+for (const u of [codex.usage, ...core.usages()]) usages.set(u.id, engineUsage({ ...USAGE_FILES, ...u, dir: DIR, gap: USAGE_GAP, told: told(u.id) }));
+codex.onLimits((r) => usages.get('codex').got(r));
+core.onLimits((id, r) => usages.get(id).got(r));
+const usageOf = (engine = 'claude') => usages.get(engine) || (() => { throw new Error('Unknown engine'); })();
+// What every engine but Claude gives client.mjs in a dump, by engine.
+const others = async (give) => Object.fromEntries(await Promise.all([...usages].filter(([id]) => id !== 'claude').map(async ([id, u]) => [id, await give(u)])));
 // client.mjs collects these totals from every machine it connects to and keeps them all on the computer
 // it runs on (costDump), under each machine's id: a daemon only ever counts its own machine.
 const MACHINE_FILE = path.join(DIR, 'machine');
@@ -3561,28 +3472,36 @@ const handlers = {
     const buf = readRange(file, Number(offset) || 0, n);
     return { size: st.size, mtime: st.mtimeMs, offset, data: buf.toString('base64'), eof: offset + n >= st.size };
   },
-  // The level on screen now; asks the usage API too (at most once per USAGE_GAP), and a newer
-  // answer is pushed when it comes.
-  limits() {
-    askUsage();
-    return limitsNow;
+  // Plan usage and spend, of the engine a page asks about (Claude's, when it doesn't say). The level on screen now;
+  // the engine is asked too (at most once per USAGE_GAP), and a newer answer is pushed when it comes.
+  limits(c, { engine } = {}) {
+    const u = usageOf(engine);
+    void u.ask();
+    return u.store.level();
   },
-  usageHistory(c, { days = 7 } = {}) { return clockSamples(Number(days) || 7); },
-  // What the work on this machine cost at API rates, by half hour, over the last KEEP_DAYS. (The page asks
+  usageHistory(c, { engine, days = 7 } = {}) { return usageOf(engine).store.history(Number(days) || 7); },
+  // What the work on this machine cost at API rates, by half hour (Claude's: over the last KEEP_DAYS). (The page asks
   // client.mjs, which adds up the machines of the account; costDump is the same for it, with whose totals they are.)
-  usageCost() { return ownCost(); },
+  usageCost(c, { engine } = {}) { return usageOf(engine).spend(); },
   // (`prices`: which table priced them; when it changes the client takes the totals as they are, lower ones too.)
-  async costDump() { return { account: ACCOUNT, machine: MACHINE, prices: PRICES_VERSION, slots: await ownCost() }; },
+  async costDump() {
+    const [slots, engines] = await Promise.all([claudeSpend(), others(async (u) => ({ prices: u.prices, slots: await u.spend().catch(() => []) }))]);
+    return { account: ACCOUNT, machine: MACHINE, prices: PRICES_VERSION, slots, engines };
+  },
   // For client.mjs, which evens out the usage history of the machines it is connected to: the samples on
   // file here with the account they belong to, and those another machine of that account has that this one
-  // lacks (see mergeUsage). An account that isn't known, or not the same, merges nothing.
-  usageDump(c, { days = KEEP_DAYS } = {}) { return { account: ACCOUNT, samples: clockSamples(Number(days) || KEEP_DAYS) }; },
-  usageMerge(c, { account, samples }) {
-    if (!ACCOUNT || account !== ACCOUNT) throw new Error('The samples are of another Claude account');
-    return { added: mergeUsage(samples) };
+  // lacks (see usageStore's merge). An account that isn't known, or not the same, merges nothing.
+  async usageDump(c, { days } = {}) {
+    const dump = (u) => ({ account: u.account, samples: u.store.history(Number(days) || KEEP_DAYS) });
+    return { ...dump(usageOf()), engines: await others(dump) };
+  },
+  usageMerge(c, { engine, account, samples }) {
+    const u = usageOf(engine);
+    if (!u.account || account !== u.account) throw new Error('The samples are of another account');
+    return { added: u.store.merge(samples) };
   },
   // Estimate for the rest of the weekly cycle (weekForecast, ./shared.mjs).
-  usageForecast() { return weekForecast(readUsage()); },
+  usageForecast(c, { engine } = {}) { return usageOf(engine).store.forecast(); },
   // Where a path mentioned in the conversation really is: relative ones are taken from the session directory.
   stat(c, { sid, path: p }) {
     const file = sessionPath(sid, p);
@@ -3626,7 +3545,20 @@ const handlers = {
     return out;
   },
   // Structured data behind /usage and /context, rendered as panels by the UI.
-  async usage(c, { sid }) { return cliUsage(live(sid).q); },
+  // /usage, the same of every engine: { plan: what the subscription is called, windows: its limits ([{ label?, used,
+  // resets?, minutes?, note? }]), models: what this conversation used, by model ([{ model, input, cache, output, cost }]) }.
+  async usage(c, { sid }) {
+    const u = await cliUsage(live(sid).q), rl = (u.rate_limits_available && u.rate_limits) || {}, x = rl.extra_usage;
+    const win = (w, minutes, label) => (w?.utilization == null ? [] : [{ used: w.utilization, minutes, ...(label ? { label } : {}), ...(w.resets_at ? { resets: Date.parse(w.resets_at) } : {}) }]);
+    const money = (v) => (v == null ? '—' : `${x.currency || '$'}${(v / 100).toFixed(2)}`), WEEK = 7 * 24 * 60;
+    return {
+      plan: u.subscription_type ? `Claude ${u.subscription_type[0].toUpperCase()}${u.subscription_type.slice(1)}` : '',
+      windows: [...win(rl.five_hour, 300), ...win(rl.seven_day, WEEK), ...win(rl.seven_day_opus, WEEK, 'Opus'), ...win(rl.seven_day_sonnet, WEEK, 'Sonnet'),
+        ...win(rl.seven_day_oauth_apps, WEEK, 'connected apps'), ...win(rl.seven_day_cowork, WEEK, 'Cowork'), ...(rl.model_scoped || []).flatMap((m) => win(m, WEEK, m.display_name)),
+        ...(x?.is_enabled ? [{ label: 'Extra usage this month', used: x.utilization ?? 0, note: `${money(x.used_credits)} of ${money(x.monthly_limit)}` }] : [])],
+      models: Object.entries(u.session?.model_usage || {}).map(([model, m]) => ({ model, input: m.inputTokens ?? 0, cache: (m.cacheReadInputTokens ?? 0) + (m.cacheCreationInputTokens ?? 0), output: m.outputTokens ?? 0, cost: m.costUSD ?? null })),
+    };
+  },
   async context(c, { sid }) {
     return live(sid).q.getContextUsage({ detail: 'summary' });
   },
@@ -3666,7 +3598,7 @@ const handlers = {
     if (!folders) {
       const first = [...new Set([...sessions.values()].map((s) => s.cwd))];
       for (const d of await recentDirs(8, true).catch(() => [])) if (!first.includes(d)) first.push(d);
-      changeFolders(() => first);
+      changeFolders((all) => [...new Set([...first, ...all])]); // (one a session begun meanwhile has added stays)
     }
     return folders;
   },
@@ -3796,7 +3728,7 @@ const handlers = {
     writeJson(SETTINGS_FILE, settings);
     const out = shownSettings();
     partial('', { op: 'settings', settings: out });
-    if (usageInterval != null) sampleUsage(); // a shorter interval may already be due
+    if (usageInterval != null) sampleAll(); // a shorter interval may already be due
     return out;
   },
   setSuggest(c, { on }) {
@@ -4783,6 +4715,7 @@ function serve(c) {
   reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), sdk: SDK, auth: AUTH, user: USER_NAME, release: RELEASE,
     engines: ['claude', 'codex'],
     usageSync: true, // (a client from before 2026-10-18 carries usage only to a daemon that says this)
+    usageEngines: [...usages.keys()], // (whose usage it can be asked for: an older daemon answers with Claude's, whoever is asked about)
     peerReader: 'transcripts', // (its reader for another server reads the transcripts only: a client asks no older daemon to read)
     commands: Object.keys(handlers).filter((n) => !INTERNAL.has(n)) });
   c.on('data', lines((l) => {

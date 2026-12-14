@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { COLD_TOKENS, queuedSessionCommand } from '../shared.mjs';
+import { KEEP_DAYS, accountKey, slotsOf } from '../usage.mjs';
 import { OPS } from '../engines/contract.mjs';
 import { openEngine } from '../engines/registry.mjs';
 
@@ -104,7 +105,12 @@ export function createCore({ dir, engines, sessions, remote = () => new Map(), e
   // Where each turn begins in the log (going back cuts there).
   const mark = (s, turn, seq) => { if (!s.begins.has(turn)) s.begins.set(turn, seq); };
   function narrow(s, feature, why) { if (s) { if (s.starting) s.early.push(() => narrow(s, feature, why)); else event(s, { kind: 'narrow', feature, why }); } }
-  function ofAccount(id, e) { partial('', { op: 'engine', engine: id, ev: e }); }
+  function ofAccount(id, e) {
+    if (e.type === 'limits') return gotLimits?.(id, { windows: e.windows });
+    partial('', { op: 'engine', engine: id, ev: e });
+  }
+  let gotLimits = null; // where the limits an engine reports by itself go (engineUsage, ../usage.mjs)
+  const can = (id, feature) => !api(id).missing(feature);
 
   // ---- what an engine reports ----
   function onEvent(s, e) {
@@ -152,7 +158,7 @@ export function createCore({ dir, engines, sessions, remote = () => new Map(), e
         s.answeredAt = Date.now();
         s.items.clear();
         s.pending.clear();
-        for (const [k, n] of [['input', e.tokens.input], ['output', e.tokens.output], ['cost', e.cost], ['ms', ms]]) if (n != null) s.used[k] = (s.used[k] || 0) + n;
+        for (const [k, n] of [['input', e.tokens.input], ['cache', (e.tokens.cached || 0) + (e.tokens.written || 0)], ['output', e.tokens.output], ['cost', e.cost], ['ms', ms]]) if (n != null) s.used[k] = (s.used[k] || 0) + n;
         event(s, { kind: 'ev', ev: e, ms });
         event(s, { kind: 'stats', ...statsOf(s) });
         settleState(s);
@@ -525,6 +531,13 @@ export function createCore({ dir, engines, sessions, remote = () => new Map(), e
       return events.flatMap((e) => (e.type === 'item' ? asNotes(e).map(kept) : [e])).map((ev) => ({ kind: 'ev', ev, past: true }));
     },
     stats: (_c, { sid }) => statsOf(open(sid)),
+    // /usage: the plan's limits, and what this conversation used, as every engine's (daemon.mjs).
+    async usage(_c, { sid }) {
+      const s = open(sid), { input = 0, cache = 0, output = 0, cost = null } = s.used, engine = api(s.engine);
+      const [who, { windows }] = await Promise.all([can(s.engine, 'account') ? engine.account() : {}, can(s.engine, 'usage.limits') ? engine.limits() : { windows: [] }]);
+      const named = windows.map(({ label, ...w }, i) => (w.minutes && windows.findIndex((x) => x.minutes === w.minutes) === i ? w : { ...w, label })); // (the length says it, but for a second one as long)
+      return { plan: who.plan || '', windows: named, models: input || output ? [{ model: statsOf(s).model || '', input: input - cache, cache, output, cost }] : [] };
+    },
     async context(_c, { sid }) { const s = open(sid); needs(s, 'context'); return s.run.context(); },
     activity(_c, { sid }) { const s = open(sid); return { state: s.state, turnStart: s.turnStart, tasks: tasksOf(s), procs: procsOf(s) }; },
     async stopTask(_c, { sid, taskId }) { await open(sid).run.stopTask({ id: taskId }); },
@@ -540,6 +553,19 @@ export function createCore({ dir, engines, sessions, remote = () => new Map(), e
     // (a command's `id` is its request's: a conversation is named by `nativeSessionId`, a request to the user by `rid`)
     handlers, has: (engine) => declared.has(engine),
     report(s) { s.reportsHeld = false; void drain(s); },
+    // Each engine's side of the plan usage (engineUsage, ../usage.mjs). One that never ran a conversation here has no records to read.
+    usages: () => [...declared.keys()].map((id) => ({
+      id, up: () => running.has(id) && can(id, 'usage.limits'),
+      async spend(from = Date.now() - KEEP_DAYS * 24 * 3600 * 1000) {
+        if ((!running.has(id) && !records(id).length) || !can(id, 'usage.spend')) return [];
+        return slotsOf((await api(id).spend({ from })).rows);
+      },
+      async ask() {
+        const who = can(id, 'account') ? await api(id).account() : {};
+        return { account: who.signedIn === false ? '' : accountKey((who.email || who.name) && `${id} ${who.email || who.name}`), windows: can(id, 'usage.limits') ? (await api(id).limits()).windows : [] };
+      },
+    })),
+    onLimits(fn) { gotLimits = fn; },
     // A question on the side (/btw): { text }.
     async side(s, prompt, onText) { if (!mine(s) || s.closed) throw new Error('Reattach this conversation to ask about it'); needs(s, 'side'); return (await s.run.side({ prompt, ...(onText ? { onText } : {}) })).text; },
     // The name and folder of a conversation that was a session here, or null; whose a process is, by its environment.

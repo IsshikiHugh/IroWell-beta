@@ -1377,6 +1377,8 @@ main.usage-mode > :not(#usageView), main.skills-mode > :not(#skillsView), main.s
 .chart-svg .proj { fill: none; stroke: var(--c, var(--accent)); stroke-width: 1.25; stroke-dasharray: 5 4; opacity: .8; }
 .chart-svg .guide { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
 .chart-svg .dot { fill: var(--c, var(--accent)); stroke: var(--card); stroke-width: 2; }
+/* Why a card is empty, over the middle of its chart. */
+.chart-note { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: max-content; max-width: 80%; padding: 4px 12px; border-radius: 8px; background: var(--card); text-align: center; font-size: 12.5px; color: var(--muted); pointer-events: none; }
 .chart-tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
              box-shadow: 0 6px 18px rgba(0, 0, 0, .12); font-size: 12px; white-space: nowrap; }
 .chart-tip[hidden] { display: none; }
@@ -1413,7 +1415,7 @@ main.usage-mode > :not(#usageView), main.skills-mode > :not(#skillsView), main.s
 .week-day b { font-size: 11px; font-weight: 600; }
 .week-day span { font: 10px var(--mono); }
 .week-day.today { color: var(--accent); }
-.week-grid { flex: 1 1 0; min-height: 0; padding: 4px 0; }
+.week-grid { position: relative; flex: 1 1 0; min-height: 0; padding: 4px 0; }
 .week-hours { position: relative; flex: none; width: 36px; display: flex; flex-direction: column; }
 .week-hour { position: relative; flex: 1 1 0; }
 .week-hour span, .week-hour-end { position: absolute; right: 5px; top: 0; transform: translateY(-50%); font: 9.5px/1 var(--mono); color: var(--faint); white-space: nowrap; }

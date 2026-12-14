@@ -1,0 +1,185 @@
+// Plan usage and spend, kept the same way for every engine. An engine only answers two questions: how full the
+// limits of its plan are now (its windows), and what its work on this machine used (rows read off its own records).
+// The samples on the clock, the level on screen and the totals by half hour are made here, so the Usage page has one
+// kind of data to draw, whichever engine it is of.
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { olderReading, reading, weekForecast } from './shared.mjs';
+
+// What a machine keeps of its samples: the last KEEP_DAYS. client.mjs collects them on the computer it runs on and
+// keeps them there for good.
+export const KEEP_DAYS = 14;
+const KEEP = KEEP_DAYS * 24 * 3600 * 1000;
+const DAY_MIN = 24 * 60;
+
+// A level: { t, five, week }, the two limits a plan is shown by, each a reading ({ pct, resets, minutes? }) or null.
+// `five` is its short window (5 hours, unless `minutes` says otherwise), `week` its long one (7 days).
+// `windows`: an engine's, as in its contract ([{ used, resets?, minutes? }], the times in ms); of several of a kind the
+// shortest is shown, and the first of two as long. One that doesn't say how long it is goes by when it resets.
+export function levelOf(windows, t = Date.now()) {
+  const long = (w) => (w.minutes != null ? w.minutes > DAY_MIN : w.resets - t > DAY_MIN * 60e3);
+  const pick = (list, usual) => {
+    const w = list.reduce((a, b) => (a && (a.minutes ?? usual) <= (b.minutes ?? usual) ? a : b), null);
+    return w && reading({ pct: w.used, resets: w.resets != null ? new Date(w.resets).toISOString() : null, ...(w.minutes && w.minutes !== usual ? { minutes: w.minutes } : {}) });
+  };
+  return { t, five: pick(windows.filter((w) => !long(w)), 300), week: pick(windows.filter(long), 7 * DAY_MIN) };
+}
+// Whose usage it is, as the machines tell each other (the account itself is not passed on); '' when not known.
+export const accountKey = (...who) => (who.some(Boolean) ? createHash('sha1').update(who.map((x) => x || '').join('\n')).digest('hex').slice(0, 16) : '');
+
+// An older level: either limit's reading is older.
+const isOlder = (l, than) => olderReading(l.five, than?.five) || olderReading(l.week, than?.week);
+// (every interval Settings offers is a multiple of 5 minutes, and so is every sample on the clock)
+const onSlot = (t) => { const d = new Date(t); return d.getMinutes() % 5 === 0 && !d.getSeconds() && !d.getMilliseconds(); };
+
+// The samples and the level of one account of an engine. `file`: the samples, a line each; `write`: a whole file at
+// once; `off()`: this daemon must not write them (an update has begun: the new daemon keeps the history, one writer
+// only); `idle`: nothing is recorded (a test that brings its own history); `told(level)`: a newer level is here.
+export function usageStore({ file, write, off = () => false, idle = false, told, log }) {
+  const read = () => {
+    let lines = [];
+    try { lines = fs.readFileSync(file, 'utf8').split('\n'); } catch {}
+    const out = [];
+    for (const l of lines) { if (!l) continue; try { out.push(JSON.parse(l)); } catch {} } // (unreadable lines skipped)
+    return out;
+  };
+  const save = (samples) => write(file, samples.map((x) => JSON.stringify(x) + '\n').join(''));
+  let last = read().at(-1) || {}; // the newest sample on file
+  let level = last.t ? { t: last.t, five: last.five, week: last.week } : null;
+  const store = {
+    // The level on screen: the newest reading there is. Every change is told; nothing on the page polls.
+    level: () => level,
+    setLevel(l) {
+      if (!l || (!l.five && !l.week) || (level && (l.t <= level.t || isOlder(l, level)))) return;
+      level = { t: l.t, five: l.five, week: l.week };
+      told(level);
+    },
+    lastAt: () => last.t || 0,
+    record(l) {
+      if (idle || !l || (!l.five && !l.week) || l.t <= (last.t || 0) || isOlder(l, last)) return;
+      last = { t: l.t, five: l.five, week: l.week };
+      try { fs.appendFileSync(file, JSON.stringify(last) + '\n'); } catch {}
+    },
+    // The samples of the last `days` (at most KEEP_DAYS), only those on the clock: an older daemon still running its
+    // busy sessions (see "rolling updates") wrote one at every turn end, and those would show as stray points in the charts.
+    history(days) {
+      const cut = Date.now() - Math.min(KEEP_DAYS, days) * 24 * 3600 * 1000;
+      return read().filter((x) => x.t >= cut && onSlot(x.t));
+    },
+    forecast: () => weekForecast(read()),
+    // Samples another machine took (same account: its daemon asks on its own clock) for the slots this one has none
+    // for: asleep, off, or refused at the time. client.mjs carries them over (usageDump / usageMerge). Returns how many were new.
+    merge(samples) {
+      if (off() || !Array.isArray(samples)) return 0;
+      const now = Date.now(), all = read(), have = new Set(all.map((x) => x.t));
+      let added = 0;
+      for (const x of samples) {
+        if (!x || !Number.isFinite(x.t) || x.t > now || x.t < now - KEEP || !onSlot(x.t) || have.has(x.t)) continue;
+        const five = reading(x.five), week = reading(x.week);
+        if (!five && !week) continue;
+        all.push({ t: x.t, five, week });
+        have.add(x.t);
+        added++;
+      }
+      if (!added) return 0;
+      all.sort((a, b) => a.t - b.t);
+      save(all);
+      last = all[all.length - 1];
+      store.setLevel(last); // (when it is newer than the level on screen)
+      log(`usage: ${added} sample(s) from another machine`);
+      return added;
+    },
+    prune() {
+      if (off()) return;
+      const all = read(), keep = all.filter((x) => x.t >= Date.now() - KEEP);
+      if (keep.length < all.length) try { save(keep); } catch {}
+    },
+  };
+  return store;
+}
+
+// The totals of an engine's records on this machine by half hour: () => [[start of the half hour, $, input, cache,
+// output, unpriced], …] (those with any), oldest first. input: the tokens not cached; cache: those read from it and
+// written to it; unpriced: the tokens of models with no price here, which the $ leave out.
+// `files()`: the records, [path, its stat]; `read(path, rows)`: puts what each answer in one used in `rows` (a Map: the
+// answer's id -> [time, $, input, cache, output, unpriced]), throwing when it can't go on. A file is read again only when
+// it has changed, and an answer copied into another (a resumed or branched session) counts once. `days`: only the last so many.
+export const COST_SLOT = 30 * 60 * 1000;
+export function tally({ files, read, days = Infinity, log }) {
+  const cache = new Map(); // path -> { mtimeMs, size, rows }
+  const rowsOf = async (file, st) => {
+    const had = cache.get(file);
+    if (had && had.mtimeMs === st.mtimeMs && had.size === st.size) return had.rows;
+    const rows = new Map();
+    try { await read(file, rows); } catch (e) {
+      log('cost: cannot read', file, e.message);
+      return rows; // (what was read, not kept: the file is read again next time)
+    }
+    cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, rows });
+    return rows;
+  };
+  let run = null; // one scan at a time: a second caller waits for the one under way
+  return () => (run ||= (async () => {
+    const cut = Date.now() - days * 24 * 3600 * 1000;
+    const list = (await files()).filter(([, st]) => st.mtimeMs >= cut), seen = new Set(), slots = new Map();
+    for (const [file, st] of list) for (const [id, [t, ...v]] of await rowsOf(file, st)) {
+      if (t < cut || t > Date.now() || seen.has(id)) continue;
+      seen.add(id);
+      add(slots, t, v);
+    }
+    const listed = new Set(list.map(([f]) => f));
+    for (const f of cache.keys()) if (!listed.has(f)) cache.delete(f);
+    return total(slots);
+  })().finally(() => { run = null; }));
+}
+function add(slots, t, v) {
+  const at = Math.floor(t / COST_SLOT) * COST_SLOT, sum = slots.get(at) || slots.set(at, [0, 0, 0, 0, 0]).get(at);
+  for (let i = 0; i < 5; i++) sum[i] += v[i] || 0;
+}
+const total = (slots) => [...slots].filter(([, v]) => v.some((n) => n > 0)).map(([t, v]) => [t, ...v]).sort((a, b) => a[0] - b[0]);
+// The same totals of what an engine's contract gives (its op `spend`).
+export function slotsOf(rows) {
+  const slots = new Map();
+  for (const { at, tokens: { input, output, cached = 0, written = 0 }, cost } of rows) add(slots, at, [cost, input - cached - written, cached + written, output, cost == null ? input + output : 0]);
+  return total(slots);
+}
+
+// The usage of an engine other than Claude (whose own ways of asking are in daemon.mjs): `id`; `ask()`: { account: the
+// key of whose it is ('': not known), windows }; `up()`: whether it runs here, so that asking starts nothing; `spend()`:
+// the totals by half hour; `prices`: which price table made them. Each account's samples are in a file of their own, so
+// a login changed here leaves the other's alone; until the engine has said whose it is, it is the last one's.
+export function engineUsage({ id, dir, ask, up, spend, prices = '', gap, idle, told, log, ...files }) {
+  const name = new RegExp(`^usage-${id.replace(/[^\w-]/g, '\\$&')}-([0-9a-f]{16}|none)\\.jsonl$`);
+  const age = (f) => { try { return fs.statSync(`${dir}/${f}`).mtimeMs; } catch { return 0; } };
+  const known = () => { try { return fs.readdirSync(dir).filter((f) => name.test(f)).sort((a, b) => age(b) - age(a)); } catch { return []; } };
+  const open = (account) => usageStore({ file: `${dir}/usage-${id}-${account || 'none'}.jsonl`, idle, log, ...files, told: (level) => told(me.account, level) });
+  const was = name.exec(known()[0] || '')?.[1];
+  let asking = null, askedAt = 0;
+  const me = {
+    id, prices, spend, account: was && was !== 'none' ? was : '', store: null,
+    // A reading as the engine reports it (asked, or by itself). `account`: undefined when it doesn't say.
+    got({ account = me.account, windows }) {
+      if (account !== me.account) {
+        me.account = account;
+        me.store = open(account);
+        told(account, me.store.level());
+      }
+      me.store.setLevel(levelOf(windows));
+    },
+    // Asked at most once per `gap`, whoever asks; the answer is told when it is news.
+    ask(least = gap) {
+      if (asking || Date.now() - askedAt < least) return asking || Promise.resolve();
+      askedAt = Date.now();
+      return (asking = Promise.resolve().then(ask).then(me.got).catch((e) => log(`usage of ${id}:`, e.message)).finally(() => { asking = null; }));
+    },
+    // One sample per interval, on the local clock (as Claude's: daemon.mjs, sampleUsage). Only while the engine runs.
+    async sample(slot) {
+      if (idle || !up() || me.store.lastAt() >= slot) return;
+      await me.ask(Math.min(gap, Date.now() - slot));
+      const l = me.store.level();
+      if (l && l.t >= slot) me.store.record({ ...l, t: slot });
+    },
+  };
+  me.store = open(me.account);
+  return me;
+}

@@ -85,7 +85,7 @@ export function openSettings(ctx) {
         return saveDefault('mode')(v);
       })), group('Claude features'),
       link('Output style', 'Shared with Claude Code on this host', 'Open', ctx.openStyles),
-      row('Sampling interval', 'Record Claude subscription usage on this host, whether the page is open or not',
+      row('Sampling interval', 'How often plan usage is recorded on this host (every engine’s), whether the page is open or not',
         select('sampling', st.intervals.map(m => [String(m), m === 60 ? 'Every hour' : `Every ${m} minutes`]), String(st.usageInterval), v => save({ usageInterval: Number(v) }))));
   }
   async function codex(pane) {

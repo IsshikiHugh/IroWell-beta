@@ -1,4 +1,4 @@
-import { h, esc, fmtK, markdown, toggleLog, toolCard, highlight, langOf, relPath, ago, imeKey, windowNow, noFiveHour, limitLevel } from './render.js';
+import { h, esc, fmtK, markdown, toggleLog, toolCard, highlight, langOf, relPath, ago, imeKey, windowMs, windowName, windowNow, lacksLimit, limitLevel } from './render.js';
 import { usagePanel, contextPanel } from './panels.js';
 import { enhanceSelect } from './dropdown.js';
 import { createResources } from './resources.js';
@@ -166,7 +166,7 @@ const codexControls = createCodexControls({ call, session: () => ({ s: sessions[
   defaults: () => appSettings?.codexDefaults || {}, mount: (el) => $('sb-ctx').before(el), redraw: () => renderControls(), openModal, onClose: fn => { onModalClose = fn; }, ask, modeView, modeItem });
 // The engines that follow the contract (server/engines): what they can do, and the controls drawn from it.
 const engines = createEngines({ call, open: () => ({ s: sessions[current], sid: current }), defaults: (id) => appSettings?.engineDefaults?.[id] || {}, mount: (el) => $('sb-ctx').before(el),
-  changed: () => { renderControls(); if (sessions[current]?.draft && !sessions[current].pending) renderFeed(); }, ask, toast, modeView, modeItem });
+  changed: () => { renderControls(); if (sessions[current]?.draft && !sessions[current].pending) renderFeed(); usageEngines(); }, ask, toast, modeView, modeItem });
 // Every engine a session can start on, and what the page calls it.
 const engineList = () => [{ id: 'claude', label: 'Claude Code', vendor: 'Anthropic' }, { id: 'codex', label: 'Codex (GPT)', vendor: 'OpenAI' }, ...engines.list];
 // The folder remembers the draft's engine, and the draft takes that engine's defaults.
@@ -279,7 +279,6 @@ function onStream(d) {
     // Getting to the server (connecting, reconnecting, or an install or update under way): the logo turns. Not when
     // it waits for you (no server picked, the server stopped, IroWell to install).
     brandLogo.hold('connect', !!d.target && (!!d.deploying || (!d.up && !d.stopped && d.deploy !== 'install')));
-    if (d.up && !was) codexLimitsRead = null;
     setConn(d.up, !d.target ? 'no server picked' : d.deploying ? doing : d.up ? d.host : d.stopped ? `server stopped on ${d.host}` : d.deploy === 'install' ? `IroWell is not on ${d.host} yet` : `reconnecting to ${d.host}…`, d.error, d);
     // No server yet: the picker, which can't be dismissed until one is picked.
     if (!d.target && !pickerOpen()?.dataset.required) pickServer(true);
@@ -300,20 +299,12 @@ function onStream(d) {
     if (d.op === 'act' || d.op === 'tick' || d.op === 'tasks') onActivity(d);
     else if (d.op === 'folders') { setFolders(d.folders); renderList(); }
     else if (d.op === 'leftRunning') { leftPushes++; gotLeftRunning(d.list); }
-    else if (d.op === 'limits') gotLimits(d.limits);
+    else if (d.op === 'limits') gotLimits(d.limits, d.engine, d.other);
     else if (d.op === 'usageSync') gotUsageSync(d.sync);
     else if (d.op === 'settings') gotSettings(d.settings);
     else if (d.op === 'btw' || d.op === 'btw-done') btwPartial(d);
     else if (d.op === 'login') loginEnded(d);
-    else if (d.op?.startsWith('codex-')) {
-      if (d.op === 'codex-limits' || d.op === 'codex-account' || d.op === 'codex-login') {
-        codexLimitsRead = null;
-        codexLimits = d.limits || null;
-        renderUsageCard();
-        redrawCodexUsage?.();
-      }
-      codexControls.onPartial(d);
-    }
+    else if (d.op?.startsWith('codex-')) codexControls.onPartial(d);
     else if (d.op === 'shell' || d.op === 'shells') shell.onPartial(d);
     else if (d.op === 'progress') progress.onPartial(d);
     else if (d.op === 'todo') todo.onPartial(d);
@@ -343,8 +334,7 @@ function setConn(up, text, error, t = {}) {
   const was = connected;
   connected = up;
   if (up && !was && current && sessions[current]?.dormant) loadTranscript(current); // asked for before the connection was up
-  if (up && !was && !$('usageView').hidden && !redrawUsagePage) showUsagePage({ quiet: true, provider: usagePageProvider }); // (opened before it was)
-  if (up && !was && usageProvider === 'codex') loadCodexLimits();
+  if (up && !was && !$('usageView').hidden && !redrawUsagePage) showUsagePage({ quiet: true }); // (opened before it was)
   const c = $('conn');
   c.innerHTML = '';
   // One line under the name: the dot and the server (cut short when it does not fit), then the buttons.
@@ -471,7 +461,7 @@ function forgetServer() {
   current = null; restoreSid = null; restoreClaude = null; wantNonce = null; wantDraft = null;
   lastSeq = 0; folders = null; foldersGen++; remoteHome = null; skew = 0;
   modelList = []; defaultModel = ''; modelsAsked = null; $('model').length = 1; appSettings = null;
-  lastLimits = null; lastLimitsAt = 0; lastForecast = null; codexLimits = null; codexLimitsRead = null;
+  levels.clear();
   // Forward mode is the old server's: until the new one says otherwise (loadForward), none. Kept, the page stayed
   // dimmed over a server that never came up.
   forward = null;
@@ -1096,7 +1086,7 @@ function gotSettings(st) {
   if (sessions[current]?.draft) renderControls();
   // Its charts follow the sampling interval. On a fresh page the usage page may be drawn before the
   // settings arrive: it then assumed 30 minutes.
-  if ((interval || 30) !== st.usageInterval && !$('usageView').hidden) showUsagePage({ quiet: true, provider: usagePageProvider });
+  if ((interval || 30) !== st.usageInterval && !$('usageView').hidden) showUsagePage({ quiet: true });
 }
 // Where Settings has no default, the terminal's: the draft's folder's settings.json permissions.defaultMode and effortLevel.
 function askClaudeDefaults(d) {
@@ -2118,59 +2108,33 @@ function usageMeter(el, label, pct, extra, title, elapsed, level) {
   el.append(top, bar, time);
   el.title = [title, extra && `resets in ${extra}`].filter(Boolean).join('\n');
 }
-const USAGE_PROVIDER_KEY = 'iro-usage-provider';
-let usageProvider = localStorage.getItem(USAGE_PROVIDER_KEY) === 'codex' ? 'codex' : 'claude';
-let usagePageProvider = usageProvider;
-let codexLimits = null, codexLimitsRead = null;
-function loadCodexLimits() {
-  if (codexLimitsRead || !connected) return;
-  const read = call('codexLimits', {}, { quiet: true });
-  codexLimitsRead = read;
-  read.then(limits => {
-    if (codexLimitsRead !== read) return;
-    codexLimits = limits;
-    renderUsageCard();
-    redrawCodexUsage?.();
-  });
+// Plan limits are per engine and account, not per session: the server keeps one level of each and pushes every newer
+// one (a session finishing a turn, its samples). `levels`: engine -> { limits: { five, week } as ./render.js reads
+// them, at: the server's time of it, forecast: usageForecast's { week }, where the weekly level is heading }.
+const levels = new Map();
+const levelOf = (engine = 'claude') => levels.get(engine) || levels.set(engine, { limits: null, at: 0, forecast: null }).get(engine);
+// The engine whose usage the card and the Usage page show: picked on the page, kept in this browser.
+const USAGE_ENGINE_KEY = 'iro-usage-provider';
+let usageEngine = localStorage.getItem(USAGE_ENGINE_KEY) || 'claude';
+// The engines of this server are known (or others than before): one that isn't there gives way to Claude.
+function usageEngines() {
+  const tabs = $('usageProvider').childElementCount;
+  if (!$('usageView').hidden) { drawUsageTabs(); if ($('usageProvider').childElementCount !== tabs) redrawUsagePage?.(); }
+  if (engineList().some((e) => e.id === usageEngine)) return renderUsageCard();
+  if ($('usageView').hidden) { usageEngine = 'claude'; renderUsageCard(); loadLimits(); } else showUsagePage({ quiet: true, engine: 'claude' });
 }
-const FIVE_MS = 5 * 3600e3, WEEK_MS = 7 * 86400e3;
+const usageLabel = (id) => ({ claude: 'Claude', codex: 'Codex' })[id] || engineList().find((e) => e.id === id)?.label || id;
 function renderUsageCard() {
-  const codex = usageProvider === 'codex';
-  $('usageBtn').querySelector('.uc-head > span').textContent = codex ? 'Codex usage' : 'Claude usage';
-  if (codex) {
-    if (!codexLimits) loadCodexLimits();
-    const limits = codexLimits?.rateLimitsByLimitId?.codex || codexLimits?.rateLimits;
-    const windows = [limits?.primary, limits?.secondary].filter(w => w && Number.isFinite(w.usedPercent));
-    for (const [index, id] of ['sb-5h', 'sb-7d'].entries()) {
-      const el = $(id), window = windows[index];
-      el.hidden = index > 0 && !window;
-      if (!window) {
-        el.className = 'uc-meter';
-        el.textContent = 'Provider and account';
-        el.title = '';
-        continue;
-      }
-      const minutes = window.windowDurationMins;
-      const label = minutes === 10080 ? 'Weekly' : minutes >= 60 && minutes % 60 === 0 ? minutes / 60 + '-hour window'
-        : minutes ? minutes + '-minute window' : index ? 'Secondary limit' : 'Primary limit';
-      const duration = minutes * 60_000;
-      const reset = Number.isFinite(window.resetsAt) ? new Date(window.resetsAt * 1000) : null;
-      const w = windowNow({ pct: window.usedPercent, resets: reset }, clockNow);
-      usageMeter(el, label, w.pct, countdown(w.resets, duration >= WEEK_MS), label,
-        duration ? windowElapsed(w.resets, duration) : null, limitLevel(w, duration, { now: clockNow }));
-    }
-    return;
-  }
-  $('sb-7d').hidden = false;
-  const limits = lastLimits;
+  $('usageBtn').querySelector('.uc-head > span').textContent = `${usageLabel(usageEngine)} usage`;
+  const { limits, forecast } = levelOf(usageEngine);
   // (a window whose reset time has passed is over: nothing used in it yet, until a new number arrives)
-  const five = windowNow(limits?.five, clockNow), week = windowNow(limits?.week, clockNow);
-  // A plan with no 5-hour limit (the API gives the weekly one alone): its row is left out.
-  $('sb-5h').hidden = noFiveHour(limits);
-  usageMeter($('sb-5h'), '5-hour window', five?.pct, countdown(five?.resets, false), '5-hour limit', windowElapsed(five?.resets, FIVE_MS),
-    limitLevel(five, FIVE_MS, { now: clockNow }));
-  usageMeter($('sb-7d'), 'Weekly', week?.pct, countdown(week?.resets, true), 'weekly limit', windowElapsed(week?.resets, WEEK_MS),
-    limitLevel(week, WEEK_MS, { forecast: lastForecast?.week, now: clockNow }));
+  for (const [id, key] of [['sb-5h', 'five'], ['sb-7d', 'week']]) {
+    const w = windowNow(limits?.[key], clockNow), ms = windowMs(limits?.[key], key), name = windowName(limits?.[key], key);
+    // (a plan with one limit alone: the other's row is left out)
+    $(id).hidden = lacksLimit(limits, key);
+    usageMeter($(id), name.short, w?.pct, countdown(w?.resets, key === 'week'), name.limit, windowElapsed(w?.resets, ms),
+      limitLevel(w, ms, { forecast: key === 'week' ? forecast?.week : null, now: clockNow }));
+  }
 }
 function miniMeter(el, label, pct, extra, title) {
   el.innerHTML = '';
@@ -2271,25 +2235,25 @@ function toast(text, anchor) {
   setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 250); }, 1400);
 }
 
-// Plan limits are per account, not per session: the server keeps one level and pushes every newer
-// one (a session finishing a turn, its samples). The page also asks every 5 minutes while in view,
-// and on coming back to it; the server checks the usage API at most once per 5 minutes.
-let lastLimits = null, lastLimitsAt = 0;
-let lastForecast = null; // usageForecast's { week }: where the weekly level is heading, for the card's colour
+// The page also asks for the level every 5 minutes while in view, and on coming back to it; the server asks the
+// engine at most once per 5 minutes. (`levels`: above, at the usage card)
 let redrawUsagePage = null; // set while the plan usage page is open
-function gotLimits(l) {
-  if (!l || l.t <= lastLimitsAt) return;
-  lastLimits = l; lastLimitsAt = l.t;
+// `other`: of another account than the one shown, so it takes its place whenever it was read.
+function gotLimits(l, engine = 'claude', other = false) {
+  const now = levelOf(engine);
+  if (!other && (!l || l.t <= now.at)) return;
+  now.limits = l; now.at = l?.t || 0;
+  if (engine !== usageEngine) return;
   renderUsageCard();
   redrawUsagePage?.();
 }
-async function loadLimits() {
-  call('usageForecast', { cached: true }, { quiet: true }).then((f) => { if (f) { lastForecast = f; renderUsageCard(); } });
-  gotLimits(await call('limits', {}, { quiet: true }));
+async function loadLimits(engine = usageEngine) {
+  call('usageForecast', { engine, cached: true }, { quiet: true }).then((f) => { if (f) { levelOf(engine).forecast = f; renderUsageCard(); } });
+  gotLimits(await call('limits', { engine }, { quiet: true }), engine);
 }
 const STALE_LIMITS = 5 * 60000;
-// (lastLimitsAt is a server's time: the reading's)
-const comeBack = () => { if (connected && document.visibilityState === 'visible' && Date.now() - skew - lastLimitsAt > STALE_LIMITS) loadLimits(); };
+// (`at` is a server's time: the reading's)
+const comeBack = () => { if (connected && document.visibilityState === 'visible' && Date.now() - skew - levelOf(usageEngine).at > STALE_LIMITS) loadLimits(); };
 document.addEventListener('visibilitychange', comeBack);
 document.addEventListener('visibilitychange', () => { if (connected && document.visibilityState === 'visible') loadOverview(); }); // (not polled while hidden)
 // While the page is in view, a new reading every 5 minutes: keeps the numbers and the reset times right.
@@ -3849,8 +3813,8 @@ async function openHistory(dir) {
 function showPage(name) {
   if (name) closeBtw();
   const usage = name === 'usage';
-  if (!usage) { redrawUsagePage = null; redrawCodexUsage = null; stopUsageWait(); }
-  brandLogo.hold('sync', usage && usageSyncing && $('usageAccount').hidden);
+  if (!usage) { redrawUsagePage = null; stopUsageWait(); }
+  brandLogo.hold('sync', usage && usageSyncing);
   document.querySelector('main').classList.toggle('usage-mode', usage);
   $('usageView').hidden = !usage;
   $('usageBtn').classList.toggle('on', usage);
@@ -3863,7 +3827,6 @@ function showPage(name) {
 }
 
 let usagePos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: 'week' }; // how far back each card is paged with its ‹ › (0: the latest); Daily peek's view
-let redrawCodexUsage = null;
 // While the usage page has nothing to draw, the logo turns, large, in its middle, and the sidebar's with it.
 let usageWait = null;
 function stopUsageWait() {
@@ -3881,59 +3844,33 @@ function startUsageWait() {
   return usageWait;
 }
 // `quiet` (opened by itself, on a fresh page): no alert, and nothing asked until the server is connected.
-async function showUsagePage({ quiet = false, provider = usageProvider } = {}) {
-  usagePageProvider = provider;
-  const codex = provider === 'codex';
-  for (const button of $('usageProvider').querySelectorAll('button')) {
-    const selected = button.dataset.engine === provider;
-    button.classList.toggle('active', selected);
-    button.setAttribute('aria-pressed', String(selected));
+// `engine`: whose usage (else the one shown last). Every engine's is loaded and drawn the same way, below.
+async function showUsagePage({ quiet = false, engine = usageEngine } = {}) {
+  if (engine !== usageEngine) {
+    usageEngine = engine;
+    localStorage.setItem(USAGE_ENGINE_KEY, engine);
+    renderUsageCard();
   }
-  $('usageTitle').textContent = codex ? 'Codex Usage Analysis' : 'Usage Analysis';
-  $('usageAccount').hidden = !codex;
-  $('usageSync').hidden = codex;
-  redrawUsagePage = redrawCodexUsage = null;
+  if (connected) loadLimits(engine); // (the one on file may be an old sample; the server asks the engine at most once per 5 minutes)
+  drawUsageTabs();
+  redrawUsagePage = null;
   stopUsageWait();
   showPage('usage');
   usagePos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: usagePos.peek }; // (the view stays as it was left)
-  if (codex) {
-    const wait = startUsageWait();
-    let result;
-    const draw = () => {
-      if (result === undefined) return;
-      const bucket = codexLimits?.rateLimitsByLimitId?.codex || codexLimits?.rateLimits;
-      const live = { t: Date.now() };
-      for (const window of [bucket?.primary, bucket?.secondary]) {
-        if (!Number.isFinite(window?.usedPercent)) continue;
-        const key = { 300: 'five', 10080: 'week' }[window.windowDurationMins];
-        if (key) live[key] = { pct: window.usedPercent, resets: Number.isFinite(window.resetsAt) ? window.resetsAt * 1000 : null };
-      }
-      $('usageBody').replaceChildren(usagePage([], { codex: result || {}, live, cost: result?.cost, pos: usagePos }));
-    };
-    redrawCodexUsage = draw;
-    loadCodexLimits();
-    const usage = await call('codexTokenUsage', {}, { quiet });
-    if (redrawCodexUsage !== draw) return;
-    stopUsageWait();
-    await wait.settled();
-    if (redrawCodexUsage !== draw) return;
-    result = usage ?? null;
-    draw();
-    return;
-  }
   // At once, what this browser drew last time for this server; then what the client has on file (as of
   // its last round of the account's machines, so close to now); then the fresh samples, and after them
   // the fresh cost (one round of the machines at a time), each drawn over the one before: nothing older
   // ever replaces something fresher. (All the client keeps, for good: the cards page back through it; a daemon
   // answering itself has its last 14 days.) What the
   // work cost comes again as the level moves; a server from before the command draws the week bare.
-  const kept = keptUsage();
+  const kept = keptUsage(engine);
   let samples = kept?.samples || null, forecast = kept?.forecast || null, cost = kept?.cost || null;
   let fresh = false, costFresh = false, costAt = 0;
   // Nothing to draw yet: the logo turns until there is. What comes mid-turn is drawn as the turn ends (the
   // latest by then): the logo never stops half way.
   let wait = samples ? null : startUsageWait(), ending = false;
-  const paint = () => $('usageBody').replaceChildren(usagePage(samples, { forecast, live: lastLimits, cost, interval: appSettings?.usageInterval || 30, pos: usagePos }));
+  const lacks = () => ({ limits: engines.missing(engine, 'usage.limits'), spend: engines.missing(engine, 'usage.spend') });
+  const paint = () => $('usageBody').replaceChildren(usagePage(samples, { forecast, live: levelOf(engine).limits, cost, lacks: lacks(), interval: appSettings?.usageInterval || 30, pos: usagePos }));
   const draw = () => {
     if (!samples) return;
     if (!wait) return paint();
@@ -3946,50 +3883,50 @@ async function showUsagePage({ quiet = false, provider = usageProvider } = {}) {
   const priced = async () => {
     if (!fresh || Date.now() - costAt < 60 * 1000) return;
     costAt = Date.now();
-    const out = await post('usageCost', { days: 35 }).catch(() => null);
-    if (out?.data && open()) { cost = out.data; costFresh = true; keepUsage({ samples, forecast, cost }); draw(); }
+    const out = await post('usageCost', { engine, days: 35 }).catch(() => null);
+    if (out?.data && open()) { cost = out.data; costFresh = true; keepUsage(engine, { samples, forecast, cost }); draw(); }
   };
   const redraw = () => { draw(); priced(); };
   redrawUsagePage = redraw;
   draw();
   // (A client from before `cached` answers it only after its round: by then the fresh answer is in, and
   // its cost is not asked for twice at once.)
-  call('usageHistory', { days: 35, all: true, cached: true }, { quiet: true }).then(async (s) => {
+  call('usageHistory', { engine, days: 35, all: true, cached: true }, { quiet: true }).then(async (s) => {
     if (fresh || !s?.length) return;
-    const f = await call('usageForecast', { cached: true }, { quiet: true });
+    const f = await call('usageForecast', { engine, cached: true }, { quiet: true });
     if (open() && !fresh) { samples = s; forecast = f; draw(); }
-    const c = fresh ? null : await post('usageCost', { days: 35, cached: true }).catch(() => null);
+    const c = fresh ? null : await post('usageCost', { engine, days: 35, cached: true }).catch(() => null);
     if (open() && c?.data && !costFresh) { cost = c.data; draw(); }
   });
-  const [s, f] = await Promise.all([call('usageHistory', { days: 35, all: true }, { quiet }), call('usageForecast', {}, { quiet: true })]);
+  const [s, f] = await Promise.all([call('usageHistory', { engine, days: 35, all: true }, { quiet }), call('usageForecast', { engine }, { quiet: true })]);
   if (!open()) return;
   // Not connected yet (a fresh page): the page opens again once it is (see the connection's handler).
   if (!s) { redrawUsagePage = null; return; }
   samples = s; forecast = f; fresh = true;
-  keepUsage({ samples, forecast, cost });
+  keepUsage(engine, { samples, forecast, cost });
   redraw();
 }
-// The usage page as this browser drew it last, for the server it was on: drawn at once on opening. Its last
+// The usage page as this browser drew it last, for the server it was on, by engine: drawn at once on opening. Its last
 // 35 days only (the history grows for good, browser storage is small): the rest comes with the client's answer.
 const USAGE_KEPT = 'iro-usage-page';
-function keptUsage() {
-  try { const k = JSON.parse(localStorage.getItem(USAGE_KEPT) || 'null'); return k?.server === serverId ? k : null; } catch { return null; }
-}
-function keepUsage({ samples, forecast, cost }) {
-  const cut = Date.now() - 35 * 24 * 3600 * 1000;
-  try { localStorage.setItem(USAGE_KEPT, JSON.stringify({ server: serverId, samples: samples?.filter((x) => x.t >= cut), forecast, cost: cost?.filter((r) => r[0] >= cut) })); } catch {}
+const keptPages = () => { try { const k = JSON.parse(localStorage.getItem(USAGE_KEPT) || 'null'); return k?.server === serverId && k.engines || {}; } catch { return {}; } };
+const keptUsage = (engine) => keptPages()[engine] || null;
+function keepUsage(engine, { samples, forecast, cost }) {
+  const cut = Date.now() - 35 * 24 * 3600 * 1000, page = { samples: samples?.filter((x) => x.t >= cut), forecast, cost: cost?.filter((r) => r[0] >= cut) };
+  try { localStorage.setItem(USAGE_KEPT, JSON.stringify({ server: serverId, engines: { ...keptPages(), [engine]: page } })); } catch {}
 }
 $('usageBtn').onclick = () => (!$('usageView').hidden ? showPage(null) : showUsagePage());
-for (const button of $('usageProvider').querySelectorAll('button')) {
-  button.onclick = () => {
-    if (button.dataset.engine === usageProvider && button.dataset.engine === usagePageProvider) return;
-    usageProvider = button.dataset.engine;
-    localStorage.setItem(USAGE_PROVIDER_KEY, usageProvider);
-    renderUsageCard();
-    showUsagePage();
-  };
+// A tab per engine this server runs.
+function drawUsageTabs() {
+  $('usageProvider').replaceChildren(...engineList().map(({ id }) => {
+    const b = h('button', id === usageEngine ? 'active' : null, usageLabel(id));
+    b.type = 'button';
+    b.dataset.engine = id;
+    b.setAttribute('aria-pressed', String(id === usageEngine));
+    b.onclick = () => { if (id !== usageEngine) showUsagePage({ engine: id }); };
+    return b;
+  }));
 }
-$('usageAccount').onclick = () => codexControls.showAccount();
 // The sync bar beside the page's title: the round of questions the client has out to the account's
 // machines (their samples and costs read, the samples one missed copied to it), as far as the data of
 // their answers has arrived, and in its tooltip who hasn't answered yet. `s`: null when no round is under
@@ -3998,7 +3935,7 @@ function gotUsageSync(s) {
   const el = $('usageSync');
   el.classList.toggle('on', !!s);
   usageSyncing = !!s;
-  brandLogo.hold('sync', usageSyncing && !el.hidden && !$('usageView').hidden); // (the logo turns while the bar is seen moving)
+  brandLogo.hold('sync', usageSyncing && !$('usageView').hidden); // (the logo turns while the bar is seen moving)
   el.title = s?.waiting.length ? `Waiting for ${s.waiting.join(', ')}` : '';
   if (!s) return;
   const top = h('span', 'uc-top');
@@ -4587,7 +4524,7 @@ function loginEnded(d) { loginView?.ended(d); }
 async function panelModal(title, type, draw) {
   // (each asks the running session: a draft or a detached one has none to ask, and the dialog only flashed open)
   if (!alive(sessions[current]) || sessions[current]?.draft) {
-    if (type === 'usage') return showUsagePage(); // (the plan's usage needs no session)
+    if (type === 'usage') return showUsagePage({ engine: sessions[current]?.engine }); // (the plan's usage needs no session)
     return void tell(`${title} needs a running session: send a message first`);
   }
   const body = openModal(title);
@@ -4595,7 +4532,7 @@ async function panelModal(title, type, draw) {
   const data = await call(type, { sid: current });
   if (data) body.replaceChildren(draw(data)); else if (body.isConnected) closeModal();
 }
-function showUsage() { if (sessions[current]?.engine === 'codex') return showUsagePage({ provider: 'codex' }); return panelModal('Usage', 'usage', (u) => usagePanel(u, { forecast: lastForecast?.week })); }
+function showUsage() { return panelModal('Usage', 'usage', (u) => usagePanel(u, { forecast: levelOf(sessions[current]?.engine).forecast?.week })); }
 function showContext() {
   const s = sessions[current];
   if (!engines.has(s)) return panelModal('Context window', 'context', contextPanel);

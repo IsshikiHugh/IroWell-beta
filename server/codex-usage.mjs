@@ -1,9 +1,12 @@
+// What Codex's work costs, read off its own records (the rollouts under the Codex home).
+import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream';
 import * as zlib from 'node:zlib';
+import { tally } from './usage.mjs';
 
 // OpenAI Standard USD per million tokens, checked 2026-12-11.
 // https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true
@@ -27,94 +30,75 @@ const prices = new Map(Object.entries({
   'gpt-5.2': [1.75, 0.175, 14],
 }));
 
-const day = 24 * 60 * 60 * 1000;
-const halfHour = 30 * 60 * 1000;
+// What the answers of one rollout used, put in `rows` as a tally wants them (./usage.mjs): the answer's key ->
+// [time, $, input, cache, output, unpriced, model].
+async function read(file, rows) {
+  const decoder = file.endsWith('.zst') ? zlib.createZstdDecompress() : null;
+  const source = createReadStream(file);
+  const input = decoder ? pipeline(source, decoder, () => {}) : source;
+  let model = '', provider = '', previous;
+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+    if (!line.includes('"token_count"') && !line.includes('"turn_context"') && !line.includes('"session_meta"')) continue;
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    const p = row?.payload;
+    if (row?.type === 'session_meta') provider = p?.model_provider?.toLowerCase() || '';
+    if (row?.type === 'turn_context') model = p?.model || '';
+    if (row?.type !== 'event_msg' || p?.type !== 'token_count') continue;
+    const info = p.info, usage = info?.last_token_usage;
+    if (!usage) continue;
+    // Limit updates can repeat the last sample. Forks can also replay the same log records (the same key).
+    const total = info.total_token_usage?.total_tokens;
+    if (total != null && previous === total) continue;
+    previous = total;
+    const time = Date.parse(row.timestamp);
+    if (!Number.isFinite(time)) continue;
 
-export async function codexTokenUsage(home, now = Date.now()) {
-  const periods = [7, 30].map(days => ({
-    days, input: 0, cached: 0, written: 0, output: 0, usd: null, unpriced: 0,
-  }));
-  const seen = new Set();
-  const slots = new Map();
-  let incomplete = false;
-
-  async function readRollout(file) {
-    const decoder = file.endsWith('.zst') ? zlib.createZstdDecompress() : null;
-    const source = createReadStream(file);
-    const input = decoder ? pipeline(source, decoder, () => {}) : source;
-    let model = '', provider = '', previous;
-    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-      if (!line.includes('"token_count"') && !line.includes('"turn_context"') && !line.includes('"session_meta"')) continue;
-      let row;
-      try { row = JSON.parse(line); } catch { continue; }
-      const p = row?.payload;
-      if (row?.type === 'session_meta') provider = p?.model_provider?.toLowerCase() || '';
-      if (row?.type === 'turn_context') model = p?.model || '';
-      if (row?.type !== 'event_msg' || p?.type !== 'token_count') continue;
-      const info = p.info, usage = info?.last_token_usage;
-      if (!usage) continue;
-      // Limit updates can repeat the last sample. Forks can also replay the same log records.
-      const total = info.total_token_usage?.total_tokens;
-      if (total != null && previous === total) continue;
-      previous = total;
-      const time = Date.parse(row.timestamp);
-      if (!Number.isFinite(time) || time > now) continue;
-      const key = JSON.stringify([row.timestamp, total, usage]);
-      if (seen.has(key)) continue;
-      seen.add(key);
-
-      // Provider output already includes reasoning tokens. The rollout flag describes
-      // context accounting, not whether reasoning is included in billable output.
-      const { input_tokens: input = 0, cached_input_tokens: cached = 0, cache_write_input_tokens: written = 0,
-        output_tokens: output = 0 } = usage;
-      const tokens = input + output;
-      if (!tokens) continue;
-      const modelId = model.replace(/-\d{4}-\d{2}-\d{2}$/, '');
-      const rate = provider === 'openai' && prices.get(modelId === 'gpt-5.6' ? 'gpt-5.6-sol' : modelId);
-      let usd = null;
-      if (rate && (!written || rate[3])) {
-        const [inputRate, cacheRate, outputRate, writeRate = 0, long = Infinity] = rate;
-        const inputCost = (input - cached - written) * inputRate + cached * cacheRate + written * writeRate;
-        usd = (input > long ? inputCost * 2 + output * outputRate * 1.5 : inputCost + output * outputRate) / 1e6;
-      }
-      const start = Math.floor(time / halfHour) * halfHour;
-      const slot = slots.get(start) || [start, 0, 0, 0, 0, 0];
-      slot[1] += usd ?? 0;
-      slot[2] += input - cached - written;
-      slot[3] += cached + written;
-      slot[4] += output;
-      if (usd === null) slot[5] += tokens;
-      slots.set(start, slot);
-      for (const period of periods) {
-        if (time < now - period.days * day) continue;
-        period.input += input - cached - written;
-        period.cached += cached;
-        period.written += written;
-        period.output += output;
-        if (usd === null) period.unpriced += tokens;
-        else period.usd = (period.usd ?? 0) + usd;
-      }
+    // Provider output already includes reasoning tokens. The rollout flag describes
+    // context accounting, not whether reasoning is included in billable output.
+    const { input_tokens: input = 0, cached_input_tokens: cached = 0, cache_write_input_tokens: written = 0,
+      output_tokens: output = 0 } = usage;
+    const tokens = input + output;
+    if (!tokens) continue;
+    const modelId = model.replace(/-\d{4}-\d{2}-\d{2}$/, '');
+    const rate = provider === 'openai' && prices.get(modelId === 'gpt-5.6' ? 'gpt-5.6-sol' : modelId);
+    let usd = null;
+    if (rate && (!written || rate[3])) {
+      const [inputRate, cacheRate, outputRate, writeRate = 0, long = Infinity] = rate;
+      const inputCost = (input - cached - written) * inputRate + cached * cacheRate + written * writeRate;
+      usd = (input > long ? inputCost * 2 + output * outputRate * 1.5 : inputCost + output * outputRate) / 1e6;
     }
+    rows.set(JSON.stringify([row.timestamp, total, usage]), [time, usd ?? 0, input - cached - written, cached + written, output, usd === null ? tokens : 0, model]);
   }
+}
 
-  async function scan(dir, root = false) {
-    let entries;
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch (e) {
-      if (!root || e.code !== 'ENOENT') incomplete = true;
-      return;
-    }
+// Every rollout under the Codex home, archived ones too, as [path, its stat].
+async function files(home) {
+  const out = [];
+  async function scan(dir) {
+    let entries = [];
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch {}
     for (const entry of entries) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) await scan(file);
-      else if (entry.isFile() && /^rollout-.*\.jsonl(?:\.zst)?$/.test(entry.name)) {
-        try { await readRollout(file); } catch { incomplete = true; }
-      }
+      else if (entry.isFile() && /^rollout-.*\.jsonl(?:\.zst)?$/.test(entry.name)) try { out.push([file, await stat(file)]); } catch {}
     }
   }
+  await scan(path.join(home, 'sessions'));
+  await scan(path.join(home, 'archived_sessions'));
+  return out;
+}
 
-  await scan(path.join(home, 'sessions'), true);
-  await scan(path.join(home, 'archived_sessions'), true);
-  return { periods, cost: [...slots.values()].sort((a, b) => a[0] - b[0]), incomplete };
+export const codexSpend = (home, log) => tally({ files: () => files(home), read, log });
+export const CODEX_PRICES = createHash('sha1').update(JSON.stringify([...prices])).digest('hex').slice(0, 12);
+// What conversations used in all (their own rollouts), by model: [{ model, input, cache, output, cost: null when not priced }].
+export async function codexModelUsage(home, threadIds) {
+  const rows = new Map(), models = new Map();
+  for (const [file] of await files(home)) if (threadIds.some((id) => path.basename(file).includes(id))) await read(file, rows);
+  for (const [, usd, input, cache, output, unpriced, model] of rows.values()) {
+    const m = models.get(model) || models.set(model, { model, input: 0, cache: 0, output: 0, cost: 0 }).get(model);
+    m.input += input; m.cache += cache; m.output += output;
+    m.cost = unpriced || m.cost === null ? null : m.cost + usd;
+  }
+  return [...models.values()];
 }

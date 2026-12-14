@@ -1,0 +1,127 @@
+// The usage card, the Usage page and /usage are the same for every engine: the same cards in the same places, the same
+// order of loading (what is on file at once, then the fresh answer), the same dialog. Claude (test/fakeclaude), Codex
+// (its fixture) and the fake engines, each with a history of its own; only the numbers may differ. No model.
+import fs from 'node:fs';
+import path from 'node:path';
+import { accountKey } from '../../server/usage.mjs';
+import { PORT, REPO, addFolder, check, command, daemonAsk, endSuite, eventStream, outDir, startSuite, until, wait, routeCmd } from '../lib.mjs';
+import { usageHistory, costTranscripts, soon } from './_qb.mjs';
+
+const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'usage-eng-'));
+const DIR = process.env.IRO_DIR, now = Date.now();
+const { file } = usageHistory(DIR);
+costTranscripts();
+const past = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)), last = past.at(-1);
+// The same days for the others, a little lower each, so every engine shows numbers of its own.
+const lower = (by) => past.map((x) => JSON.stringify({ ...x, five: { ...x.five, pct: Math.max(0, x.five.pct - by) }, week: { ...x.week, pct: Math.max(0, x.week.pct - by) } }) + '\n').join('');
+const sec = (iso) => Math.round(Date.parse(iso) / 1000);
+fs.writeFileSync(path.join(DIR, `usage-codex-${accountKey('codex fixture@example.invalid')}.jsonl`), lower(5));
+fs.writeFileSync(path.join(DIR, `usage-fake-a-${accountKey('fake-a test@example.com')}.jsonl`), lower(10));
+// Codex: the level it reports, and its records: an answer an hour for a day, priced, and one by a model with no price.
+Object.assign(process.env, { IRO_NO_USAGE_SYNC: '1', IRO_TEST_CODEX_BIN: path.join(REPO, 'test/fixtures/codex-app-server.mjs'), IRO_TEST_CODEX_STATE: path.join(work, 'native'), CODEX_HOME: path.join(work, 'codex-home'),
+  IRO_TEST_CODEX_LIMITS: JSON.stringify({ primary: { usedPercent: 31, windowDurationMins: 300, resetsAt: sec(last.five.resets) }, secondary: { usedPercent: last.week.pct + 1, windowDurationMins: 10080, resetsAt: sec(last.week.resets) } }),
+  IRO_TEST_ENGINES: path.join(REPO, 'test/fixtures/fake-engines.mjs'), IRO_FAKE_ENGINES: 'fake-a,fake-b' });
+const rollouts = path.join(work, 'codex-home', 'sessions');
+fs.mkdirSync(rollouts, { recursive: true });
+const used = { input_tokens: 100000, cached_input_tokens: 50000, output_tokens: 10000 };
+const answer = (t, n) => JSON.stringify({ type: 'event_msg', timestamp: new Date(t).toISOString(), payload: { type: 'token_count', info: { last_token_usage: used, total_token_usage: { total_tokens: 110000 * n } } } });
+const model = (m) => JSON.stringify({ type: 'turn_context', payload: { model: m } });
+fs.writeFileSync(path.join(rollouts, 'rollout-a.jsonl'), [JSON.stringify({ type: 'session_meta', payload: { model_provider: 'openai' } }), model('gpt-5.6-terra'),
+  ...Array.from({ length: 24 }, (_, i) => answer(now - (24 - i) * 3600e3, i + 1)), model('gpt-unknown'), answer(now - 60e3, 25)].join('\n'));
+
+const { client, cmd, token, browser, page, pageErrors: errors } = await startSuite(PORT);
+const T = eventStream(PORT, token);
+const ask = async (type, args = {}) => { const r = await cmd({ type, ...args }); if (r.error) throw new Error(`${type}: ${r.error}`); return r.data; };
+await addFolder(page, work);
+// A conversation of each engine with one turn (Fake A's is what its Usage page counts).
+const sids = {};
+for (const engine of ['claude', 'codex', 'fake-a', 'fake-b']) ({ sid: sids[engine] } = await ask('new', { engine, cwd: work, text: 'Say hello' }));
+await until(() => Object.values(sids).every((sid) => T.of(sid).some((e) => (e.kind === 'state' && e.state === 'idle') || e.kind === 'codex_turn')), 30000, 'every engine answered');
+
+const tab = (name) => page.locator('#usageProvider button', { hasText: name });
+const LABELS = { claude: 'Claude', codex: 'Codex', 'fake-a': 'Fake A', 'fake-b': 'Fake B' };
+// What the page is made of, the numbers left out: every title, row name and control, in order, with the card it is in.
+const frame = () => page.evaluate(() => {
+  const seen = (el) => el.getClientRects().length > 0, out = [];
+  for (const el of document.querySelectorAll('#usageView .usage-bar > *, #usageView .stat-l, #usageView .chart-sec h3, #usageView .week-sec h3, #usageView .week-foot-l span, #usageView .tok-keys span, #usageView .seg button, #usageView .chart-nav button, #usageView .week-cell')) {
+    if (el.closest('#usageProvider') || el.id === 'usageSync' || !seen(el)) continue;
+    out.push(`${el.closest('section')?.className}: ${el.textContent || el.getAttribute('aria-label')}`);
+  }
+  const at = (el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(); };
+  return { parts: out, boxes: [...document.querySelectorAll('#usageView .stat, #usageView .chart-sec, #usageView .week-sec')].map(at), card: [...document.querySelectorAll('#usageBtn .uc-meter')].filter(seen).map((el) => el.querySelector('.uc-top span').textContent) };
+});
+if (await page.locator('#usageView').isHidden()) await page.click('#usageBtn');
+check((await page.locator('#usageProvider button').allInnerTexts()).join() === Object.values(LABELS).join(), `a tab for every engine of the server (${await page.locator('#usageProvider button').allInnerTexts()})`);
+
+const frames = {};
+for (const [engine, name] of Object.entries(LABELS)) {
+  await tab(name).click();
+  await page.waitForFunction(() => document.querySelector('.usage-page .week-cell') && !document.getElementById('usageSync').classList.contains('on'), null, { timeout: 15000 });
+  await wait(300);
+  frames[engine] = await frame();
+  await page.screenshot({ path: path.join(work, `usage-${engine}.png`) });
+  check(await page.locator('#usageBtn .uc-head > span').innerText() === `${name} usage`, `${name}: the card beside follows the tab`);
+}
+for (const engine of ['codex', 'fake-a', 'fake-b']) {
+  const [a, b] = [JSON.stringify(frames.claude), JSON.stringify(frames[engine])];
+  check(a === b, `${LABELS[engine]}'s Usage page has Claude's cards, rows and controls, in the same places${a === b ? '' : `\n${a}\n${b}`}`);
+}
+
+// ---- the numbers are each engine's own, drawn by the same code ----
+const tiles = () => page.locator('#usageView .stat-v').evaluateAll((els) => els.map((el) => el.firstChild.textContent).join(' '));
+const lines = () => page.locator('#usageView .chart-svg path.line').count();
+for (const [engine, want] of [['claude', `${last.five.pct}% ${last.week.pct}%`], ['codex', `31% ${last.week.pct + 1}%`]]) {
+  await tab(LABELS[engine]).click();
+  await soon(tiles, (t) => t === want, `${LABELS[engine]}: its own level on the tiles`);
+  await soon(lines, (n) => n >= 2, `${LABELS[engine]}: both level curves are drawn`);
+  check(await page.locator('.usage-page .chart-est').count() === 1, `${LABELS[engine]}: with the estimate for the week`);
+  check(await page.locator('.tok-svg path.k-in').count() > 0 && await page.locator('.week-cell.b5').count() > 0, `${LABELS[engine]}: its tokens by day, and the half hours that cost`);
+}
+{
+  const rows = await ask('usageCost', { engine: 'codex' }), sum = (i) => rows.reduce((a, r) => a + r[i], 0);
+  check(rows.length >= 24 && Math.abs(sum(1) - 24 * 0.23) < 1e-9 && sum(2) === 25 * 50000 && sum(3) === 25 * 50000 && sum(4) === 25 * 10000 && sum(5) === 110000, `Codex's answers add up as Claude's do, the tokens with no price apart (${[1, 2, 3, 4, 5].map(sum)})`);
+  check((await ask('usageCost', { engine: 'fake-a' })).length === 1 && !(await ask('usageCost', { engine: 'fake-b' })).length && (await ask('usageCost')).every((r) => r.length === 6), 'and so do the engines of the contract');
+}
+// What an engine can't give is said where it would be.
+await tab('Fake B').click();
+await soon(() => page.locator('.usage-page .chart-note').allInnerTexts(), (n) => n.length === 4 && n.every(Boolean), 'Fake B, with neither limits nor costs, says why on each of the four cards');
+
+// ---- loading: what is on file at once, before any answer, for every engine ----
+const unroute = await routeCmd(page, ['usageHistory', 'usageForecast', 'usageCost', 'limits'], () => {}); // (nothing is answered)
+for (const name of ['Claude', 'Codex', 'Fake A']) {
+  await tab('Fake B').click();
+  await tab(name).click();
+  await soon(lines, (n) => n >= 2, `${name}: the page drawn last is there at once, with no answer yet`, 1000);
+}
+await unroute();
+
+// ---- a newer level is told to the card and the page, whichever engine's ----
+await tab('Codex').click();
+await page.evaluate(() => { document.getElementById('usageBack').click(); });
+check(await page.locator('#usageBtn .uc-head > span').innerText() === 'Codex usage' && await page.locator('#sb-5h .uc-pct').innerText() === '31%', 'the card keeps the engine picked');
+
+// ---- /usage: one dialog ----
+const dialogs = {};
+for (const [engine, name] of Object.entries(LABELS)) {
+  await page.locator(`.sess[data-sid="${sids[engine]}"]`).click();
+  await command(page, '/usage');
+  await page.locator('.panel-sec').nth(1).waitFor({ timeout: 10000 });
+  dialogs[engine] = await page.evaluate(() => ({ heads: [...document.querySelectorAll('.panel h4')].map((x) => x.textContent), stats: [...document.querySelectorAll('.panel .stat-l')].map((x) => x.textContent), cols: [...document.querySelectorAll('.panel th')].map((x) => x.textContent),
+    limits: [...document.querySelectorAll('.panel .meter-label')].map((x) => x.textContent), plan: document.querySelector('.plan-badge')?.textContent }));
+  await page.screenshot({ path: path.join(work, `dialog-${engine}.png`) });
+  await page.keyboard.press('Escape');
+}
+const shape = ({ heads, stats, cols }) => JSON.stringify({ heads, stats, cols });
+check(new Set(Object.values(dialogs).map(shape)).size === 1, `/usage opens the same dialog in every engine's conversation (${Object.values(dialogs).map((d) => JSON.stringify(d)).join(' | ')})`);
+check(['claude', 'codex', 'fake-a'].every((e) => dialogs[e].limits[0] === '5-hour window' && dialogs[e].limits[1] === 'Weekly limit'), 'with the limits named alike');
+
+// ---- samples are taken, kept and merged the same way, each engine's and account's apart ----
+{
+  const dump = (await daemonAsk(DIR, { type: 'usageDump' })).data;
+  check(dump.engines.codex.account === accountKey('codex fixture@example.invalid') && dump.engines.codex.samples.length === past.length && dump.engines['fake-a'].samples.length === past.length && !('claude' in dump.engines), 'a daemon hands over each engine\'s samples with whose they are');
+  const at = Math.ceil((now - 5 * 86400e3) / 1800e3) * 1800e3, sample = { t: at, five: null, week: { pct: 3, resets: last.week.resets } };
+  const r = await daemonAsk(DIR, { type: 'usageMerge', engine: 'codex', account: dump.engines.codex.account, samples: [sample] }), other = await daemonAsk(DIR, { type: 'usageMerge', engine: 'codex', account: 'someone-else', samples: [sample] });
+  check(r.data?.added === 1 && other.error && (await ask('usageHistory', { engine: 'codex', days: 35 })).some((x) => x.t === at) && !(await ask('usageHistory', { days: 35 })).some((x) => x.t === at), 'and takes in what another machine of that account has, for that engine only');
+}
+await T.close?.();
+await endSuite({ browser, client, errors });

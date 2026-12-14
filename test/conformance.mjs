@@ -282,9 +282,9 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
   // ---- the engine and the account ----
   await may('runtime.install', 'installs it', async () => { await install?.(); await api.install(); return needs((await api.runtime()).ok, 'it is not there'); });
   await may('usage.limits', 'the plan’s limits, in percent', async () => { const { windows } = await api.limits(); return needs(windows.every((w) => w.used >= 0 && w.used <= 100), JSON.stringify(windows)); });
-  await may('usage.spend', 'the tokens by day and model', async () => {
+  await may('usage.spend', 'what each answer used, and when', async () => {
     const { rows } = await api.spend({ from: Date.now() - 86400000 }), none = await api.spend({ from: Date.now() + 86400000 });
-    return needs(rows.length && rows.every((r) => /^\d{4}-\d\d-\d\d$/.test(r.day)) && !none.rows.length, JSON.stringify(rows));
+    return needs(rows.length && rows.every((r) => r.at > Date.now() - 86400000 && r.at <= Date.now() && r.tokens.input >= (r.tokens.cached || 0) + (r.tokens.written || 0)) && !none.rows.length, JSON.stringify(rows));
   });
   await may('helper.agent', 'answers by itself, asks before a tool, and leaves no conversation', async () => {
     const list = async () => (has('history') ? (await api.history({ cwd })).sessions.length : 0), before = await list(), asked = [];

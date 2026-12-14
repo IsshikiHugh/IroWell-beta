@@ -51,7 +51,6 @@ const RULES = [
 ];
 
 const tokens = (text) => Math.max(1, Math.ceil(String(text).length / 4));
-const day = (at) => new Date(at).toISOString().slice(0, 10);
 
 export function fakeEngine({ id = 'fake-a', label = 'Fake A', vendor = 'Nobody', without = [], script = [], pace = 2 } = {}) {
   const off = Array.isArray(without) ? Object.fromEntries(without.map((f) => [f, 'switched off'])) : { ...without };
@@ -77,7 +76,8 @@ function create(host, can, { script, pace }) {
   let signing = null;
   const servers = new Map([['files', { state: 'connected', tools: ['list', 'open'] }], ['tickets', { state: 'signin', why: 'not signed in' }]]);
   const server = (name) => servers.get(name) || (() => { throw new Error(`no MCP server ${name}`); })();
-  const windows = () => [{ id: '5h', label: '5 hours', used: 20, resets: Date.now() + 3600000, minutes: 300 }, { id: 'week', label: 'Week', used: 45, resets: Date.now() + 86400000, minutes: 10080 }];
+  const ends = (minutes) => Math.ceil((Date.now() + 1) / (minutes * 60000)) * minutes * 60000;
+  const windows = () => [{ id: '5h', label: '5 hours', used: 20, resets: ends(300), minutes: 300 }, { id: 'week', label: 'Week', used: 45, resets: ends(10080), minutes: 10080 }];
   const signedIn = (next) => { who = next; if (can('account')) host.event(null, { type: 'account', account: who }); };
   const live = new Map(); // native id -> the session that runs it
 
@@ -291,15 +291,8 @@ function create(host, can, { script, pace }) {
     async logout() { signedIn({ signedIn: false }); },
     async limits() { return { windows: windows() }; },
     async spend({ from, to = Infinity }) {
-      const rows = new Map();
-      for (const c of all()) for (const t of c.turns) for (const e of t.events) {
-        if (e.type !== 'turn.end' || e.at < from || e.at > to) continue;
-        const k = `${day(e.at)} ${c.cwd}`, r = rows.get(k) || { day: day(e.at), model: 'large', project: c.cwd, tokens: { input: 0, output: 0, cached: 0 }, cost: 0 };
-        for (const n of ['input', 'output', 'cached']) r.tokens[n] += e.tokens[n];
-        r.cost += e.cost;
-        rows.set(k, r);
-      }
-      return { rows: [...rows.values()] };
+      const ends = all().flatMap((c) => c.turns.flatMap((t) => t.events)).filter((e) => e.type === 'turn.end' && e.at >= from && e.at <= to);
+      return { rows: ends.map((e) => ({ at: e.at, model: 'large', tokens: e.tokens, ...(e.cost != null ? { cost: e.cost } : {}) })) };
     },
     async models() { return { models: MODELS, default: 'large' }; },
     async access() { return ACCESS; },

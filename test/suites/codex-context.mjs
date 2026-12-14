@@ -41,8 +41,11 @@ try {
   const wire = fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   check(wire.some(row => row.result?.answers?.color?.answers[0] === 'Blue')
     && events('codex_approval_done').length === 1 && events('codex_approval_done')[0].allow, 'Slack answer is translated to the Codex question ID');
-  const limits = await ask('codexLimits');
-  check(limits.rateLimitsByLimitId.codex.primary.usedPercent === 25, 'the daemon exposes Codex subscription windows');
+  const limits = () => ask('limits', { engine: 'codex' });
+  await limits(); // (asks Codex; the answer is the level from then on)
+  let level;
+  await until(async () => (level = await limits())?.five, 5000, 'the daemon has read Codex’s limits');
+  check(level.five.pct === 25 && !level.week, 'the daemon exposes Codex subscription windows');
 } finally {
   await daemon.close();
   await slack.close();

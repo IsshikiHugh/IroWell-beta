@@ -148,30 +148,19 @@ try {
  check(await page.locator('.codex-item .tool .tool-head').count()>0,'Codex commands use the shared tool cards');
  await page.click('#usageBtn');
  await page.locator('#usageView .tok-day path.k-in').first().waitFor();
- check(await page.locator('#usageBody .usage-page > :first-child').evaluate(el=>el.classList.contains('stat-row')),
+ check(await page.locator('#usageBody .usage-page .stat-row').evaluate(el=>el.parentElement.firstElementChild===el),
    'Codex Usage starts with the usage tiles like Claude, without a text row');
- const usageHistory=await ask('codexTokenUsage');
- check(Math.abs(usageHistory.cost[0][1]-0.23)<1e-9
-   &&usageHistory.cost[0][0]<Date.now()-30*86400e3
-   &&Math.abs(usageHistory.periods[1].usd-0.69)<1e-9,'Codex reads older compressed rollouts without adding them to the 30-day total');
- check(await page.locator('#usageTitle').innerText()==='Codex Usage Analysis'
+ const usageCost=(await ask('usageCost')).filter(r=>r[1]>0);
+ check(Math.abs(usageCost[0][1]-0.23)<1e-9&&usageCost[0][0]<Date.now()-30*86400e3
+   &&Math.abs(usageCost.reduce((a,r)=>a+r[1],0)-0.92)<1e-9,'Codex reads older compressed rollouts too');
+ check(await page.locator('#usageTitle').innerText()==='Usage Analysis'
    &&await page.getByRole('heading',{name:'Weekly tokens'}).isVisible()
    &&await page.getByRole('heading',{name:'Daily peek'}).isVisible(),'Codex opens Usage Analysis with the shared token and cost charts');
- check(await page.locator('#usageView .week-foot-l').innerText()==='cost\nactive'
+ check(await page.locator('#usageView .week-foot-l').innerText()==='pts\ncost\nactive'
    &&await page.locator('#usageView .week-sum').filter({hasText:'$0.23'}).count()===1
    &&await page.locator('#usageView .week-tot-sum').getByText('$0.23',{exact:true}).isVisible()
    &&await page.locator('#usageView .stat-v').filter({hasText:'25%'}).isVisible(),'Codex shows live limits, daily and weekly USD totals, and active time');
- const relative = page.locator('#usageView .chart-sec').filter({has:page.getByRole('heading',{name:'Relative cost'})});
- const hoverToday = async length => {
-   const hit = relative.locator('.hit');
-   await hit.waitFor();
-   const box = await hit.boundingBox();
-   await page.mouse.move(box.x + box.width * (1 - 0.5 / length), box.y + box.height / 2);
-   return relative.locator('.tip-v').innerText();
- };
- check(await hoverToday(7)==='100% of peak','Codex cost curve normalizes to the 7-day maximum');
- await relative.getByRole('button',{name:'30 days'}).click();
- check(await hoverToday(30)==='50% of peak','Codex cost curve rescales when an older, higher day comes into view');
+ check(await page.locator('#usageView .stat').count()===1&&await page.locator('#usageView .chart-sec h3').allInnerTexts().then(t=>t.join())==='5-hour window,Weekly tokens','with one limit alone, the other has no tile and no chart');
  const cell = page.locator('#usageView .week-cell.b5').first();
  const row = Number(await cell.getAttribute('data-i')) % 48;
  await cell.hover();
@@ -184,13 +173,13 @@ try {
  check(/\$\d+\.\d+.*· day \$\d+\.\d+/.test(await page.locator('#usageView .week-read').innerText()),'Codex monthly hover shows USD for the half hour and its day');
  await page.click('#usageBack');
  check(await page.locator('#usageView').isHidden(),'returning from Codex Usage reveals the conversation');
- await page.click('#usageBtn');await page.click('#usageAccount');await page.getByText('fixture@example.invalid',{exact:false}).waitFor();
+ await command(page,'/login');await page.getByText('fixture@example.invalid',{exact:false}).waitFor();
  check((await page.locator('body').innerText()).includes('25% used'),'subscription limits from account endpoint');
  await page.keyboard.press('Escape');
  for(const [mode,auth] of [['env','Authentication: environment variable GATEWAY_API_KEY'],['key','Native Codex credential: API key'],['chatgpt','Native Codex credential: ChatGPT']]) {
    fs.writeFileSync(path.join(state,'provider-mode'),mode);
    await page.reload();await page.locator('.sess').filter({hasText:'approve'}).first().click();
-   await page.click('#usageBtn');await page.click('#usageAccount');await page.getByText('Using custom model provider: custom · Fixture Gateway',{exact:true}).waitFor();
+   await command(page,'/login');await page.getByText('Using custom model provider: custom · Fixture Gateway',{exact:true}).waitFor();
    check((await page.locator('body').innerText()).includes(auth)&&!(await page.locator('body').innerText()).includes('Not signed in'),'custom '+mode+' authentication is separate from provider status');
    await page.getByText('API endpoint: https://gateway.example.invalid/v1',{exact:true}).waitFor();
    const info=await ask('engineAccount',{cwd:work});
@@ -201,7 +190,6 @@ try {
    await page.keyboard.press('Escape');
  }
  fs.rmSync(path.join(state,'provider-mode'));
- await page.click('#usageBack');
  await page.click('#codexPermissions + .dd-btn');
  check(await page.locator('.dd-menu .dd-item').filter({hasText:/Default/}).count()===0&&await page.locator('.dd-menu .dd-item.sel').filter({hasText:'Auto · workspace'}).count()===1,'the permission menu selects the active profile without a Default row');
  check(await page.locator('.dd-menu .dd-item.disabled').filter({hasText:'Full access'}).count()===1,'policy-forbidden full access is disabled in the shared menu');

@@ -178,7 +178,7 @@ try {
     const all = (await cmd({ type: 'usageHistory', days: 35, all: true })).data, oldCost = (await cmd({ type: 'usageCost' })).data?.find(([t]) => t === OLD);
     check(all?.[0]?.t === OLD && all.length === h[0].length + 1 && !h[0].some((x) => x.t === OLD) && acct.samples[OLD]?.week?.pct === 7,
       `the client keeps the samples from before what a daemon keeps for good, and hands them over when all are asked for (${all?.length} of them, ${h[0].length} in the last 35 days)`);
-    check(JSON.stringify(oldCost) === JSON.stringify([OLD, 7, 1, 2, 3]) && kept()[LID]?.slots?.[OLD] === 7, `and what the work cost then (${JSON.stringify(oldCost)})`);
+    check(JSON.stringify(oldCost) === JSON.stringify([OLD, 7, 1, 2, 3, 0]) && kept()[LID]?.slots?.[OLD] === 7, `and what the work cost then (${JSON.stringify(oldCost)})`);
     await until(() => read(LDIR).length === 16 && read(RDIR).length === 16, 20000, 'the newer sample reaches this machine\'s daemon too');
   }
 

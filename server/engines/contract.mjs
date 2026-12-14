@@ -51,7 +51,7 @@ export const FEATURES = {
 
   'runtime.install': may('account', 'Install button in Settings', 'note', 'how to install it by hand'),
   'account': may('account', 'Account and plan, signing in and out', 'grey'),
-  'usage.limits': may('account', 'Plan limits in the sidebar, with their history and forecast', 'grey'),
+  'usage.limits': may('account', 'Plan limits in the usage card, /usage and the Usage page, with their history and forecast', 'grey'),
   'usage.spend': may('account', 'Tokens and cost on the Usage page', 'grey'),
 
   'model.list': may('config', 'Models and their effort levels', 'grey', 'shows the current model’s name'),
@@ -185,6 +185,7 @@ const TOOL = {
 };
 export const TOOLS = Object.keys(TOOL);
 // (guess: the engine doesn't say, so its translation counted the text)
+// `input` is all of it, what came from the cache (cached) or went into it (written) included.
 const TOKENS = { input: 'num', output: 'num', 'cached?': 'num', 'written?': 'num', 'thinking?': 'num', 'guess?': 'bool' };
 const IMAGE = { type: 'str', data: 'str' };
 // An item's own fields, by kind. (An engine's own to-do list and plans are not reported.) `turn`, `parent` and `phase`
@@ -284,8 +285,10 @@ export const OPS = {
     { 'id?': 'str', 'done?': 'bool', 'methods?': list({ id: 'str', label: 'str', 'description?': 'str' }), 'open?': 'str', 'code?': 'str', 'ask?': { label: 'str', 'secret?': 'bool' } }),
   loginCancel: op('engine', ['account'], { id: 'str' }, DONE),
   logout: op('engine', ['account'], {}, DONE),
+  // What the Usage page is drawn from (../usage.mjs): the limits are sampled on the clock, and the rows (an answer each, or
+  // a half hour's together; no cost: no price is known for the model) are added up by half hour.
   limits: op('engine', ['usage.limits'], {}, { windows: list(WINDOW) }),
-  spend: op('engine', ['usage.spend'], { from: 'num', 'to?': 'num' }, { rows: list({ day: 'str', model: 'str', tokens: TOKENS, 'cost?': 'num', 'project?': 'str' }) }),
+  spend: op('engine', ['usage.spend'], { from: 'num', 'to?': 'num' }, { rows: list({ at: 'num', model: 'str', tokens: TOKENS, 'cost?': 'num' }) }),
   // (default: what the engine's own configuration has chosen; cacheMs: how long the context stays cached after a turn)
   models: op('engine', ['model.list'], { 'cwd?': 'str' }, { models: list({ id: 'str', label: 'str', 'description?': 'str', 'context?': 'num', 'efforts?': list({ id: 'str', label: 'str' }), 'effort?': 'str', 'cacheMs?': 'num' }), 'default?': 'str' }),
   access: op('engine', ['access'], { 'cwd?': 'str' }, ACCESS),

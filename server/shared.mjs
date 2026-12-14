@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 // The code of server/ a release carries (package*.json: npm rewrites them)
-export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'codex.mjs', 'codex-rpc.mjs', 'codex-usage.mjs', 'codex-runtime.json',
+export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'codex.mjs', 'codex-rpc.mjs', 'codex-usage.mjs', 'codex-runtime.json', 'usage.mjs',
   'core/index.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs'];
 
 // IroWell's state folder (~/.iro-coding), made and kept private: only this user enters it. It holds what no
@@ -84,9 +84,10 @@ export function lines(fn, part) {
   };
 }
 
-// ---- plan usage: a reading is { pct, resets } of one limit (the five-hour or the weekly one) ----
-// A limit's reading as it may be kept, or null: a level of 0 or more, and a reset that is a date or none.
-export const reading = (w) => (w && typeof w.pct === 'number' && w.pct >= 0 && (w.resets == null || !Number.isNaN(Date.parse(w.resets))) ? { pct: w.pct, resets: w.resets ?? null } : null);
+// ---- plan usage: a reading is { pct, resets, minutes? } of one limit (the short one, 5 hours, or the long one, a week) ----
+// A limit's reading as it may be kept, or null: a level of 0 or more, a reset that is a date or none, and how long its
+// window is when that is not the usual 5 hours or week.
+export const reading = (w) => (w && typeof w.pct === 'number' && w.pct >= 0 && (w.resets == null || !Number.isNaN(Date.parse(w.resets))) ? { pct: w.pct, resets: w.resets ?? null, ...(w.minutes > 0 ? { minutes: w.minutes } : {}) } : null);
 // An older reading: from an earlier window, or lower within the same one (the level only rises).
 export function olderReading(cur, prev) {
   if (cur?.pct == null || prev?.pct == null || !cur.resets || !prev.resets) return false;

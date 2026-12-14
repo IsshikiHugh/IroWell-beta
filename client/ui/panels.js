@@ -1,7 +1,6 @@
 // Panels for /usage and /context, drawn from the SDK's structured data instead of terminal text.
-import { h, fmtK, timeUntil, windowNow, limitLevel } from './render.js';
+import { h, fmtK, timeUntil, windowName, windowNow, limitLevel } from './render.js';
 const pct = (x) => `${Math.round(x)}%`;
-const HOUR = 3600 * 1000;
 
 function resetsIn(iso) {
   if (!iso) return '';
@@ -25,76 +24,38 @@ function meter(value, { label, sub, level }) {
   return row;
 }
 
-const WINDOWS = {
-  five_hour: 'Current session (5-hour window)',
-  seven_day: 'This week · all models',
-  seven_day_opus: 'This week · Opus',
-  seven_day_sonnet: 'This week · Sonnet',
-  seven_day_oauth_apps: 'This week · connected apps',
-  seven_day_cowork: 'This week · Cowork',
-};
-
-// A plan limit's meter, coloured by where it will be at its reset (limitLevel): `w` the SDK's window
-// ({ utilization, resets_at }), `windowMs` its length, `forecast` usageForecast's estimate for it (the weekly one only).
-function limitMeter(w, windowMs, label, forecast = null) {
-  const now = Date.now(), at = windowNow({ pct: w.utilization, resets: w.resets_at }, now);
-  return meter(at.pct, { label, sub: resetsIn(w.resets_at), level: limitLevel(at, windowMs, { forecast, now }) });
-}
-
-// `forecast`: usageForecast's answer ({ week }, as usagePage takes it; its `week` alone does too).
+// /usage, the same for every engine. `u` (the daemon's `usage`): { plan: what the subscription is called, windows: its
+// limits ([{ label?, used, resets?, minutes?, note? }], the times in ms), models: what this conversation used, by model
+// ([{ model, input, cache, output, cost }]; cost null: no price is known) }. `forecast`: usageForecast's estimate for the
+// weekly limit. A meter is coloured by where its limit will be at its reset (limitLevel).
 export function usagePanel(u, { forecast = null } = {}) {
   const root = h('div', 'panel');
-  if (u.subscription_type) root.append(h('div', 'plan-badge', `Claude ${u.subscription_type[0].toUpperCase()}${u.subscription_type.slice(1)} plan`));
-
-  const rl = u.rate_limits;
-  if (u.rate_limits_available && rl) {
-    const sec = h('section', 'panel-sec');
-    sec.append(h('h4', null, 'Plan limits'));
-    const week = forecast && 'week' in forecast ? forecast.week : forecast;
-    for (const [key, label] of Object.entries(WINDOWS)) {
-      const w = rl[key];
-      if (w && w.utilization != null) sec.append(limitMeter(w, key === 'five_hour' ? 5 * HOUR : 7 * 24 * HOUR, label, key === 'seven_day' ? week : null));
-    }
-    for (const m of rl.model_scoped || []) {
-      if (m.utilization != null) sec.append(limitMeter(m, 7 * 24 * HOUR, `This week · ${m.display_name}`));
-    }
-    const x = rl.extra_usage;
-    if (x?.is_enabled) {
-      const money = (v) => (v == null ? '—' : `${x.currency || '$'}${(v / 100).toFixed(2)}`);
-      sec.append(meter(x.utilization, { label: 'Extra usage this month', sub: `${money(x.used_credits)} of ${money(x.monthly_limit)}`, level: limitLevel({ pct: x.utilization }) })); // (no reset time: by the level)
-    }
-    root.append(sec);
-  } else {
-    root.append(h('div', 'muted', 'Plan limits don’t apply to this login (API key or cloud provider).'));
+  if (!u.windows) return root.append(h('div', 'muted', 'Update this server to see it here.')), root; // (a daemon from before this answers in Claude's own words)
+  if (u.plan) root.append(h('div', 'plan-badge', `${u.plan} plan`));
+  const sec = h('section', 'panel-sec'), now = Date.now();
+  sec.append(h('h4', null, 'Plan limits'));
+  let week = forecast; // (the account's own weekly limit is the first that long; a model's has no estimate)
+  for (const { label, used, resets, minutes, note } of u.windows) {
+    const at = windowNow({ pct: used, resets }, now), long = minutes > 24 * 60, name = minutes && windowName({ minutes }, long ? 'week' : 'five').limit;
+    sec.append(meter(at.pct, { label: [name, label].filter(Boolean).join(' · '), sub: note || resetsIn(at.resets), level: limitLevel(at, (minutes || 0) * 60000, { forecast: long ? week : null, now }) }));
+    if (long) week = null;
   }
-
-  const s = u.session;
-  if (s) {
-    const sec = h('section', 'panel-sec');
-    sec.append(h('h4', null, 'This session'));
+  if (!u.windows.length) sec.append(h('div', 'muted', 'No plan limits reported for this login.'));
+  const own = h('section', 'panel-sec');
+  own.append(h('h4', null, 'This session'));
+  if (!u.models.length) own.append(h('div', 'muted', 'Nothing used yet.'));
+  else {
+    const sum = (k) => u.models.reduce((a, m) => a + (m[k] || 0), 0), priced = u.models.filter((m) => m.cost != null);
     const stats = h('div', 'stat-row');
     const stat = (v, l) => { const d = h('div', 'stat'); d.append(h('div', 'stat-v', v), h('div', 'stat-l', l)); stats.append(d); };
-    // (the SDK's usage object is experimental: any number may be missing, as the daemon's reader allows)
-    stat(`$${(s.total_cost_usd ?? 0).toFixed(2)}`, 'at API rates');
-    stat(`${Math.round((s.total_api_duration_ms ?? 0) / 1000)}s`, 'model time');
-    stat(`+${s.total_lines_added ?? 0} / −${s.total_lines_removed ?? 0}`, 'lines changed');
-    sec.append(stats);
-    const models = Object.entries(s.model_usage || {});
-    if (models.length) {
-      const t = h('table', 'help');
-      const head = h('tr');
-      for (const c of ['Model', 'Input', 'Cache read', 'Output', 'Cost']) head.append(h('th', null, c));
-      t.append(head);
-      for (const [name, m] of models) {
-        const tr = h('tr');
-        tr.append(h('td', 'mono', name), h('td', null, fmtK((m.inputTokens ?? 0) + (m.cacheCreationInputTokens ?? 0))), h('td', null, fmtK(m.cacheReadInputTokens ?? 0)),
-          h('td', null, fmtK(m.outputTokens ?? 0)), h('td', null, `$${(m.costUSD ?? 0).toFixed(3)}`));
-        t.append(tr);
-      }
-      sec.append(t);
-    }
-    root.append(sec);
+    stat(priced.length ? `$${sum('cost').toFixed(2)}` : '—', 'at API rates');
+    stat(fmtK(sum('input') + sum('cache') + sum('output')), 'tokens');
+    const t = h('table', 'help'), row = (tag, cells) => { const tr = h('tr'); for (const [i, c] of cells.entries()) tr.append(h(tag, !i && tag === 'td' ? 'mono' : null, c)); t.append(tr); };
+    row('th', ['Model', 'Input', 'Cache', 'Output', 'Cost']);
+    for (const m of u.models) row('td', [m.model, fmtK(m.input), fmtK(m.cache), fmtK(m.output), m.cost == null ? '—' : `$${m.cost.toFixed(3)}`]);
+    own.append(stats, t);
   }
+  root.append(sec, own);
   return root;
 }
 

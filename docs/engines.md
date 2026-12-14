@@ -78,7 +78,7 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 | --- | --- | --- | --- | --- |
 | `runtime.install` | Install button in Settings | — | ✓ | note: how to install it by hand |
 | `account` | Account and plan, signing in and out | ○ | ✓ | grey |
-| `usage.limits` | Plan limits in the sidebar, with their history and forecast | ✓ | ✓ | grey |
+| `usage.limits` | Plan limits in the usage card, /usage and the Usage page, with their history and forecast | ✓ | ✓ | grey |
 | `usage.spend` | Tokens and cost on the Usage page | ✓ | ✓ | grey |
 
 ### Configuration
