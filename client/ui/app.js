@@ -22,6 +22,8 @@ import { initDiagrams } from './diagram.js';
 import { logoSvg } from './logo.js';
 import { LogoMotion } from './logo-motion.js';
 import { codexReplay, createCodexFeed, createCodexControls } from './codex.js';
+import { createEngines } from './engines.js';
+import { createFeed } from './feed.js';
 import { ACTIONS, SCOPES, keyOf, isDefault, setKey, resetKey, resetAll, onKeysChange, comboOf, matches, actionFor, problem, keyLabel, label } from './keys.js';
 
 // The local client's token: a restarted client has a new one, which the page takes from it (newToken).
@@ -63,9 +65,10 @@ let pendingCommand = null;    // { sid, text } of a slash command sent from this
 // session has its own. Keyed by the Claude session id once there is one, so it survives a reattach
 // or a daemon restart (both give the session a new sid).
 const buffers = {};           // key -> { text, attachments, skills }
-// A session's own id: a Codex session's thread id, a Claude session's Claude session id.
-const nativeId = s => (s?.engine === 'codex' ? s.nativeSessionId : s?.claudeSessionId);
-const identity = s => s?.engine === 'codex' ? `codex:${nativeId(s)}` : nativeId(s);
+// A session's own id: what its engine calls it (a Claude session's: its Claude session id).
+const isClaude = s => (s?.engine || 'claude') === 'claude';
+const nativeId = s => (isClaude(s) ? s?.claudeSessionId : s.nativeSessionId);
+const identity = s => (isClaude(s) ? nativeId(s) : `${s.engine}:${nativeId(s)}`);
 const bufKey = (sid) => nativeId(sessions[sid]) ? identity(sessions[sid]) : sid;
 
 // Per-render state of the open conversation. The feed is a list of turns; each turn is
@@ -115,7 +118,7 @@ function newToken() {
 // Every command is a request: { data } or { error }.
 async function post(type, body = {}, retried = false) {
   const owner = sessions[body.sid];
-  if (owner?.engine === 'codex') body = { engine: 'codex', nativeSessionId: nativeId(owner), ...body };
+  if (owner && !isClaude(owner)) body = { engine: owner.engine, nativeSessionId: nativeId(owner), ...body };
   let r;
   try {
     r = await fetch('/cmd', {
@@ -161,10 +164,15 @@ const progress = createProgress({ call, sessionId: () => nativeId(sessions[curre
 const todo = createTodo({ call, sessionId: () => nativeId(sessions[current]) });
 const codexControls = createCodexControls({ call, session: () => ({ s: sessions[current], sid: current }), host: () => serverName || serverId,
   defaults: () => appSettings?.codexDefaults || {}, mount: (el) => $('sb-ctx').before(el), redraw: () => renderControls(), openModal, onClose: fn => { onModalClose = fn; }, ask, modeView, modeItem });
+// The engines that follow the contract (server/engines): what they can do, and the controls drawn from it.
+const engines = createEngines({ call, open: () => ({ s: sessions[current], sid: current }), defaults: (id) => appSettings?.engineDefaults?.[id] || {}, mount: (el) => $('sb-ctx').before(el),
+  changed: () => { renderControls(); if (sessions[current]?.draft && !sessions[current].pending) renderFeed(); }, ask, toast, modeView, modeItem });
+// Every engine a session can start on, and what the page calls it.
+const engineList = () => [{ id: 'claude', label: 'Claude Code', vendor: 'Anthropic' }, { id: 'codex', label: 'Codex (GPT)', vendor: 'OpenAI' }, ...engines.list];
 // The folder remembers the draft's engine, and the draft takes that engine's defaults.
 function switchEngine(s, engine) {
   if (!s?.draft || s.pending || (s.engine || 'claude') === engine) return;
-  Object.assign(s, { engine, model: undefined, modelChoice: undefined, effort: undefined, effortChoice: undefined, mode: undefined, permissions: undefined, approvalsReviewer: undefined, modelSet: false, effortSet: false, modeSet: false, permissionsSet: false });
+  Object.assign(s, { engine, model: undefined, modelChoice: undefined, effort: undefined, effortChoice: undefined, mode: undefined, permissions: undefined, approvalsReviewer: undefined, choice: undefined, modelSet: false, effortSet: false, modeSet: false, permissionsSet: false });
   fillDraft(s);
   if (engine === 'claude') askClaudeDefaults(s);
   selectedSkills = []; hidePopup();
@@ -278,7 +286,7 @@ function onStream(d) {
     else if (d.target && pickerOpen()?.dataset.required) closePicker();
     // Only as it comes up: a status comes for every step of a deploy, a port change and more, and the
     // progress list drawn again would drop an item being reworded or dragged.
-    if (d.up && !was) { recheckBtw(); setTimeout(loadOverview, 500); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadForward(); }
+    if (d.up && !was) { engines.load(); recheckBtw(); setTimeout(loadOverview, 500); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadForward(); }
     // (the log replayed meanwhile: the open session is drawn now, once, from its last turns)
     if (replaying) { replaying = false; if (current && sessions[current]) opened(current); else renderFeed(); }
   } else if (d.type === 'peerAllow') allowPeer(d);
@@ -312,7 +320,8 @@ function onStream(d) {
     else if (d.op === 'cleared' || d.op === 'branched') queuedRan(d);
     else if (d.op === 'unsent-input' && sessions[d.sid]) putBackInto(d.sid, d.text, [], [], d.parts, d.skills);
     else if (d.op === 'forward') gotForward(d.forward);
-    else if (d.op === 'start' || d.op === 'delta') { keepStream(d); if (view && d.sid === view.sid) livePartial(d); }
+    else if (d.op === 'start' || d.op === 'delta') streamed(d);
+    else if (d.op === 'text') itemText(d);
   } else if (d.type === 'error') {
     tell(d.text);
   }
@@ -449,6 +458,7 @@ async function stopServer() { // (held: hold.js)
 // Another server was picked: its sessions, folders, models and limits replace this one's.
 function forgetServer() {
   codexControls.reset();
+  engines.reset();
   closeBtw();
   showPage(null);
   stylesPage.reset();
@@ -475,7 +485,7 @@ function forgetServer() {
 function apply(e) {
   if (e.kind === 'created') {
     sessions[e.sid] = { engine: e.engine || 'claude', nativeSessionId: e.nativeSessionId || e.claudeSessionId, modelChoice: e.modelChoice, effortChoice: e.effortChoice, fromUi: e.fromUi, historyMode: e.historyMode, permissions: e.permissions, approvalsReviewer: e.approvalsReviewer,
-      cwd: e.cwd, title: e.title, state: 'idle', model: e.model, mode: e.mode, effort: e.effort, effortChoice: e.effortChoice, claudeSessionId: e.claudeSessionId, events: [],
+      cwd: e.cwd, title: e.title, state: 'idle', model: e.model, mode: e.mode, effort: e.effort, effortChoice: e.effortChoice, claudeSessionId: e.claudeSessionId, choice: e.choice || {}, events: [],
       dormant: !!e.dormant, lastActive: e.lastActive || e.ts, color: e.color, keepTitle: e.keepTitle };
     if (wantNonce && e.nonce === wantNonce) {
       wantNonce = null;
@@ -511,8 +521,11 @@ function apply(e) {
     return;
   }
   if (e.kind === 'codex_history') { s.codexCursor = e.cursor; s.historyMode = e.historyMode || s.historyMode; }
-  if (e.kind === 'codex_turn') s.lastActive = e.ts;
+  if (e.kind === 'codex_turn' || (isEv(e, 'turn.end') && !e.past)) s.lastActive = e.ts;
   if (s.streams) dropStreams(s, e);
+  if (isEv(e, 'settings')) { s.settings = { ...s.settings, ...e.ev.settings }; pendingUi.controls = true; schedule(); return; }
+  if (isEv(e, 'context')) return; // (the session's stats say it)
+  if (e.kind === 'narrow') { (s.narrowed ??= {})[e.feature] = e.why; pendingUi.controls = true; schedule(); return; }
   if (e.kind === 'state') s.state = e.state;
   if (e.kind === 'suggest') { s.suggestion = e.text; if (e.sid === current) updateGhost(); return; }
   if (e.kind === 'stats') { const { type, seq, sid: _, ts, kind, ...st } = e; s.stats = st; s.statsTold = (s.statsTold || 0) + 1; if (e.sid === current) renderControls(); return; }
@@ -526,6 +539,10 @@ function apply(e) {
       if (buffers[e.sid] && e.nativeSessionId) { buffers[`codex:${e.nativeSessionId}`] = buffers[e.sid]; delete buffers[e.sid]; }
       s.nativeSessionId = e.nativeSessionId; s.permissionLabel = e.permissionLabel; s.nativePermissions = e.nativePermissions; s.effectiveReviewer = e.effectiveReviewer; s.historyMode = e.historyMode;
     }
+    else if (!isClaude(e)) {
+      if (buffers[e.sid] && e.nativeSessionId) { buffers[`${e.engine}:${e.nativeSessionId}`] = buffers[e.sid]; delete buffers[e.sid]; }
+      s.nativeSessionId = e.nativeSessionId;
+    }
     if (buffers[e.sid] && e.claudeSessionId) { buffers[e.claudeSessionId] = buffers[e.sid]; delete buffers[e.sid]; } // now keyed by it
     s.claudeSessionId = e.claudeSessionId; s.model = e.model; if (e.mode) s.mode = e.mode;
     if (e.sid === current) { progress.sync(); todo.sync(); } }
@@ -538,6 +555,7 @@ function apply(e) {
     if ('mode' in e) s.mode = e.mode;
     if ('model' in e) s.modelChoice = e.model;
     if ('color' in e) s.color = e.color;
+    if ('choice' in e) s.choice = e.choice;
   }
   if (e.kind === 'closed') s.closed = true;
   // A reattached or branched session first gets its earlier conversation, up to the divider: not new messages
@@ -588,8 +606,11 @@ function apply(e) {
     }
     pendingUi.controls = true;
     if (e.kind === 'user_text') { const a = actOf(e.sid); a.turnStart ??= Date.now() - skew; a.tickAt = Date.now(); a.thinkingAt = 0; }
-    if (e.kind === 'codex_turn' || (e.kind === 'msg' && e.msg.type === 'result')) actOf(e.sid).turnStart = null;
+    if (isEv(e, 'turn.start') && !e.past) { const a = actOf(e.sid); a.turnStart ??= e.ts; a.tickAt = Date.now(); }
+    if (e.kind === 'codex_turn' || isEv(e, 'turn.end') || (e.kind === 'msg' && e.msg.type === 'result')) actOf(e.sid).turnStart = null;
   }
+  // (a text or thinking that begins: what comes of it is typed into its place)
+  if (isEv(e, 'item') && e.ev.phase === 'start' && e.ev.kind !== 'tool') streamed({ op: 'start', sid: e.sid, block: e.ev.kind, parent: e.ev.parent }, replaying);
   if (e.kind === 'user_text' || e.kind === 'codex_item' || (e.kind === 'sys' && e.subtype === 'branched')) {
     const stand = Object.keys(sessions).find((k) => sessions[k].pending?.sid === e.sid);
     if (stand) openPending(stand, e.sid);
@@ -712,6 +733,10 @@ function sessionStatus(s) {
 // during a replay. Read again where the log changes other than at its end (a rewind, a transcript).
 function countWaits(s, e) {
   const w = (s.waits ??= { userSent: null, agentEnd: null, working: false });
+  // (the conversation read again has the times it was said at)
+  if (isEv(e, 'item') && e.ev.kind === 'user') w.userSent = e.ev.at || e.ts;
+  else if (isEv(e, 'turn.start')) w.working = !e.past;
+  else if (isEv(e, 'turn.end')) { w.agentEnd = (e.past && e.ev.at) || e.ts; w.working = false; }
   if (e.kind === 'user_text' || (e.kind === 'codex_item' && e.item.type === 'userMessage')) { w.userSent = e.ts; w.working = true; }
   else if (e.kind === 'notify') w.working = true;
   else if (e.kind === 'codex_turn' || (e.kind === 'msg' && e.msg.type === 'result')) { w.agentEnd = e.ts; w.working = false; }
@@ -916,8 +941,9 @@ function sessionRow(sid, s) {
   title.title = s.title; // (cut short in the row)
   // (forwarded to Slack: the logo in place of the dot)
   const provider = h('span', 'sess-provider');
-  provider.innerHTML = ICONS[s.engine === 'codex' ? 'openai' : 'anthropic'];
-  provider.title = s.engine === 'codex' ? 'OpenAI · Codex' : 'Anthropic · Claude';
+  const engine = engines.of(s);
+  if (engine) provider.append(h('span', 'sess-vendor', engine.vendor[0])); else provider.innerHTML = ICONS[s.engine === 'codex' ? 'openai' : 'anthropic'];
+  provider.title = engine ? `${engine.vendor} · ${engine.label}` : s.engine === 'codex' ? 'OpenAI · Codex' : 'Anthropic · Claude';
   t.append(forwarded(s) ? h('span', 'fwd-logo') : h('span', dot), title, provider);
   // Second line, symbols only (the dot already says busy / idle / detached / waiting on you):
   // the waiting times (person: you, robot: the agent) on the left, ⚙ and how many things run in the background on the right.
@@ -1041,6 +1067,7 @@ async function sendNow() {
 // A session cleared or branched from another one starts with that one's mode and model.
 let appSettings = null; // from the server: { defaults: { model, effort, mode }, usageInterval, intervals }
 function fillDraft(d) {
+  if (engines.has(d)) return; // (engines.js: what a draft starts with)
   if (d.engine === 'codex') {
     const def = appSettings?.codexDefaults || {};
     if (!d.modelSet) d.modelChoice = def.model || undefined;
@@ -1086,7 +1113,8 @@ function newDraft(dir, from, title) {
   const effort = from?.stats?.model ? from.stats.effort : from?.effort;
   const picks = { mode: from?.mode, modeSet: !!from?.mode, modelChoice, modelSet: !!modelChoice,
     effort, effortSet: !!title && effort != null,
-    ...(engine === 'codex' ? { modelSet: !!from, effortChoice: from?.effortChoice || (title ? from?.effort : undefined), effortSet: !!from, permissions: from?.permissions, approvalsReviewer: from?.approvalsReviewer, permissionsSet: !!from } : {}) };
+    ...(engine === 'codex' ? { modelSet: !!from, effortChoice: from?.effortChoice || (title ? from?.effort : undefined), effortSet: !!from, permissions: from?.permissions, approvalsReviewer: from?.approvalsReviewer, permissionsSet: !!from } : {}),
+    ...(engines.has(engine) ? { choice: from ? { ...from.choice, ...(from.settings?.access ? { access: from.settings.access } : {}) } : undefined } : {}) };
   let sid = Object.keys(sessions).find((k) => sessions[k].draft && !sessions[k].pending && sessions[k].cwd === dir && (sessions[k].engine || 'claude') === engine);
   // The folder's draft (one at most) is reused, with its text. /clear carries over the session's title and settings.
   if (sid && from && sessions[sid] !== from) { Object.assign(sessions[sid], picks); fillDraft(sessions[sid]); }
@@ -1351,7 +1379,7 @@ function renderControls() {
   // (typing goes on through a dropped connection: the keys pressed while it was down went nowhere)
   $('input').disabled = !(s?.draft || alive(s) || (detached && nativeId(s)));
   if (s?.pending || s?.codexSettingsPending) $('send').disabled = true; // typing is fine; it sends once the session has started (or its setting changes are acknowledged)
-  $('input').dataset.placeholder = canReattach ? 'Detached · sending a message reattaches it first' : s?.engine === 'codex' ? INPUT_PLACEHOLDER.replace('@ files', '@ files · $ skills') : INPUT_PLACEHOLDER; // updateGhost() shows it
+  $('input').dataset.placeholder = canReattach ? 'Detached · sending a message reattaches it first' : s && !isClaude(s) && !engines.missing(s, 'input.commands') ? INPUT_PLACEHOLDER.replace('@ files', '@ files · $ skills') : INPUT_PLACEHOLDER; // updateGhost() shows it
   renderForward(s, live);
   $('stop').disabled = !(live && inTurn(s));
   $('model').disabled = $('mode').disabled = $('effort').disabled = !live || !!s?.pending;
@@ -1368,11 +1396,11 @@ function renderControls() {
   $('mode').value = s?.mode || 'default';
   updateGhost();
   $('model').value = s?.modelChoice && [...$('model').options].some((o) => o.value === s.modelChoice) ? s.modelChoice : '';
-  if (live && s.engine !== 'codex') loadModels();
-  const isCodex = s?.engine === 'codex';
-  dd.mode.button.hidden = $('mode').hidden = isCodex; // (Codex: its work mode and permissions, codexControls)
-  document.getElementById('loginNotice')?.classList.toggle('codex-hidden', isCodex);
+  if (live && isClaude(s)) loadModels();
+  dd.mode.button.hidden = $('mode').hidden = !isClaude(s); // (Codex: its work mode and permissions, codexControls; the others: engines.js)
+  document.getElementById('loginNotice')?.classList.toggle('codex-hidden', !isClaude(s));
   codexControls.render();
+  engines.render();
   renderStatus();
   renderQueue();
   applyTheme(s?.color);
@@ -1522,19 +1550,19 @@ function onActivity(d) {
   if (!s) return;
   const a = actOf(d.sid);
   if (d.op === 'tick') { if (d.at) skew = Date.now() - d.at; a.turnStart = d.turnStart; a.tickAt = Date.now(); }
-  else if (d.op === 'tasks') { setTasks(d.sid, d.tasks); a.procs = d.procs || []; schedule(); }
+  else if (d.op === 'tasks') { a.told = (a.told || 0) + 1; setTasks(d.sid, d.tasks); a.procs = d.procs || []; schedule(); }
   else if (d.what === 'thinking') a.thinkingAt = Date.now();
   else if (d.what === 'tool') a.tool = { id: d.toolUseId, elapsed: d.elapsed, at: Date.now() };
   if (d.sid === current) renderActivity();
 }
 
 async function loadActivity(sid) {
-  const r = await call('activity', { sid }, { quiet: true });
+  const told = sessions[sid]?.act?.told, r = await call('activity', { sid }, { quiet: true });
   if (!r || !sessions[sid]) return;
   const a = actOf(sid);
-  setTasks(sid, r.tasks);
   // (the server keeps the start of its last turn when idle too: taken, the next turn's clock began at that one's age)
-  Object.assign(a, { turnStart: r.state === 'running' || r.state === 'waiting' ? r.turnStart : null, tickAt: Date.now(), procs: r.procs || [] });
+  Object.assign(a, { turnStart: r.state === 'running' || r.state === 'waiting' ? r.turnStart : null, tickAt: Date.now() });
+  if (a.told === told) { setTasks(sid, r.tasks); a.procs = r.procs || []; } // (else the server has told its tasks since: this answer is older)
   if (sid === current) renderActivity();
   schedule(); // (loadOverview asks this for every busy session at once: one redraw)
 }
@@ -1686,7 +1714,7 @@ function renderRunList() {
     row('main', s.state === 'waiting' ? waitingLabel() : ($('act-label').textContent || 'Working…'), a.turnStart ? `running for ${fmtSecs(secsSince(a.turnStart))}` : 'running');
   } else {
     row('main', st === 'detached' ? 'Detached' : st === 'draft' ? 'Not started' : 'Idle',
-      st === 'detached' ? (s.engine === 'codex' ? 'Codex conversation is detached' : 'no Claude process here') : st === 'draft' ? 'starts when you send the first message' : 'waiting for your next message');
+      st === 'detached' ? (isClaude(s) ? 'no Claude process here' : `${engines.of(s)?.label || 'Codex'} conversation is detached`) : st === 'draft' ? 'starts when you send the first message' : 'waiting for your next message');
   }
   rows[0].classList.add('main-' + (inTurn(s) ? 'busy' : st));
   for (const t of a.tasks || []) {
@@ -1779,6 +1807,7 @@ function effortSlider(value, onInput, choices = EFFORTS) {
 }
 
 // The model and effort button opens the same panel as ⌥M.
+const MODEL_BTN_TITLE = $('modelBtn').title;
 function refreshModelBtn() {
   const btn = $('modelBtn');
   const s0 = sessions[current];
@@ -1788,6 +1817,11 @@ function refreshModelBtn() {
     ({ name, effort: v } = c);
     label = v || 'Effort';
     btn.disabled = c.disabled;
+  } else if (engines.has(s0)) {
+    const c = engines.label(s0);
+    ({ name, effort: v, text: label } = c);
+    btn.disabled = $('model').disabled || !!c.why;
+    btn.title = c.why || MODEL_BTN_TITLE;
   } else {
     v = $('effort').value;
     const opt = $('model').selectedOptions[0];
@@ -1796,12 +1830,13 @@ function refreshModelBtn() {
     btn.disabled = $('model').disabled;
   }
   // (redrawn only when it changes: the bars stay as they are while a turn streams, so Ultra's runs its course)
+  if (!engines.has(s0)) btn.title = MODEL_BTN_TITLE;
   const shown = `${name}\n${v}\n${label}`;
   if (btn.dataset.shown === shown) return;
   btn.dataset.shown = shown;
   const eff = h('span', 'dd-effort');
   eff.append(effortBars(v), h('span', 'dd-label', label));
-  btn.replaceChildren(h('span', 'dd-label mb-name', name), eff);
+  btn.replaceChildren(h('span', 'dd-label mb-name', name), ...(label ? [eff] : [])); // (a model without effort levels has none to show)
 }
 
 function setEffortValue(v) {
@@ -1831,10 +1866,9 @@ function openFloating(el, anchor, opts = {}) {
   floating = f;
 }
 
-// ⌥M: models (↑ ↓) and effort (← →) in one panel; Enter applies, Esc cancels. At its top, the provider:
-// Anthropic (Claude) or OpenAI (Codex). A draft can change to the other one (applied with the rest); a session
+// ⌥M: models (↑ ↓) and effort (← →) in one panel; Enter applies, Esc cancels. At its top, the provider
+// (each engine's). A draft can change to the other one (applied with the rest); a session
 // that has started stays with its own.
-const PROVIDERS = [['claude', 'Anthropic'], ['codex', 'OpenAI']];
 async function openModelPanel() {
   const anchor = $('modelBtn');
   const s = sessions[current];
@@ -1844,7 +1878,7 @@ async function openModelPanel() {
   const tabs = h('div', 'seg mp-tabs'), body = h('div', 'mp-body'); // (the segmented control the usage page's views use)
   tabs.setAttribute('role', 'tablist');
   pop.append(h('div', 'pop-title', 'Model & effort'), tabs, body, h('div', 'pop-hint', '↑ ↓ model · ← → effort · Enter apply · Esc cancel'));
-  const tabEls = PROVIDERS.map(([engine, label]) => {
+  const tabEls = engineList().map(({ id: engine, vendor: label }) => {
     const t = h('button', null, label);
     t.type = 'button'; t.dataset.engine = engine; t.setAttribute('role', 'tab');
     t.disabled = engine !== own && !switchable;
@@ -1884,12 +1918,16 @@ async function openModelPanel() {
     const index = p.choices.findIndex((m) => m.value === p.value);
     return { choices: p.choices, index: Math.max(0, index), effort: p.effort, efforts: p.efforts, fallback: p.fallback, apply: p.apply };
   }
+  async function otherView(engine) {
+    const p = await engines.picker(engine === own ? s : { engine, draft: true, cwd: s.cwd });
+    return { ...p, index: Math.max(0, p.choices.findIndex((m) => m.value === p.value)) };
+  }
   async function show(engine) {
     if (view?.engine === engine) return;
     tabEls.forEach((t) => { t.classList.toggle('active', t.dataset.engine === engine); t.setAttribute('aria-selected', String(t.dataset.engine === engine)); });
     const me = ++asked;
     body.replaceChildren(h('div', 'mp-note', 'Loading…'));
-    const v = { engine, ...await (engine === 'codex' ? codexView() : claudeView()) };
+    const v = { engine, ...await (engine === 'codex' ? codexView() : engine === 'claude' ? claudeView() : otherView(engine)) };
     if (me !== asked || (view && !pop.isConnected)) return; // (closed meanwhile: the first view is drawn before the panel opens)
     view = v;
     if (!v.choices.length) {
@@ -1958,6 +1996,7 @@ $('modelBtn').onclick = () => (floating?.anchor === $('modelBtn') ? closeFloatin
 const CYCLE = ['default', 'acceptEdits', 'auto'];
 async function cycleMode() {
   const s = sessions[current];
+  if (engines.has(s)) return engines.cycle();
   if (!s || s.engine === 'codex' || $('mode').disabled) return;
   const next = CYCLE[(CYCLE.indexOf(s.mode || 'default') + 1) % CYCLE.length]; // unknown until the first turn: that's default
   $('mode').value = next;
@@ -2172,11 +2211,15 @@ function renderStatus() {
   if (dir.textContent) dir.replaceChildren(h('bdi', null, dir.textContent));
   const se = st.session;
   setItem('sb-tokens', se ? `↑${fmtK(se.inTok)} ↓${fmtK(se.outTok)}` : '', 'tokens in / out this session');
-  setItem('sb-cost', se ? `$${(se.cost || 0).toFixed(2)}` : '', 'this session at API rates');
+  setItem('sb-cost', se && (se.cost != null || isClaude(s)) ? `$${(se.cost || 0).toFixed(2)}` : '', 'this session at API rates');
   setItem('sb-time', se ? `⏱ ${fmtSecs((se.durationMs || 0) / 1000)}` : '', 'session duration');
 
   const ctx = st.ctx;
   miniMeter($('sb-ctx'), 'Context', ctx?.pct, ctx ? `${fmtK(ctx.used)} / ${fmtK(ctx.max)}` : '', ctx ? `context window: ${fmtK(ctx.used)} of ${fmtK(ctx.max)} tokens · click for details` : '');
+  // (an engine that can't say: greyed out, with the reason)
+  const unsaid = engines.missing(s, 'context');
+  if (unsaid) miniMeter($('sb-ctx'), 'Context', 0, '', unsaid);
+  $('sb-ctx').classList.toggle('off', !!unsaid);
   const sid = $('sb-sid');
   const id = st.nativeSessionId || nativeId(s);
   sid.innerHTML = '';
@@ -2394,7 +2437,7 @@ new MutationObserver(() => { if (thinkingEl?.parentElement === feed()) placeThin
 // Where you were in a session you left, and what you had opened or typed in it (by its Claude id, else its sid: a
 // reconnect gives it a new sid), drawn so again when you come back; at the bottom, it opens at the bottom as before.
 const readings = new Map();
-const readingKey = (sid) => sessions[sid]?.claudeSessionId || sid;
+const readingKey = (sid) => nativeId(sessions[sid]) || sid;
 function saveReading() {
   if (!view || !sessions[view.sid] || !view.turns.length) return;
   const f = feed(), key = readingKey(view.sid);
@@ -2471,13 +2514,14 @@ function renderFeed() {
     loadImage: path => call('codexImage', { path }, { quiet: true }),
     step: stepInto, stepChanged: (api) => { const g = groupOf(api.card); if (g) refreshGroup(g); },
   });
+  if (s) view.feed = feedOf(s);
   if (!s) { f.append(h('div', 'empty', 'Pick a session on the left, or start one with + on a folder.')); return renderControls(); }
   if (s.draft && !s.pending) {
     const intro = h('div', 'draft-intro');
-    const engines = h('div', 'seg draft-engine');
-    engines.setAttribute('role', 'group');
-    engines.setAttribute('aria-label', 'Session engine');
-    for (const [engine, label] of [['claude', 'Claude Code'], ['codex', 'Codex (GPT)']]) {
+    const pick = h('div', 'seg draft-engine');
+    pick.setAttribute('role', 'group');
+    pick.setAttribute('aria-label', 'Session engine');
+    for (const { id: engine, label } of engineList()) {
       const selected = engine === (s.engine || 'claude');
       const button = h('button', selected ? 'active' : null, label);
       button.type = 'button';
@@ -2486,9 +2530,9 @@ function renderFeed() {
         switchEngine(s, engine);
         input.focus();
       };
-      engines.append(button);
+      pick.append(button);
     }
-    intro.append(h('div', 'di-t', 'New session'), h('div', 'di-dir', tilde(s.cwd)), engines);
+    intro.append(h('div', 'di-t', 'New session'), h('div', 'di-dir', tilde(s.cwd)), pick);
     f.append(intro);
     return renderControls();
   }
@@ -2544,10 +2588,12 @@ function feedStart(s, n) {
       const count = e.turns?.length || 0;
       if (count) starts.push({ index: i, count });
       total += count;
-    } else if (e.kind === 'notify' || (e.kind === 'user_text' && !isCommand(e.text))) {
+    } else if (e.kind === 'notify' || (e.kind === 'user_text' && (engines.has(e) || !isCommand(e.text))) || (isEv(e, 'turn.start') && !e.of)) {
       starts.push({ index: i, count: 1 });
       total++;
     }
+    else if (isEv(e, 'ask')) open.set(e.ev.id, i);
+    else if (isEv(e, 'ask.done')) open.delete(e.ev.id);
     else if (e.kind === 'approval') open.set(e.rid, i);
     else if (e.kind === 'approval_done') open.delete(e.rid);
     else if (e.kind === 'codex_approval') codexOpen.add(e.rid);
@@ -3018,7 +3064,7 @@ function refreshGroup(g) {
   const asking = g.apis.some((a) => a.status === 'asking') || nested.length > 0;
   // Restoring saved folds also clicks the header. Keep pending Codex controls visible.
   g.pendingCodexRequest = g.apis.some((a) => a.status === 'asking' && a.card.querySelector('.codex-approval'));
-  const question = g.apis.some((a) => a.status === 'asking' && a.name === 'AskUserQuestion') || nested.some((c) => view.tools.get(c.dataset.id)?.name === 'AskUserQuestion');
+  const question = g.apis.some((a) => a.status === 'asking' && (a.name === 'AskUserQuestion' || a.question)) || nested.some((c) => view.tools.get(c.dataset.id)?.name === 'AskUserQuestion');
   const errors = g.apis.filter((a) => a.status === 'error').length;
   const n = g.apis.length;
   g.head.innerHTML = '';
@@ -3035,6 +3081,7 @@ function refreshGroup(g) {
 function appendEvent(e) {
   const s = sessions[view.sid];
   if (e.kind.startsWith('codex_')) { view.codex?.event(e); return; }
+  if (e.kind === 'ev') { view.feed.event(e); return; }
   switch (e.kind) {
     // The folder and the model are in the header and the settings line; only a reopen is worth a line here.
     case 'created': if (e.resumed) view.preamble.append(meta('reopened from history')); break;
@@ -3043,7 +3090,8 @@ function appendEvent(e) {
     case 'user_text':
       dropLive('');
       view.pendingCmd = null;
-      if (e.engine === 'codex') view.codex?.question(e);
+      if (engines.has(s)) startTurn(e);
+      else if (e.engine === 'codex') view.codex?.question(e);
       else if (isCommand(e.text)) view.pendingCmd = e;
       else startTurn(e);
       break;
@@ -3204,9 +3252,13 @@ const fitObserver = new ResizeObserver((entries) => {
 });
 
 function finishTurn(m) {
+  if (view.turn?.command && !m.num_turns) { view.turn.foot.innerHTML = ''; return; } // local command: no model turn
+  endTurn(resultLine(m), m.subtype === 'success');
+}
+// The foot of the turn that is over: the files it changed, and `line`.
+function endTurn(line, ok) {
   const turn = view.turn;
   if (!turn) return;
-  if (turn.command && !m.num_turns) { turn.foot.innerHTML = ''; return; } // local command: no model turn
   turn.foot.innerHTML = '';
   if (turn.changes.size) {
     // One file per line; over five, the first four and a line that shows the rest.
@@ -3238,8 +3290,30 @@ function finishTurn(m) {
     turn.foot.append(files);
     fitObserver.observe(files);
   }
-  turn.foot.append(resultLine(m));
-  turn.sec.classList.add(m.subtype === 'success' ? 'ok' : 'bad');
+  turn.foot.append(line);
+  turn.sec.classList.add(ok ? 'ok' : 'bad');
+}
+
+// What an engine's own events are drawn with (ui/feed.js), in the open conversation.
+const isEv = (e, type) => e.kind === 'ev' && e.ev.type === type;
+function feedOf(s) {
+  const sid = current;
+  return createFeed({
+    cwd: s.cwd, mediaSrc, tools: view.tools, turn: () => view.turn, startTurn, trigger: triggerEvent, put: putText, putStep, settleBare, dropLive, endTurn, tell,
+    stepChanged(api) { const g = groupOf(api.card); if (g) refreshGroup(g); },
+    reply(text, parent) { const el = assistantText(text); settleBare(parent || ''); putText(el, parent); noteBare(parent || '', el, text); finishLive(parent || '', el, text); },
+    thinking(text, parent) {
+      settleBare(parent || '');
+      const wasOpen = view.live.get(parent || '')?.el.open; // (opened while it streamed: it stays open where it lands, its group with it)
+      dropLive(parent || '');
+      const d = thinkingBlock(text);
+      putStep(d, null, parent);
+      if (wasOpen) { d.open = true; d.closest('.steps')?.classList.add('open'); }
+    },
+    answer: (rid, answer) => call('answer', { sid, rid, ...answer }),
+    placeAsk(rid, box, { item, question, head }) { const api = item && view.tools.get(item); if (api) api.question = question; placeApproval(rid, box, item, head); },
+    settleAsk: (rid, how) => finishApproval({ rid, ...how }),
+  });
 }
 
 // A reply's text block -> the markdown it was drawn from (Copy reply as Markdown).
@@ -3383,8 +3457,25 @@ function keepStream(d) {
     st.lastAt = now;
   }
 }
+// A piece of a live block: kept, and typed out where its session is open (`quietly`: the feed is drawn later).
+function streamed(d, quietly) { keepStream(d); if (!quietly && view && d.sid === view.sid) livePartial(d); }
+// A piece of an item of an engine's: of a text or thinking begun before it (its 'start' is in the log), or of what a
+// tool prints. (whole: all of it so far, for a page that has just connected)
+function itemText(d) {
+  const s = sessions[d.sid];
+  if (!s) return;
+  if (d.of === 'output') { if (view?.sid === d.sid) view.feed?.output(d.item, d.text); return; }
+  const i = s.events.findLast((e) => isEv(e, 'item') && e.ev.id === d.item)?.ev;
+  if (i) streamed({ op: 'delta', sid: d.sid, block: d.of, parent: i.parent, text: d.text }, replaying);
+}
 // The event that ends a live block (as appendEvent / renderMsg end it) ends its kept stream too.
 function dropStreams(s, e) {
+  if (e.kind === 'ev') {
+    const i = e.ev;
+    if (i.type === 'turn.end') delete s.streams[''];
+    else if (i.type === 'item' && (i.phase === 'end' || i.kind === 'tool')) { delete s.streams[i.parent || '']; if (i.phase === 'end') delete s.streams[i.id]; }
+    return;
+  }
   if (e.kind === 'closed' || e.kind === 'rewound' || e.kind === 'error' || (e.kind === 'state' && e.state === 'ended')) s.streams = null;
   else if (e.kind === 'user_text' || (e.kind === 'notify' && e.turn !== false) || (e.kind === 'msg' && e.msg.type === 'result')) delete s.streams[''];
   else if (e.kind === 'msg' && e.msg.type === 'assistant' && e.msg.message.content.some((b) => b.type === 'text' || b.type === 'thinking' || b.type === 'tool_use')) delete s.streams[e.msg.parent_tool_use_id || ''];
@@ -3584,11 +3675,15 @@ function showApproval(e) {
     btns.append(no);
   }
   box.append(btns);
-  view.approvals.set(e.rid, box);
+  placeApproval(e.rid, box, e.toolUseId, e.tool === 'AskUserQuestion' ? (e.input?.questions || []).map((q) => q.header || q.question).join(' · ') : e.tool);
+}
+// The box of a request, in the card of the tool it is about (`tool`: its id), else in a card of its own (`title`).
+function placeApproval(rid, box, tool, title) {
+  view.approvals.set(rid, box);
   view.unsettled++;
-  if (e.sid === current) renderActivity(); // "answer" or "approval"
+  renderActivity(); // "answer" or "approval"
 
-  const api = e.toolUseId && view.tools.get(e.toolUseId);
+  const api = tool && view.tools.get(tool);
   if (api) {
     api.setApproval(box);
     // A subagent's card is inside its Agent card (closed, in a folded group): every card around it opens.
@@ -3597,8 +3692,7 @@ function showApproval(e) {
     if (g) refreshGroup(g);
   } else { // no card to attach to: show it on its own
     const card = h('div', 'tool asking');
-    const head = e.tool === 'AskUserQuestion' ? (e.input?.questions || []).map((q) => q.header || q.question).join(' · ') : e.tool;
-    card.append(h('div', 'tool-head', head), box);
+    card.append(h('div', 'tool-head', title), box);
     putText(card);
   }
 }
@@ -3646,7 +3740,7 @@ function finishApproval(e) {
     for (const el of box.querySelectorAll('input, textarea, button')) el.disabled = true;
     box.querySelector('.btns')?.remove();
     box.classList.add('unanswered');
-    const verdict = e.cancelled ? '✗ cancelled' : '✗ skipped';
+    const verdict = e.verdict || (e.cancelled ? '✗ cancelled' : '✗ skipped');
     if (card) { // (it folds as an answered one does)
       card.classList.add('answered');
       const done = h('span', 'ask-done skipped', verdict);
@@ -3655,7 +3749,7 @@ function finishApproval(e) {
     } else box.append(meta(verdict, 'warn'));
   } else {
     // (cancelled: nobody answered it, the turn was stopped or the session ended)
-    const verdict = e.cancelled ? '✗ cancelled' : !e.allow ? '✗ denied' : e.answers ? '✓ answered' : e.always ? '✓ always allowed' : '✓ allowed';
+    const verdict = e.verdict || (e.cancelled ? '✗ cancelled' : !e.allow ? '✗ denied' : e.answers ? '✓ answered' : e.always ? '✓ always allowed' : '✓ allowed');
     const v = meta(verdict, e.allow ? 'ok' : 'warn');
     box.replaceChildren(v);
   }
@@ -3697,8 +3791,12 @@ async function openHistory(dir) {
   all.type = 'checkbox';
   allLab.append(all, 'include headless / automated runs');
   const engine = h('select'); engine.id = 'historyEngine';
-  for (const name of ['claude', 'codex']) { const o = h('option', null, name === 'claude' ? 'Claude' : 'Codex'); o.value = name; engine.append(o); }
-  engine.value = sessions[current]?.engine || 'claude';
+  for (const { id, label } of engineList()) {
+    const o = h('option', null, { claude: 'Claude', codex: 'Codex' }[id] || label), why = engines.missing({ engine: id }, 'history');
+    Object.assign(o, { value: id, disabled: !!why, title: why });
+    engine.append(o);
+  }
+  engine.value = engines.missing(sessions[current], 'history') ? 'claude' : sessions[current]?.engine || 'claude';
   bar.append(engine, filter, allLab);
   const rows = h('div', 'hlist');
   box.append(bar, rows);
@@ -3727,8 +3825,8 @@ async function openHistory(dir) {
       if (src) t.prepend(h('span', 'tag', src));
       row.append(t, h('div', 'm', [dir ? null : x.cwd || '(unknown directory)', x.gitBranch, ago(x.lastModified)].filter(Boolean).join(' · ')));
       row.onclick = () => {
-        if (x.engine === 'codex') {
-          const sid = `past-codex-${x.nativeSessionId}`;
+        if (!isClaude(x)) {
+          const sid = `past-${x.engine}-${x.nativeSessionId}`;
           sessions[sid] = { ...x, state: 'ended', closed: true, dormant: true, events: [{ kind: 'created' }, { kind: 'closed' }] };
           closeModal(); select(sid);
         } else reopen(x, box);
@@ -4236,23 +4334,25 @@ document.addEventListener('click', async (ev) => {
 // ---------------------------------------------------------------- slash commands handled here
 // Commands the terminal shows as panels, or that the SDK can't run, open a dialog in the page.
 
+// (`needs`: the engine's feature it is nothing without, or the reason it can't be used in a session)
+const lacking = (s, c) => (typeof c.needs === 'function' ? c.needs(s) : c.needs ? engines.missing(s, c.needs) : '');
 const LOCAL_COMMANDS = {
   help: { desc: 'List commands and shortcuts', run: showHelp },
   keybindings: { desc: 'Change the keyboard shortcuts', run: showKeys },
   usage: { desc: 'Plan limits and this session’s usage', run: showUsage },
   cost: { desc: 'This session’s cost at API rates, with the plan limits', run: showUsage },
-  context: { desc: 'What fills the context window', run: showContext },
-  btw: { desc: 'Side question; doesn’t touch the conversation (no argument: list them)', hint: '<question>', run: askBtw },
+  context: { desc: 'What fills the context window', run: showContext, needs: 'context' },
+  btw: { desc: 'Side question; doesn’t touch the conversation (no argument: list them)', hint: '<question>', run: askBtw, needs: 'side' },
   status: { desc: 'Session, account and MCP status', run: showStatus },
   login: { desc: 'Sign in on this server (or switch accounts)', run: () => sessions[current]?.engine === 'codex' ? codexControls.showAccount() : showLogin() },
   mcp: { desc: 'MCP servers and their state', run: () => showStatus('mcp') },
-  model: { desc: 'Pick the model for this session', run: showModelPicker, when: (args) => !args },
-  resume: { desc: 'Reopen a past session of this folder', run: () => openHistory(sessions[current]?.cwd) },
+  model: { desc: 'Pick the model for this session', run: showModelPicker, when: (args) => !args, needs: (s) => (engines.has(s) ? engines.label(s).why : '') },
+  resume: { desc: 'Reopen a past session of this folder', run: () => openHistory(sessions[current]?.cwd), needs: 'history' },
   // (archives the session, which stops its background work)
   clear: { desc: 'Start a fresh session in the same directory', run: clearSession, queue: true, stopsWork: true },
   // (its Claude process stops, and the background tasks and processes it started with it)
   detach: { desc: 'Detach this session: it stops, with its background tasks (reattach any time)', run: () => detachSession(true), queue: true, stopsWork: true },
-  branch: { desc: 'Branch this conversation into a new session (this one stays as it is)', hint: '[name]', run: (args) => branchSession(args || undefined), queue: true },
+  branch: { desc: 'Branch this conversation into a new session (this one stays as it is)', hint: '[name]', run: (args) => branchSession(args || undefined), queue: true, needs: 'fork' },
   rename: { desc: 'Rename this session', hint: '<title>', run: (args) => renameCurrent(args || undefined) },
   color: { desc: 'Colour of this session (page accent)', hint: '<red|orange|yellow|green|blue|purple|pink|cyan|default>', run: setColor },
   suggest: {
@@ -4270,8 +4370,11 @@ const LOCAL_COMMANDS = {
 function localCommand(text) {
   const m = /^\/([\w:.-]+)\s*([\s\S]*)$/.exec(text.trim());
   if (sessions[current]?.engine === 'codex' && m?.[1] === 'skills') return () => { setInput('$' + m[2].trim()); input.focus(); updateCompletion(); };
+  if (m?.[1] === 'compact' && engines.missing(sessions[current], 'compact')) return () => tell(`/compact: ${engines.missing(sessions[current], 'compact')}`);
   const c = m && LOCAL_COMMANDS[m[1]];
   if (!c || (c.when && !c.when(m[2].trim()))) return null;
+  const why = lacking(sessions[current], c);
+  if (why) return () => tell(`/${m[1]}: ${why}`);
   return async () => {
     const sid = current, s = sessions[sid];
     if (c.queue && alive(s)) {
@@ -4493,7 +4596,15 @@ async function panelModal(title, type, draw) {
   if (data) body.replaceChildren(draw(data)); else if (body.isConnected) closeModal();
 }
 function showUsage() { if (sessions[current]?.engine === 'codex') return showUsagePage({ provider: 'codex' }); return panelModal('Usage', 'usage', (u) => usagePanel(u, { forecast: lastForecast?.week })); }
-function showContext() { return panelModal('Context window', 'context', contextPanel); }
+function showContext() {
+  const s = sessions[current];
+  if (!engines.has(s)) return panelModal('Context window', 'context', contextPanel);
+  const why = engines.missing(s, 'context');
+  if (why) return void tell(why);
+  const COLORS = ['claude', 'blue', 'green', 'orange', 'purple', 'cyan'];
+  return panelModal('Context window', 'context', (c) => contextPanel({ totalTokens: c.used, maxTokens: c.max, percentage: (c.used / c.max) * 100, model: engines.label(s).name,
+    categories: [...c.parts.map((p, i) => ({ name: p.label, tokens: p.tokens, kind: 'used', color: COLORS[i % COLORS.length] })), { name: 'Free space', tokens: Math.max(0, c.max - c.used), kind: 'free' }] }));
+}
 // The context meter under the composer opens the same panel as /context.
 $('sb-ctx').onclick = () => { if (alive(sessions[current])) showContext(); };
 
@@ -4671,6 +4782,7 @@ function btwWhom(sid) {
 // stay readable in the btw tab). Says so, if not.
 function canBtw(s) {
   if (!s || s.draft || !nativeId(s)) tell('/btw needs a conversation to ask about: send a message first');
+  else if (engines.missing(s, 'side')) tell(engines.missing(s, 'side'));
   else if (!alive(s)) tell('Reattach this session first (send a message or click Reattach), then ask.');
   else return true;
   return false;
@@ -4773,7 +4885,7 @@ function statusPanel(st, only) {
 }
 
 async function showModelPicker() {
-  if (sessions[current]?.engine === 'codex') return openModelPanel();
+  if (!isClaude(sessions[current])) return openModelPanel();
   await loadModels();
   const body = openModal('Model');
   const s = sessions[current];
@@ -4792,13 +4904,13 @@ function turnMenu(e, turn, at) {
   contextMenu(turnItems(e, turn), at, { align: 'end', gap: 4 });
 }
 const turnItems = (e, turn) => [
-  { label: 'Branch from here', run: turn.lastUuid && (() => branchSession(undefined, turn.lastUuid)),
-    title: turn.lastUuid ? 'New session with the conversation up to the end of this turn; this one stays as it is' : 'Available once this turn has an answer' },
+  { label: 'Branch from here', run: turn.lastUuid && !engines.missing(sessions[current], 'fork') && (() => branchSession(undefined, turn.lastUuid)),
+    title: engines.missing(sessions[current], 'fork') || (turn.lastUuid ? 'New session with the conversation up to the end of this turn; this one stays as it is' : 'Available once this turn has an answer') },
   e.engine === 'codex' ? { label: 'Revert conversation to here',
     run: turn.lastUuid && (() => rewindTo({ ...e, turnId: turn.codexId || e.turnId })),
     title: 'Remove this turn and later turns from the conversation' }
-  : { label: 'Rewind to here', run: () => rewindTo(e), hold: alive(sessions[current]),
-    title: 'Back to just before this message: drop this and later turns; files stay as they are (hold)' },
+  : { label: 'Rewind to here', run: !engines.missing(sessions[current], 'rewind') && (() => rewindTo({ ...e, turnId: turn.id })), hold: alive(sessions[current]),
+    title: engines.missing(sessions[current], 'rewind') || 'Back to just before this message: drop this and later turns; files stay as they are (hold)' },
 ];
 
 // Rewind (the terminal's Esc Esc): back to just before the message `e` (held: hold.js); the message
@@ -4807,11 +4919,27 @@ async function rewindTo(e) {
   const sid = current, s = sessions[sid];
   if (!alive(s)) return tell('Reattach this session first (send a message or click Reattach), then rewind.');
   if (s.engine === 'codex' && !await ask('This removes this turn and later turns from the conversation. Files on disk will not be restored.', { ok: 'Revert conversation' })) return;
+  if (engines.has(s)) {
+    const images = await sentImages(e.images);
+    if (await call('rewind', { sid, turn: e.turnId }) === undefined) return;
+    if (current === sid) { putBack('', [], [{ text: e.text, images, shown: e.shown }]); input.focus(); }
+    return toast('Rewound', $('input'));
+  }
   const at = { sid, uuid: e.uuid, turnId: e.turnId, text: e.text, confirmConversationOnly: s.engine === 'codex' };
   const r = await call('rewind', at);
   if (!r) return;
   if (current === sid) { putBack(r.text, r.images, r.parts, r.skills); input.focus(); } // (with the images of the messages that were queued; ready to edit and send again)
   toast('Rewound', $('input'));
+}
+
+// A sent message's images with their data again (the log names the copies the server keeps).
+async function sentImages(images = []) {
+  return Promise.all(images.map(async (im) => {
+    if (im.data) return im;
+    const blob = await (await fetch(mediaSrc(im))).blob();
+    const url = await new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsDataURL(blob); });
+    return { ...im, data: url.slice(url.indexOf(',') + 1) };
+  }));
 }
 
 // A new session that starts as a copy of this conversation: all of it, or up to the assistant
@@ -4822,7 +4950,7 @@ async function rewindTo(e) {
 async function branchSession(title, at) {
   const src = current, s = sessions[src];
   if (!s || s.draft) return;
-  if (s.engine === 'codex') {
+  if (!isClaude(s)) {
     const r = await call('branch', { sid: src, cwd: s.cwd, title, sourceTitle: s.title, at });
     if (r && current === src) select(r.sid);
     return;
@@ -5032,7 +5160,7 @@ async function send() {
   const sent = [...attachments];
   const body = composed.trim() ? composed : IMAGE_ONLY;
   const s = sessions[current], from = bufKey(current);
-  const skills = s.engine === 'codex' ? mentionedSkills(text, selectedSkills) : [];
+  const skills = isClaude(s) ? [] : mentionedSkills(text, selectedSkills);
   let ok;
   sending = true;
   try {
@@ -5040,7 +5168,7 @@ async function send() {
       // The first message is what creates the session. It shows as started at once (the message, its
       // row in the sidebar, titled as the server will title it); the server's session replaces it.
       const stand = current;
-      if (isCommand(body)) pendingCommand = { sid: null, text: body.trim() };
+      if (isCommand(body) && !engines.has(s)) pendingCommand = { sid: null, text: body.trim() };
       s.pending = { kind: 'new', text: body, typed: text, images, shown, attachments: sent, skills, at: Date.now() };
       const title = s.keepTitle ? s.title : undefined;
       if (!title) s.title = requestTitle(body).slice(0, 60);
@@ -5048,6 +5176,7 @@ async function send() {
       clearComposer();
       renderList(); renderFeed();
       const codex = s.engine === 'codex';
+      if (engines.has(s)) return void await startPending(stand, 'new', { engine: s.engine, cwd: s.cwd, title, text: body, images, shown, skills, settings: engines.picked(s) });
       await startPending(stand, 'new', { engine: s.engine || 'claude', cwd: s.cwd, title, text: body, images, shown, skills, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer,
         mode: !codex && (s.modeSet || appSettings?.defaults.mode) ? s.mode : undefined, // else settings.json decides
         model: s.modelChoice || undefined, effort: codex ? s.effortChoice : s.effortSet || appSettings?.defaults.effort ? s.effort : undefined });
@@ -5060,7 +5189,7 @@ async function send() {
         if (!r) return;
         sid = r.sid;
       }
-      if (isCommand(body)) pendingCommand = { sid, text: body.trim() };
+      if (isCommand(body) && !engines.has(s)) pendingCommand = { sid, text: body.trim() };
       const msg = { sid, text: body, images, shown, skills, messageId: nonce() };
       ok = await call('send', { ...msg, cold: 'ask' });
       if (ok?.cold) {
@@ -5163,6 +5292,8 @@ function addImageFile(file) {
 // Images pasted or dropped into the input: those Claude takes are attached; when none is, it says so.
 const imageFiles = (files) => [...(files || [])].filter((f) => f.type.startsWith('image/'));
 function addImages(files) {
+  const why = engines.missing(sessions[current], 'input.images');
+  if (why) return tell(`No images here: ${why}`);
   const ok = files.filter((f) => IMAGE_TYPES.test(f.type));
   if (!ok.length) return tell(`Images of type ${files[0].type.slice(6)} can't be attached (PNG, JPEG, GIF or WebP)`);
   ok.forEach(addImageFile);
@@ -5316,7 +5447,7 @@ function showPopup(items, start, end) {
 function drawPopup() {
   popup.innerHTML = '';
   pop.items.forEach((it, i) => {
-    const row = h('div', 'pop-item' + (i === pop.index ? ' sel' : '') + (it.skill ? ' pop-skill' : ''));
+    const row = h('div', 'pop-item' + (i === pop.index ? ' sel' : '') + (it.skill ? ' pop-skill' : '') + (it.off ? ' off' : ''));
     if (it.title) row.title = it.title;
     row.append(h('span', 'pop-main', it.label));
     if (it.desc) row.append(h('span', 'pop-desc', it.desc));
@@ -5344,6 +5475,7 @@ function acceptPopup() {
 async function commandsFor(sid) {
   const s = sessions[sid];
   if (!s) return [];
+  if (engines.has(s)) return (await engines.commands(s)).filter((c) => !c.path);
   if (s.draft) { // not running yet: borrow the list from a running session of its engine
     const other = Object.keys(sessions).find((k) => alive(sessions[k]) && (sessions[k].engine || 'claude') === (s.engine || 'claude'));
     return other ? commandsFor(other) : [];
@@ -5353,9 +5485,10 @@ async function commandsFor(sid) {
 }
 // The page's own commands, then the session's (less those the page runs itself).
 async function allCommands(sid) {
-  const local = Object.entries(LOCAL_COMMANDS).map(([name, c]) => ({ name, description: c.desc, argumentHint: c.hint || '' }));
+  const local = Object.entries(LOCAL_COMMANDS).map(([name, c]) => ({ name, description: c.desc, argumentHint: c.hint || '', off: lacking(sessions[sid], c) }));
+  if (engines.has(sessions[sid])) local.push({ name: 'compact', description: 'Sum up the conversation so far, to free the context', argumentHint: '[what to keep]', off: engines.missing(sessions[sid], 'compact') });
   if (sessions[sid]?.engine === 'codex') local.push({ name: 'skills', description: 'Choose a native Codex skill' });
-  return [...local, ...(await commandsFor(sid)).filter((c) => !LOCAL_COMMANDS[c.name])];
+  return [...local, ...(await commandsFor(sid)).filter((c) => !local.some((l) => l.name === c.name))];
 }
 
 let dismissed = null; // input text when the popup was closed with Esc; stays closed until it changes
@@ -5369,7 +5502,12 @@ async function updateCompletion() {
   const stale = () => version !== completionVersion || current !== sid || serverId !== host || s.engine !== engine || input.value.slice(0, input.selectionStart) !== before || input.value === dismissed;
   if (input.value === dismissed) return hidePopup();
   dismissed = null;
-  const skill = engine === 'codex' && /(^|\s)\$([^\s$]*)$/.exec(before);
+  const skill = engine !== 'claude' && /(^|\s)\$([^\s$]*)$/.exec(before);
+  if (skill && engines.has(s)) {
+    const q = skill[2].toLowerCase(), found = (await engines.commands(s)).filter((c) => c.path && c.name.toLowerCase().includes(q));
+    if (!stale()) showPopup(found.map((c) => ({ label: '$' + c.name, insert: '$' + c.name + ' ', skill: { name: c.name, path: c.path }, desc: c.description, title: c.path })), caret - skill[2].length - 1, caret);
+    return;
+  }
   if (skill) {
     const q = skill[2].toLowerCase(), start = caret - skill[2].length - 1;
     popupNote('Loading skills…');
@@ -5395,7 +5533,7 @@ async function updateCompletion() {
       .filter((c) => c.name.toLowerCase().startsWith(q) || c.aliases?.some((a) => a.toLowerCase().startsWith(q)))
       .sort((a, b) => exact(b) - exact(a)) // "/usage" must not pick "/usage-credits"
       .slice(0, 50)
-      .map((c) => ({ label: '/' + c.name + (c.argumentHint ? ' ' + c.argumentHint : ''), desc: c.description, insert: '/' + c.name + ' ', run: !c.argumentHint }));
+      .map((c) => ({ label: '/' + c.name + (c.argumentHint ? ' ' + c.argumentHint : ''), desc: c.off || c.description, off: !!c.off, insert: '/' + c.name + ' ', run: !c.argumentHint }));
     if (!stale()) showPopup(cmds, 0, caret);
     return;
   }

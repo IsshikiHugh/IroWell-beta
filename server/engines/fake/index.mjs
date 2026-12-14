@@ -87,15 +87,15 @@ function create(host, can, { script, pace }) {
       c, get turns() { return c.turns; }, get cwd() { return c.cwd; }, run: null, asks: new Map(), tasks: [], timers: new Set(), over: false, allowed: new Set(),
     };
     // An event goes out only if the engine has the features for it; a subagent's steps stand among the others then.
-    const emit = (e) => {
+    const emit = (e, run = S.run) => {
       if (S.over) return false;
       if (e.parent && !can('item.subagent')) { const { parent, ...flat } = e; e = flat; }
       if (e.type === 'ask' && e.item && !can('item.tool')) { const { item, ...rest } = e; e = rest; }
       if (!featuresOf(e).every(can)) return false;
       host.event(sid, e);
       // Kept as it is read again: an item where it began, as it is now.
-      if (S.run && ['turn.start', 'item', 'turn.end', 'notice', 'ask', 'ask.done'].includes(e.type)) {
-        const { log } = S.run, kept = e.type === 'item' ? { ...e, phase: 'end' } : e, at = e.type === 'item' ? log.findIndex((x) => x.type === 'item' && x.id === e.id) : -1;
+      if (run && ['turn.start', 'item', 'turn.end', 'notice', 'ask', 'ask.done'].includes(e.type)) {
+        const { log } = run, kept = e.type === 'item' ? { ...e, phase: 'end' } : e, at = e.type === 'item' ? log.findIndex((x) => x.type === 'item' && x.id === e.id) : -1;
         if (at < 0) log.push(kept); else log[at] = kept;
         if (e.type !== 'item' || e.phase === 'end') save(c);
       }
@@ -188,9 +188,8 @@ function create(host, can, { script, pace }) {
       }
       if (message) emit({ type: 'context', used: used(), max: max() });
       if (can('usage.limits')) host.event(null, { type: 'limits', windows: windows() });
-      emit({ type: 'turn.end', turn: t, how, ...(error ? { error } : {}), tokens: { input: used(), output: run.out, cached: used() - 1500 }, cost: 0.01, at: Date.now() });
-      save(c);
-      S.run = null;
+      S.run = null; // (the next message may come as soon as this one's end is told)
+      emit({ type: 'turn.end', turn: t, how, ...(error ? { error } : {}), tokens: { input: used(), output: run.out, cached: used() - 1500 }, cost: 0.01, at: Date.now() }, run);
       if (dead) { emit({ type: 'gone', why: dead }); end(); } else if (how === 'done' && message) emit({ type: 'suggestion', text: 'And now the tests', turn: t });
     }
     // Starts a turn and gives its id, as soon as it has one.

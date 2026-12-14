@@ -543,7 +543,10 @@ async function install(c) {
         fs.writeFileSync(path.join(stage, f), data, { mode });
       }
     } else {
-      for (const f of ['package.json', 'package-lock.json', ...CODE_FILES]) fs.copyFileSync(path.join(SERVER_DIR, f), path.join(stage, f));
+      for (const f of ['package.json', 'package-lock.json', ...CODE_FILES]) {
+        fs.mkdirSync(path.dirname(path.join(stage, f)), { recursive: true });
+        fs.copyFileSync(path.join(SERVER_DIR, f), path.join(stage, f));
+      }
       if (fs.existsSync(SKILLS_DIR)) for (const f of filesUnder(SKILLS_DIR)) {
         fs.mkdirSync(path.dirname(path.join(stage, 'skills', f)), { recursive: true });
         fs.copyFileSync(path.join(SKILLS_DIR, f), path.join(stage, 'skills', f)); // (with its mode, as scp did)

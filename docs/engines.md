@@ -111,7 +111,7 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 
 | Feature | On the page | Claude | Codex | Without it |
 | --- | --- | --- | --- | --- |
-| `stream.text` | The reply appears as it is written | ✓ | ✓ | fallback: it appears in one piece |
+| `stream.text` | The reply appears as it is written | ✓ | ✓ | fallback: it comes in one piece, and the page types it out |
 | `item.thinking` | Thinking steps | ✓ | ✓ | absent |
 | `item.tool` | Tool cards, diffs of changed files, “Changed N files” | ✓ | ✓ | absent |
 | `item.subagent` | A subagent’s steps inside its card | ✓ | ○ | fallback: in one flat list |

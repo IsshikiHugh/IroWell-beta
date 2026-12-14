@@ -9,10 +9,11 @@ import readline from 'node:readline';
 import { randomUUID, createHash } from 'node:crypto';
 import { execFileSync, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { query as sdkQuery, listSessions, getSessionMessages, getSessionInfo, renameSession } from './claude.mjs';
 import { createCodex } from './codex.mjs';
+import { createCore } from './core/index.mjs';
 import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 // The tests' stand-in for Claude Code (test/fakeclaude/claude.mjs): started in place of the real CLI, by every query.
 const FAKE_CLAUDE = process.env.IRO_FAKE_CLAUDE || '';
@@ -495,6 +496,7 @@ function emit(sid, ev, replay = false) {
   const l = line(e);
   for (const c of subscribers) c.write(l);
   tap(e, replay);
+  return e.seq;
 }
 
 // ---- sessions ----
@@ -518,6 +520,36 @@ const codex = createCodex({ dir: DIR, sessions, remote: () => remote, emit, part
     for (const c of subscribers) c.write(line({ type: 'compact', removed }));
   },
 });
+// The sessions of engines that follow the contract (server/engines), run by the core. Claude's and Codex's don't yet;
+// IRO_TEST_ENGINES names a module with the tests' own (a list of declarations, its default export).
+const core = createCore({ dir: DIR, sessions, remote: () => remote, emit, partial, log, holdMs: HOLD_MS, resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf,
+  engines: process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [],
+  closeShells(sid) { for (const t of shellsOf(sid)) closeShell(t); }, resetEvents: (sid, seqs) => forgetEvents(seqs), workOf: (s) => workplace(s),
+  instructions: () => uiPrompt(), skills: () => skillList(),
+  turnNotes: (s) => [progressNews(s.nativeSessionId).hookSpecificOutput?.additionalContext].filter(Boolean),
+  toolRan: (s, e) => (e.tool === 'command' ? [{ tool_name: 'Bash', cwd: e.cwd || s.cwd, tool_input: { command: e.command } }] : e.tool === 'edit' ? e.files.map((f) => ({ tool_name: 'Write', cwd: s.cwd, tool_input: { file_path: f.path } })) : [])
+    .map((x) => workplaceCheck(s, { ...x, ...(e.parent ? { agent_id: e.parent } : {}) }).hookSpecificOutput?.additionalContext).filter(Boolean).join('\n\n'),
+  suggests: () => settings.suggest && subscribers.size > 0, procsOf: (s) => procsOf(s), ended: (s) => stopLeftovers(s),
+  notesOf: (text) => (text.trimStart().startsWith('<task-notification>') ? parseNotifications(text) : []) });
+// Events taken out of the log, here and in the copies of those that have them.
+function forgetEvents(seqs) {
+  const gone = new Set(seqs), keep = events.filter((e) => !gone.has(e.seq));
+  events.length = 0;
+  for (const e of keep) events.push(e);
+  for (const c of subscribers) c.write(line({ type: 'compact', removed: seqs, replaced: [] }));
+}
+// IroWell's skills, as an engine is told of them: { name, description, path } of each skills/<name>/SKILL.md.
+function skillList() {
+  let names = [];
+  try { names = fs.readdirSync(SKILLS_DIR); } catch {}
+  return names.flatMap((n) => {
+    const file = path.join(path.resolve(SKILLS_DIR), n, 'SKILL.md');
+    try { return [{ name: n, description: /^description:\s*(.+)$/m.exec(fs.readFileSync(file, 'utf8'))?.[1].trim().replace(/^(["'])([\s\S]*)\1$/, '$2') || '', path: file }]; } catch { return []; }
+  });
+}
+// What runs a session: the part for its engine, or null (Claude's: this file). And the id its engine knows it by.
+const runnerOf = (s) => (s.engine === 'codex' ? codex : core.has(s.engine) ? core : null);
+const nativeOf = (s) => (s.engine && s.engine !== 'claude' ? s.nativeSessionId : s.claudeSessionId) || null;
 const alive = (s) => !!s && !s.closed && s.state !== 'ended'; // its CLI runs here (not detached)
 const REWINDING = 'This session is rewinding: try again in a moment';
 // `p`, or nothing once `ms` have passed.
@@ -1039,7 +1071,7 @@ function ownerIn(env) {
 }
 const sessionOf = (o) => (o.codex ? codex.rootOf(o.cid) : o.cid);
 // The id a session's processes are known by: its Claude session's, or its Codex thread's.
-const cidOf = (s) => (s.engine === 'codex' ? s.nativeSessionId : s.claudeSessionId) || null;
+const cidOf = nativeOf;
 // The session that started this daemon is none of ours: its processes are left alone.
 const startedUs = (cid) => !!cid && (cid === process.env.CLAUDE_CODE_SESSION_ID || cid === process.env.CODEX_THREAD_ID);
 // Every process of a session: { list: [{ pid, ppid, start (ms), cid, cli, codex, cmd }], info(pid): { ppid,
@@ -1619,7 +1651,7 @@ async function jobEnded(s, job, noteOf, done = () => {}) {
   (s.reports ||= []).push({ text, done });
   // (a moment later: the others that ended in the same scan, whose notes are still being read, go with it)
   clearTimeout(s.reportTimer);
-  s.reportTimer = setTimeout(() => (s.engine === 'codex' ? codex.report(s) : drainQueue(s)), 1500);
+  s.reportTimer = setTimeout(() => { const r = runnerOf(s); if (r) r.report(s); else drainQueue(s); }, 1500);
 }
 // Every report not sent yet, as one message: each shown as its note (the first heads the turn). The units'
 // records go only once it is in the CLI.
@@ -1729,7 +1761,7 @@ setInterval(() => {
   for (const s of sessions.values()) {
     if (!alive(s)) continue; // (its CLI is gone)
     const busy = s.state === 'running' || s.state === 'waiting';
-    const bg = [...(s.tasks?.values() || [])].some((t) => t.status === 'running');
+    const bg = [...(s.tasks?.values() || [])].some((t) => (t.status || t.state) === 'running');
     if (!busy && !bg) continue;
     partial(s.id, { op: 'tick', turnStart: s.turnStart, at: Date.now() });
   }
@@ -2505,7 +2537,7 @@ if (!USAGE_INTERVALS.includes(settings.usageInterval)) settings.usageInterval = 
 if (jsonKind(settings.defaults) !== 'object' || !settings.defaults) settings.defaults = {};
 if (settings.defaults.mode === 'plan') delete settings.defaults.mode; // (no longer offered)
 delete settings.codexDefaults?.mode;
-const shownSettings = () => ({ suggest: settings.suggest, usageInterval: settings.usageInterval, defaults: settings.defaults, codexDefaults: settings.codexDefaults,
+const shownSettings = () => ({ suggest: settings.suggest, usageInterval: settings.usageInterval, defaults: settings.defaults, codexDefaults: settings.codexDefaults, engineDefaults: settings.engineDefaults || {},
   defaultEngine: settings.defaultEngine || null, intervals: USAGE_INTERVALS, color: settings.color || null });
 
 // Each guess is a CLI process of its own (hundreds of MB): at most MAX_GUESSES at once (when many sessions
@@ -2591,11 +2623,11 @@ function btwAsk(t, text) {
   const recap = earlier.length
     ? 'Earlier in this side discussion:\n' + earlier.map((m) => `${m.role === 'user' ? 'Q' : 'A'}: ${m.text}`).join('\n') + '\n\nNext question: '
     : '';
-  // A Codex conversation's: its own model answers from the thread as it is (codex.sample), a question at a time,
+  // Another engine's: it answers from the conversation as it is (codex.sample, core.side), a question at a time,
   // each with the thread's earlier ones (as a Claude thread whose process has gone).
-  if (t.engine === 'codex') {
-    const s = sessions.get(t.sid);
-    codex.sample(s?.engine === 'codex' && same(s) ? s : null, PREFIX + recap + text).then((answer) => {
+  if (t.engine) {
+    const s = sessions.get(t.sid), mine = s?.engine === t.engine && same(s) ? s : null;
+    (t.engine === 'codex' ? codex.sample(mine, PREFIX + recap + text) : core.side(mine, PREFIX + recap + text, (x) => out({ op: 'btw', text: x }))).then((answer) => {
       t.messages.push({ role: 'assistant', text: answer, at: Date.now() });
       t.busy = false;
       saveBtw(t);
@@ -3210,6 +3242,7 @@ const handlers = {
     for (const e of events) if (e.kind === 'seen' && e.seq > since) ends[e.sid] = e.end;
     if (Object.keys(ends).length) c.write(line({ type: 'seen', ends }));
     for (const e of events) if (e.seq > since) c.write(line(e));
+    core.live((m) => c.write(line(m)));
     subscribers.add(c);
     recheckAuth(); // (the UI's connection: not a skill's script, nor a one-off command's)
   },
@@ -3609,7 +3642,7 @@ const handlers = {
     let t = bid && btwThread(bid);
     if (bid && !t) throw new Error('That side thread is gone');
     if (!t) {
-      t = { bid: randomUUID().slice(0, 8), sid: s.id, claudeSessionId: id, cwd: s.cwd, created: Date.now(), messages: [], ...(s.engine === 'codex' ? { engine: 'codex' } : {}) };
+      t = { bid: randomUUID().slice(0, 8), sid: s.id, claudeSessionId: id, cwd: s.cwd, created: Date.now(), messages: [], ...(runnerOf(s) ? { engine: s.engine } : {}) };
       btwThreads.set(t.bid, t);
     }
     if (t.busy) throw new Error('Still answering the previous question');
@@ -3728,8 +3761,13 @@ const handlers = {
   // The defaults for new sessions ({ model, effort, mode }; null/'' clears one), the usage sampling interval,
   // and the page's theme colour on this machine (a colour name or #rrggbb; null/'' for the built-in one).
   async setSettings(c, { engine = 'claude', cwd, defaults, defaultEngine, usageInterval, color }) {
-    if (!['claude', 'codex'].includes(engine)) throw new Error('Unknown engine');
-    if (defaults) {
+    if (!['claude', 'codex'].includes(engine) && !core.has(engine)) throw new Error('Unknown engine');
+    if (defaults && core.has(engine)) {
+      // ({ model, effort, access }: checked by the engine when a session starts with them)
+      const next = { ...settings.engineDefaults?.[engine], ...defaults };
+      for (const k of Object.keys(next)) if (!['model', 'effort', 'access'].includes(k) || !next[k]) delete next[k];
+      settings.engineDefaults = { ...settings.engineDefaults, [engine]: next };
+    } else if (defaults) {
       const field = engine === 'codex' ? 'codexDefaults' : 'defaults';
       const next = { ...settings[field] };
       for (const k of engine === 'codex' ? ['model', 'effort', 'permissions', 'approvalsReviewer'] : ['model', 'effort', 'mode']) {
@@ -3743,7 +3781,7 @@ const handlers = {
       settings[field] = next;
     }
     if (defaultEngine !== undefined) {
-      if (defaultEngine && !['claude', 'codex'].includes(defaultEngine)) throw new Error('Unknown default engine');
+      if (defaultEngine && !['claude', 'codex'].includes(defaultEngine) && !core.has(defaultEngine)) throw new Error('Unknown default engine');
       settings.defaultEngine = defaultEngine || null;
     }
     if (usageInterval != null) {
@@ -3853,13 +3891,13 @@ const movable = (s) => !working(s) && !btwBusy(s);
 async function handOver(s) {
   let told;
   moving.set(s.id, new Promise((r) => (told = r)));
-  if (s.engine === 'codex') {
+  if (runnerOf(s)) {
     try {
-      const data = await codex.handover(s);
+      const data = await runnerOf(s).handover(s);
       if (!data) return;
       sessions.delete(s.id);
       if (retiring.target) reply(retiring.target, { type: 'handover', sid: s.id, ...data });
-    } catch (e) { log('Codex handover:', e.message); }
+    } catch (e) { log(`[${s.id}] handover:`, e.message); }
     finally { moving.delete(s.id); told(); }
     return;
   }
@@ -3881,7 +3919,7 @@ async function tryHandover() {
   handing = true;
   try {
     // (each looked at again when its turn comes: one detached, archived or busy since the list was made stays)
-    for (const s of liveOwn()) if (alive(s) && !moving.has(s.id) && (s.engine === 'codex' ? codex.canMove(s) : movable(s)) && retiring.ready) await handOver(s);
+    for (const s of liveOwn()) if (alive(s) && !moving.has(s.id) && (runnerOf(s) ? runnerOf(s).canMove(s) : movable(s)) && retiring.ready) await handOver(s);
     if (retiring.ready && !liveOwn().length && !btwBusy()) {
       await codex.rpc.stop();
       log('retired: every session has moved to the new daemon');
@@ -4058,8 +4096,8 @@ function fromUpstream(link, l) {
     // Detached or archived there before it moved (a daemon of an older release hands those over too): it
     // stays so here, with no CLI for a row the page shows closed.
     if (r.closed) { log(`[${m.sid}] handed over detached: not started`); return; }
-    if (m.engine === 'codex') {
-      const transfer = codex.takeOver(m).catch(e => { emit(m.sid, { kind: 'error', text: e.message }); emit(m.sid, { kind: 'closed' }); });
+    if (m.engine === 'codex' || core.has(m.engine)) {
+      const transfer = runnerOf(m).takeOver(m).catch(e => { emit(m.sid, { kind: 'error', text: e.message }); emit(m.sid, { kind: 'closed' }); });
       transferring.set(m.sid, transfer);
       transfer.finally(() => transferring.delete(m.sid));
       return;
@@ -4647,7 +4685,7 @@ function gitPlace(dir) {
 // What the title shows: { root, branch, other (not the session folder's own checkout), set (by the session) }.
 function workplace(s) {
   let set = null;
-  const id = s.claudeSessionId || (s.engine === 'codex' && s.nativeSessionId); // (a Codex session: its thread id)
+  const id = nativeOf(s);
   try { set = id && readJson(workplaceFile(id), null); } catch {}
   const at = (set && fs.existsSync(set.dir) && gitPlace(set.dir)) || gitPlace(s.cwd);
   if (!at) return null;
@@ -4664,7 +4702,7 @@ function workplaceCheck(s, input) {
     else if (input.tool_name === 'Bash') {
       dir = input.cwd; // where the shell is now
       // a checkout, a new worktree: the branch beside the title follows at once
-      if (/\bgit\b.*\b(checkout|switch|worktree)\b/.test(ti.command || '')) { gitCache.clear(); if (s.engine !== 'codex') refreshStats(s); } // (the page asks for a Codex session's)
+      if (/\bgit\b.*\b(checkout|switch|worktree)\b/.test(ti.command || '')) { gitCache.clear(); if (!runnerOf(s)) refreshStats(s); } // (the page asks for another engine's)
     } else if (input.tool_name === 'EnterWorktree' || input.tool_name === 'ExitWorktree') { gitCache.clear(); dir = input.tool_response?.worktreePath || input.cwd; }
     const at = dir && fs.existsSync(dir) && gitPlace(dir);
     const shown = at && workplace(s);
@@ -4686,7 +4724,7 @@ Object.assign(handlers, {
   workplaceCli(c, { session, op, dir }) {
     const file = workplaceFile(session);
     // (the live copy first: a detached one stays listed, before the copy its reattach made)
-    const same = (x) => x.claudeSessionId === session || (x.engine === 'codex' && x.nativeSessionId === session);
+    const same = (x) => nativeOf(x) === session;
     const s = [...sessions.values()].find((x) => same(x) && alive(x)) ?? [...sessions.values()].find(same);
     if (op === 'set') {
       if (typeof dir !== 'string' || !fs.existsSync(dir)) throw new Error(`No such directory: ${dir}`);
@@ -4699,7 +4737,7 @@ Object.assign(handlers, {
     else if (op !== 'show') throw new Error(`Unknown command: ${op}`);
     if (!s) return { text: op === 'show' ? 'This session is not one of this IroWell daemon\'s.' : 'Saved.' };
     s.workplaceAsked?.clear();
-    if (op !== 'show') refreshStats(s);
+    if (op !== 'show' && s.engine !== 'codex' && !core.has(s.engine)) refreshStats(s);
     return { text: workplaceText(workplace(s)) };
   },
 });
@@ -4847,6 +4885,7 @@ async function start() {
   try { await seedRecent(); } catch (e) { log('cannot seed the recent sessions', e); }
   emitDormant();
   codex.dormant();
+  core.dormant();
   ready();
   for (const l of links) l.sock.write(line({ type: 'adopted' }));
   pruneReleases();
@@ -4868,7 +4907,7 @@ async function stopDaemon(why) {
   for (const l of links) l.request({ type: 'shutdown' }); // a daemon still finishing sessions of an older release
   const own = liveOwn();
   for (const s of own) {
-    if (s.engine === 'codex') continue;
+    if (runnerOf(s)) continue;
     dropQueue(s, true);
     takeBack(s, { back: true }); // (not handed to a CLI that is closing)
     for (const rid of [...s.pending.keys()]) settle(s, rid, false, { cancelled: true });
@@ -4876,6 +4915,7 @@ async function stopDaemon(why) {
     try { s.q?.close(); } catch {}
   }
   for (const t of btwThreads.values()) try { t.proc?.q.close(); } catch {}
+  await Promise.race([core.stop(), new Promise((r) => setTimeout(r, 10000))]);
   await codex.rpc.stop();
   await Promise.race([Promise.all(own.map((s) => s.done)), new Promise((r) => setTimeout(r, 10000))]);
   await Promise.all([...stopping]); // what they left running is stopped (GRACE_MS at most)
@@ -4931,27 +4971,29 @@ if (IDLE_MS > 0) setInterval(idleCheck, Math.max(1000, Math.min(10 * 60e3, IDLE_
 // newer sid) or archived goes entirely. Only deletes, never reorders: a client's `since` stays valid.
 // Clients that synced earlier keep what they have; client.mjs trims its cache from 'compact'.
 const COMPACT_MS = Number(process.env.IRO_COMPACT_MS) || 60_000;
+// (a conversation, by its engine and the engine's id for it; a Claude one by its id alone)
+const keyOf = (x) => { const id = x && nativeOf(x); return id && x.engine && x.engine !== 'claude' ? `${x.engine}:${id}` : id; };
 function compactEvents() {
   const info = new Map(); // sid -> { created, cid, archived, state }
   for (const e of events) {
     const x = info.get(e.sid) || info.set(e.sid, {}).get(e.sid);
     if (e.kind === 'created') x.created = e;
-    if (e.kind === 'init' || e.kind === 'created') x.cid = e.engine === 'codex' ? `codex:${e.nativeSessionId}` : e.claudeSessionId;
+    if (e.kind === 'init' || e.kind === 'created') x.cid = keyOf(e) || x.cid;
     if (e.kind === 'archived') x.archived = true;
     if (e.kind === 'state') x.state = e;
-    if (e.kind === 'user_text' || (e.kind === 'msg' && e.msg.type === 'result')) x.last = e.ts; // as the page counts activity
+    if (e.kind === 'user_text' || (e.kind === 'msg' && e.msg.type === 'result') || (e.kind === 'ev' && e.ev.type === 'turn.end' && !e.past)) x.last = e.ts; // as the page counts activity
   }
   const newest = new Map(); // Claude session id -> seq of its newest row's 'created'
   for (const [sid, x] of info) {
     const row = sessions.get(sid);
-    const cid = row?.engine === 'codex' ? `codex:${row.nativeSessionId}` : row?.claudeSessionId || x.cid;
+    const cid = keyOf(row) || x.cid;
     if (cid && x.created && x.created.seq > (newest.get(cid) ?? 0)) newest.set(cid, x.created.seq);
   }
   const drop = new Set(), stub = new Map(); // sid -> the kept 'state' event
   for (const [sid, x] of info) {
     if (!sid || alive(sessions.get(sid)) || remote.has(sid) || moving.has(sid)) continue;
     const row = sessions.get(sid);
-    const cid = row?.engine === 'codex' ? `codex:${row.nativeSessionId}` : row?.claudeSessionId || x.cid;
+    const cid = keyOf(row) || x.cid;
     // (no 'created' left: an earlier pass dropped the row, and this came in after, e.g. its CLI's end)
     if (!x.created || x.archived || (cid && newest.get(cid) !== x.created.seq)) drop.add(sid);
     else stub.set(sid, x.state); // again for one trimmed before: what came in since goes too
@@ -4971,7 +5013,7 @@ function compactEvents() {
   for (const sid of stub.keys()) {
     const x = info.get(sid), s = sessions.get(sid);
     if (x.created.compacted) continue;
-    Object.assign(x.created, { dormant: true, compacted: true, ...(x.created.engine === 'codex' ? { nativeSessionId: s?.nativeSessionId || x.created.nativeSessionId } : { claudeSessionId: s?.claudeSessionId || x.cid }), lastActive: x.last || x.created.lastActive || x.created.ts });
+    Object.assign(x.created, { dormant: true, compacted: true, ...(x.created.engine && x.created.engine !== 'claude' ? { nativeSessionId: s?.nativeSessionId || (x.cid ? x.cid.slice(x.created.engine.length + 1) : x.created.nativeSessionId) } : { claudeSessionId: s?.claudeSessionId || x.cid }), lastActive: x.last || x.created.lastActive || x.created.ts });
     delete x.created.resumed; // (its 'resumed' line went with the rest)
     delete x.created.nonce;
     if (s?.color) x.created.color = s.color;
@@ -5016,7 +5058,7 @@ setInterval(() => {
   for (const s of liveOwn()) {
     if (!quiet(s) || Date.now() - Math.max(s.lastMsgAt || 0, s.created) < min * 60e3) continue;
     // Not one forwarded to Slack (an answer there may be hours off).
-    if (fwd.has(s.engine === 'codex' ? s.nativeSessionId : s.claudeSessionId)) continue;
+    if (fwd.has(nativeOf(s))) continue;
     log(`[${s.id}] quiet for ${min} min: detached`);
     Promise.resolve(handlers.close(null, { sid: s.id })).catch((e) => log(`[${s.id}] idle detach failed`, e));
   }
@@ -5105,6 +5147,16 @@ for (const [type, handle] of Object.entries(codex.handlers)) {
     if (engine !== 'claude') throw new Error('Unknown engine');
     if (!claude) throw new Error('This operation is not available for Claude');
     return claude(c, args);
+  };
+}
+
+for (const [type, handle] of Object.entries(core.handlers)) {
+  const other = handlers[type];
+  handlers[type] = (c, args) => {
+    const s = sessions.get(args.sid);
+    if (s && core.has(s.engine) && args.engine && args.engine !== s.engine) throw new Error('The conversation engine cannot be changed');
+    if (!other || core.has(s?.engine || args.engine)) return handle(c, args);
+    return other(c, args);
   };
 }
 

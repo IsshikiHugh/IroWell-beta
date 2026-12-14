@@ -5,7 +5,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 // The code of server/ a release carries (package*.json: npm rewrites them)
-export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'codex.mjs', 'codex-rpc.mjs', 'codex-usage.mjs', 'codex-runtime.json'];
+export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'codex.mjs', 'codex-rpc.mjs', 'codex-usage.mjs', 'codex-runtime.json',
+  'core/index.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs'];
 
 // IroWell's state folder (~/.iro-coding), made and kept private: only this user enters it. It holds what no
 // one else may read (pasted images, logs of tool inputs, side questions) or change (the releases and the socket

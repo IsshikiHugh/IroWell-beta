@@ -83,6 +83,15 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
     const r = given(textOf((await ask(s, A.sid, say.given, { notes: ['mind the gap'] })).items));
     return needs(r.instructions.includes(A.instructions), 'no instructions') || needs(r.skills.includes(SKILL.path), 'no skills') || needs(r.notes.includes('mind the gap'), 'no notes');
   });
+  await test('turn.send', 'the next message is taken the moment the turn before it ends', async () => {
+    const { turn } = await s.send({ text: say.text });
+    const next = await new Promise((resolve) => {
+      const look = () => { if (!of(A.sid).some((e) => e.type === 'turn.end' && e.turn === turn)) return; wakes.delete(look); resolve(s.send({ text: say.text }).catch((e) => e)); };
+      wakes.add(look);
+      look();
+    });
+    return next instanceof Error ? `refused: ${next.message}` : needs((await ended(A.sid, next.turn)).how === 'done', 'it failed');
+  });
   await test('turn.interrupt', 'stops the turn, which says so, and the next message works', async () => {
     const { turn } = await s.send({ text: say.slow });
     await until(() => of(A.sid).some((e) => e.type === 'item' && e.turn === turn && e.kind !== 'user'), 'the first step');

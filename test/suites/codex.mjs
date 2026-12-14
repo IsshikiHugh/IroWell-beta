@@ -479,6 +479,7 @@ try {
  await ask('send',{sid:re.sid,text:'malformed',messageId:'malformed'});
  await until(()=>T.state(re.sid)==='ended',5000,'malformed protocol shuts down runtime');
  const isolated=path.join(work,'no-claude'), release=path.join(isolated,'release');fs.mkdirSync(release,{recursive:true});
+ for(const f of CODE_FILES)fs.mkdirSync(path.dirname(path.join(release,f)),{recursive:true});
  for(const f of CODE_FILES)fs.copyFileSync(path.join(REPO,'server',f),path.join(release,f));
  // (its other packages, but not the Claude SDK)
  const mods=path.join(REPO,'server','node_modules');fs.mkdirSync(path.join(release,'node_modules'));

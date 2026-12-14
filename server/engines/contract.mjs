@@ -10,7 +10,7 @@
 // anything else (a command's description, its output while it runs) is no feature but a field with a `?`: shown when it
 // is there. What IroWell can do by itself for every engine (output styles, defaults, skills) is not here.
 // Nothing is imported here, so the page can load this file too.
-// (The daemon and the page don't read this list yet: they move over to it engine by engine.)
+// (Read by server/core and the page for every engine but Claude and Codex, whose sessions move over to it one by one.)
 
 // ---- answers -------------------------------------------------------------------------------------------------
 // `true`, or one of these. The page treats both the same; they differ in what can be done about it.
@@ -68,7 +68,7 @@ export const FEATURES = {
   'input.commands': may('input', 'The engine’s own commands and skills, offered in the composer', 'absent'),
   'compact': may('input', '/compact, and a line where the context was compacted', 'grey'),
 
-  'stream.text': may('content', 'The reply appears as it is written', 'fallback', 'it appears in one piece'),
+  'stream.text': may('content', 'The reply appears as it is written', 'fallback', 'it comes in one piece, and the page types it out'),
   'item.thinking': may('content', 'Thinking steps', 'absent'),
   'item.tool': may('content', 'Tool cards, diffs of changed files, “Changed N files”', 'absent'),
   'item.subagent': may('content', 'A subagent’s steps inside its card', 'fallback', 'in one flat list', ['item.tool']),
@@ -191,6 +191,9 @@ const IMAGE = { type: 'str', data: 'str' };
 // are the same for all (an item in the history is at 'end').
 const ITEM = {
   user: { text: 'str', 'images?': list(IMAGE) },
+  // What the engine read that you didn't write: a subagent or a background task reporting back, another session's message,
+  // a schedule firing. One of these begins a turn that is not by `user`; in the middle of a turn, where it was read.
+  note: { source: one('agent', 'task', 'session', 'wakeup', 'other'), title: 'str', 'from?': 'str', 'body?': 'str', 'status?': 'str', 'exit?': 'num', 'toolUses?': 'num', 'durationMs?': 'num' },
   text: { text: 'str' },
   thinking: { 'text?': 'str' },
 };
@@ -240,7 +243,7 @@ export function eventProblem(e) {
 // The features an event is part of: an engine may report it only if it supports them all.
 const USES = {
   'session': () => [], 'turn.start': () => [], 'title': () => [], 'settings': () => [], 'gone': () => [],
-  'item': (e) => [...({ user: [], text: ['item.text'], thinking: ['item.thinking'], tool: ['item.tool'] }[e.kind] || []), ...(e.parent ? ['item.subagent'] : [])],
+  'item': (e) => [...({ user: [], note: [], text: ['item.text'], thinking: ['item.thinking'], tool: ['item.tool'] }[e.kind] || []), ...(e.parent ? ['item.subagent'] : [])],
   'delta': (e) => [{ text: 'stream.text', thinking: 'item.thinking', output: 'item.tool' }[e.of]],
   'turn.end': () => ['turn.end'],
   'ask': (e) => [e.kind === 'permission' ? 'ask.permission' : 'ask.question'],
@@ -301,10 +304,11 @@ export const OPS = {
   agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', 'tools?': list('str'), 'approve?': 'any', 'system?': 'str', 'signal?': 'any' }, { text: 'str' }), // (approve: asked before each tool, ({ name, input }) → true, or why not; no tools: one question, one answer)
   start: op('engine', ['session.start'], SESSION, HANDLE),
   resume: op('engine', ['session.resume'], { ...SESSION, id: 'str' }, HANDLE),
-  fork: op('engine', ['fork'], { ...SESSION, id: 'str', 'at?': 'str' }, HANDLE), // (at: the last turn it keeps; none: all of them)
+  fork: op('engine', ['fork'], { ...SESSION, id: 'str', 'at?': 'str' }, HANDLE), // (at: the last turn it keeps, none: all of them; the turns keep their ids)
 
   // A message is put together whole: the text, and all that goes with it. It is sent only while no turn runs (IroWell
-  // keeps the queue). Its turn begins with it, as the `user` item: the text alone, without the notes.
+  // keeps the queue: the next one may come the moment turn.end is reported), and an engine that fails here has not taken it. Its turn begins with it, as the `user` item: the
+  // text alone, without the notes.
   send: op('session', ['turn.send'], { text: 'str', 'notes?': list('str'), 'images?': list(IMAGE), 'skills?': list({ name: 'str', path: 'str' }), 'model?': 'str', 'effort?': 'str', 'access?': ACCESS_VALUE }, { turn: 'str' },
     { images: 'input.images', skills: 'input.commands', model: 'model.switch', effort: 'model.switch', access: 'access' }),
   setAccess: op('session', ['access'], { access: ACCESS_VALUE }, { from: one('now', 'next') }), // (while a turn runs; next: it holds from the next message)

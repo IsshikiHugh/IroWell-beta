@@ -20,7 +20,7 @@ const exactly = (problems, ...patterns) => problems.length === patterns.length &
   const item = (kind, own) => ({ type: 'item', id: 'i', turn: 't', kind, phase: 'end', ...own });
   const tool = (name, own) => item('tool', { tool: name, name: 'X', ...own });
   const events = [
-    { type: 'session', id: 'n' }, { type: 'turn.start', turn: 't', by: 'user' }, item('user', { text: 'hi' }), item('text', { text: 'hello', parent: 'p' }), item('thinking', {}),
+    { type: 'session', id: 'n' }, { type: 'turn.start', turn: 't', by: 'user' }, item('user', { text: 'hi' }), item('text', { text: 'hello', parent: 'p' }), item('thinking', {}), item('note', { source: 'task', title: 'x', exit: 0 }),
     tool('command', { command: 'ls', describe: 'List files', exit: 0 }), tool('read', { path: '/a' }), tool('edit', { files: [{ path: '/a', how: 'change', diff: '@@' }] }),
     tool('search', { query: 'x' }), tool('fetch', { url: 'https://example.com' }), tool('websearch', { query: 'x' }), tool('agent', { prompt: 'x', agent: 'explorer' }),
     tool('mcp', { server: 's', input: { a: 1 } }), tool('skill', { skill: 's' }), tool('other', { input: 'x' }),

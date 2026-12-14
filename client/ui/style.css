@@ -221,6 +221,7 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
 .sess .m { display: flex; gap: 8px; font-size: 10px; line-height: 1.35; color: var(--muted); padding-left: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sess-bg { margin-left: auto; font-variant-numeric: tabular-nums; }
 .sess-provider { display: flex; flex: none; margin-left: 6px; color: var(--muted); opacity: .7; }
+.sess-vendor { font-size: 9px; font-weight: 700; line-height: 10px; }
 .sess.active .sess-provider { color: #fff; opacity: .85; }
 .sess.active { background: var(--sc); border-left-color: color-mix(in srgb, var(--sc) 82%, #000); }
 .sess.active, .sess.active .t, .sess.active .waits { color: #fff; }
@@ -696,6 +697,8 @@ table.diff tr.sep td { text-align: center; color: var(--muted); background: var(
 .approval .ask { font-weight: 600; }
 .approval .btns { display: flex; gap: 8px; margin-top: 10px; }
 .approval .btns button { padding: 6px 16px; }
+.approval > .other { margin-top: 10px; }
+.approval .form-field { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 10px; }
 .tool:has(.q) { border-radius: 16px; background: var(--raise); box-shadow: 0 1px 2px var(--shadow); }
 /* A question card is a plain card: no status dot or icon, a neutral border, no divider, buttons on the right. */
 .tool:has(.q) .tool-status, .tool:has(.q) .tool-icon { display: none; }
@@ -731,9 +734,9 @@ table.diff tr.sep td { text-align: center; color: var(--muted); background: var(
 .q .opt-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .q .opt-label { font-weight: 400; }
 .q .desc { color: var(--muted); font-size: 12.5px; }
-.q .other { display: block; width: 100%; padding: 10px 14px; border-radius: 12px;
+.q .other, .approval > .other { display: block; width: 100%; padding: 10px 14px; border-radius: 12px;
             line-height: 1.45; resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
-.q .other:not(:placeholder-shown) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--card)); }
+.q .other:not(:placeholder-shown), .approval > .other:not(:placeholder-shown) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--card)); }
 /* Answered: your own text stays, greyed and read-only; an unused box goes away. */
 .q .other:disabled { color: var(--muted); border-color: var(--line); background: var(--panel); cursor: default; }
 .q .other:disabled:placeholder-shown { display: none; }
@@ -1001,8 +1004,9 @@ footer .row { display: flex; max-width: 860px; }
 .sb-spacer { flex: 1; }
 .sb-meter { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 #sb-ctx { cursor: pointer; border-radius: 6px; padding: 1px 4px; margin: 0 -4px; transition: background .15s; }
-#sb-ctx:hover { background: var(--panel); }
-#sb-ctx:hover .sb-lab, #sb-ctx:hover .sb-dim { color: var(--fg); }
+#sb-ctx.off { opacity: .5; cursor: default; }
+#sb-ctx:not(.off):hover { background: var(--panel); }
+#sb-ctx:not(.off):hover .sb-lab, #sb-ctx:not(.off):hover .sb-dim { color: var(--fg); }
 .sb-lab { color: var(--muted); }
 .mini { width: 56px; height: 4px; border-radius: 2px; background: var(--code); overflow: hidden; display: inline-block; }
 .mini-fill { display: block; height: 100%; border-radius: 2px; background: var(--muted); }
@@ -1050,6 +1054,7 @@ select { font: inherit; font-size: 12px; color: inherit; background: var(--card)
 #popup[hidden] { display: none; }
 .pop-item { display: flex; gap: 12px; padding: 5px 12px; cursor: pointer; align-items: baseline; min-width: 0; border-radius: 8px; }
 .pop-item.sel { background: var(--panel); }
+.pop-item.off { opacity: .5; }
 .pop-main { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; } /* (a deep path: cut, not a sideways scrollbar) */
 .pop-desc { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop-skill .pop-main { max-width: 55%; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
@@ -1532,7 +1537,7 @@ details[open] > summary::before, .steps.open .steps-head .chev::before, .trig.op
 /* a notice (dialog.js tell): a toast that stays a little longer and can hold a few lines */
 .toast.note { max-width: min(360px, calc(100vw - 16px)); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; padding: 6px 10px; pointer-events: auto; z-index: 82; }
 /* Codex uses native items and its own permission control. */
-.codex-controls { display: contents; }
+.codex-controls, .engine-access { display: contents; }
 #codexPermissions + .dd-btn { max-width: 150px; }
 #codexPermissions + .dd-btn .dd-mode { min-width: 0; }
 .codex-controls[hidden], .codex-hidden { display: none !important; }

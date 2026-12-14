@@ -347,7 +347,7 @@ export function chevronButton(label, left, onclick) {
   return b;
 }
 const clipText = (s, n = 6000) => (s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more chars)` : s);
-const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+export const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 
 export function relPath(p, cwd) {
   if (!p || typeof p !== 'string') return p ?? '';
@@ -378,7 +378,7 @@ function clampIn(wrap, pre, lines, max) {
 }
 
 // Preformatted text (tool output, JSON).
-function clamped(text, cls = '') {
+export function clamped(text, cls = '') {
   const pre = h('pre', 'out ' + cls);
   pre.textContent = text;
   const wrap = h('div');
@@ -429,13 +429,15 @@ function diffView(hunks, lang) {
   return wrap;
 }
 
-export function unifiedDiff(text) {
+// (path: whose diff it is, when the text doesn't name the file)
+export function unifiedDiff(text, path) {
   const wrap = h('div');
   try {
     for (const patch of parsePatch(text)) {
       if (!patch.hunks.length) continue;
-      const file = (patch.newFileName || patch.oldFileName || '').replace(/^[ab]\//, '');
-      wrap.append(h('div', 'meta', file), diffView(patch.hunks, langOf(file)));
+      const file = path || (patch.newFileName || patch.oldFileName || '').replace(/^[ab]\//, '');
+      if (!path) wrap.append(h('div', 'meta', file));
+      wrap.append(diffView(patch.hunks, langOf(file)));
     }
   } catch {} // A streaming patch may not yet contain a complete hunk.
   if (!wrap.childNodes.length) wrap.append(codeView(text, 'diff'));
