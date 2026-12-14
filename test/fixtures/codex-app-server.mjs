@@ -37,7 +37,6 @@ async function handle(method,p) {
  if (method==='skills/extraRoots/set') { fs.writeFileSync(path.join(dir,'extra-roots.json'),JSON.stringify(p.extraRoots)); return {}; }
  if (method==='config/read') return {config:{model:'fixture-model',model_reasoning_effort:'medium',sandbox_mode:'read-only',developer_instructions:'Keep native instructions.',...(providerMode?{model_provider:'custom',model_providers:{custom:{name:'Fixture Gateway',base_url:'https://user:fixture-secret@gateway.example.invalid/v1?key=fixture-secret',env_key:'GATEWAY_API_KEY',requires_openai_auth:providerMode!=='env',http_headers:{'X-Api-Key':'fixture-secret'}}}}:{})},origins:{model:{name:{type:'user',file:path.join(process.env.CODEX_HOME,'config.toml')},version:'fixture'}}};
  if (method==='permissionProfile/list') return {data:[{id:':read-only',allowed:true},{id:':workspace',allowed:true},{id:':danger-full-access',allowed:false}],nextCursor:null};
- if (method==='collaborationMode/list') return {data:[{mode:'default',name:'Default'},{mode:'plan',name:'Plan'}]};
  if (method==='configRequirements/read') return {requirements:fs.existsSync(path.join(dir,'manual-review-only'))?{allowedApprovalsReviewers:['user']}:null};
  if (method==='model/list') return {data:[{id:'fixture-model',model:'fixture-model',displayName:'Fixture model',supportedReasoningEfforts:[{reasoningEffort:'medium'},{reasoningEffort:'high'}]}],nextCursor:null};
  if (method==='skills/list') return {data:[{cwd:p.cwds?.[0]||dir,skills:[

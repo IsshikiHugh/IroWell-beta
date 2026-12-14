@@ -69,7 +69,7 @@ export function codexReplay(events, from) {
   return replay;
 }
 
-export function createCodexFeed({ startTurn, startReport, turn, preamble, sendApproval, loadImage, completed, plan, step, stepChanged }) {
+export function createCodexFeed({ startTurn, startReport, turn, preamble, sendApproval, loadImage, completed, step, stepChanged }) {
   const turns = new Map(), items = new Map(), pending = new Map(), images = new Set();
   const questions = new Map();
   function question(e) {
@@ -205,7 +205,6 @@ export function createCodexFeed({ startTurn, startReport, turn, preamble, sendAp
       const entry = items.get(e.itemId);
       if (entry) { let p = entry.el.querySelector('.codex-progress'); if (!p) { p = h('div', 'codex-progress'); entry.el.append(p); } p.textContent = e.message; }
     } else if (e.kind === 'codex_turn') finish(e.turn);
-    else if (e.kind === 'codex_plan') plan(e.plan || []);
     else if (e.kind === 'codex_diff') {
       const t = ensure(e.turnId);
       let d = t.body.querySelector('.codex-turn-diff');
@@ -324,16 +323,14 @@ export const codexRuntimeLabel = info => `${info.source === 'local' ? `Your Code
 
 export function createCodexControls({ call, session, host, defaults, mount, redraw, openModal, onClose, ask, modeView, modeItem }) {
   const controls = h('div', 'codex-controls');
-  const model = h('select'), effort = h('select'), mode = h('select'), permissions = h('select');
-  model.id = 'codexModel'; effort.id = 'codexEffort'; mode.id = 'codexMode'; permissions.id = 'codexPermissions';
+  const model = h('select'), effort = h('select'), permissions = h('select');
+  model.id = 'codexModel'; effort.id = 'codexEffort'; permissions.id = 'codexPermissions';
   const option = (select, value, label) => { const o = h('option', null, label); o.value = value; select.append(o); return o; };
-  for (const [el, title] of [[model, 'Model'], [effort, 'Reasoning effort'], [mode, 'Work mode'], [permissions, 'Permissions']]) { el.title = title; el.setAttribute('aria-label', title); }
-  const MODES = [['default', 'Execute', 'Make changes and run commands'], ['plan', 'Plan', 'Discuss a plan before implementation']];
-  for (const [value, label, description] of MODES) option(mode, value, label).title = description;
+  for (const [el, title] of [[model, 'Model'], [effort, 'Reasoning effort'], [permissions, 'Permissions']]) { el.title = title; el.setAttribute('aria-label', title); }
   model.className = effort.className = 'dd-native';
-  // Model and effort share the picker. Mode and permissions each have a dropdown.
-  controls.append(model, effort, mode, permissions);
-  const menus = [mode, permissions].map(el => enhanceSelect(el, { className: 'dd-modepick', button: modeView, item: modeItem }));
+  // Model and effort share the picker; permissions have a dropdown.
+  controls.append(model, effort, permissions);
+  const menu = enhanceSelect(permissions, { className: 'dd-modepick', button: modeView, item: modeItem });
   const catalogs = new Map();
   let key = '', loaded = null, error = null, refreshAccount = null;
   function reset() { catalogs.clear(); key = ''; loaded = error = null; }
@@ -341,7 +338,7 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
     const { s, sid } = session();
     if (s.draft) {
       Object.assign(s, values);
-      s[{ setModel: 'modelSet', setEffort: 'effortSet', setMode: 'modeSet', setPermissions: 'permissionsSet' }[type]] = true;
+      s[{ setModel: 'modelSet', setEffort: 'effortSet', setPermissions: 'permissionsSet' }[type]] = true;
       if (type === 'setModel') s.effortSet = true;
     }
     else {
@@ -353,7 +350,6 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
   }
   model.onchange = () => change('setModel', { model: model.value, modelChoice: model.value, effort: '', effortChoice: '' });
   effort.onchange = () => change('setEffort', { effort: effort.value, effortChoice: effort.value });
-  mode.onchange = () => change('setMode', { mode: mode.value, modeSet: true });
   permissions.onchange = async () => {
     if (permissions.value === ':danger-full-access' && !await ask('Codex can access files and run commands without sandbox restrictions or approval prompts.', { ok: 'Enable full access' })) return redraw();
     change('setPermissions', codexPermissionSettings(permissions.value));
@@ -403,7 +399,6 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
     const reasoning = s.effortChoice || s.effort || codexNativeEffort(current, loaded?.options);
     if (reasoning && ![...effort.options].some(o => o.value === reasoning)) option(effort, reasoning, reasoning);
     effort.value = reasoning;
-    mode.value = s.mode || 'default';
     permissions.replaceChildren();
     const permission = codexPermissionValue(s, loaded?.options);
     const profiles = codexPermissionOptions(loaded?.options);
@@ -417,8 +412,8 @@ export function createCodexControls({ call, session, host, defaults, mount, redr
       const o = option(permissions, p.value, p.label); o.dataset.tone = p.tone || 'default'; o.title = p.description; o.disabled = !!p.disabled;
     }
     permissions.value = permission;
-    for (const el of [model, effort, mode, permissions]) el.disabled = !loaded || !!s.pending || s.codexSettingsPending || s.closed || s.state === 'ended';
-    for (const menu of menus) menu.refresh();
+    for (const el of [model, effort, permissions]) el.disabled = !loaded || !!s.pending || s.codexSettingsPending || s.closed || s.state === 'ended';
+    menu.refresh();
     controls.title = error || (s.state === 'running' || s.state === 'waiting' ? 'Changes apply to the next turn' : 'Uses the execution machine’s native Codex configuration');
   }
   async function showAccount({ cwd = session().s?.cwd } = {}) {

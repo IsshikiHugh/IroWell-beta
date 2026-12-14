@@ -1,6 +1,6 @@
 // Branching and rewinding a conversation (/branch, a turn's "Branch from here" and "Rewind to here"): which
 // point the CLI goes on from (the fake answers "what is the codeword" from the conversation it was resumed
-// with, so a wrong point shows), files restored from their checkpoints, and the bookkeeping around it: a
+// with, so a wrong point shows), files left as they are, and the bookkeeping around it: a
 // branch keeps the original's settings and leaves it untouched; a rewind point outlives a detach.
 import { PORT, check, until, startClient, openPage, eventStream, transcript, hold, workDir, endSuite } from '../lib.mjs';
 import fs from 'node:fs';
@@ -70,11 +70,9 @@ await ask(R, 'Change "one" to "two" in a.txt. Also, the codeword is now HERON. T
 check(aTxt() === 'two', 'the edit happened');
 const u2 = userTexts(R)[1];
 check(!!u2?.uuid, 'user messages carry a uuid');
-const dry = await cmd({ type: 'rewind', sid: R, uuid: u2.uuid, dryRun: true });
-check(dry.data?.filesChanged?.some((f) => f.endsWith('a.txt')) && aTxt() === 'two', `a dry run names the file to restore, and changes nothing (${JSON.stringify(dry.data || dry.error)})`);
 const rw = await cmd({ type: 'rewind', sid: R, uuid: u2.uuid });
 check(rw.data?.text === u2.text, 'the rewound message comes back (for the input)');
-check(aTxt() === 'one', 'the file is restored');
+check(aTxt() === 'two', 'the files stay as they are: a rewind is of the conversation');
 check(userTexts(R).length === 2 && shown(R).filter((e) => e.kind === 'user_text').length === 1, 'the page drops the rewound turn');
 const said = await ask(R, ASK);
 check(said === 'PELICAN', `the conversation goes on from before it (${said})`);

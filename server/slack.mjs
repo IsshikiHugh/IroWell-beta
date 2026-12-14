@@ -1,14 +1,15 @@
-// ---- Slack for away mode: a DM between the user and a Slack app of their own, over Socket Mode ----
+// ---- Slack: a DM between the user and a Slack app of their own, over Socket Mode ----
 // The user makes the app in their workspace (from SLACK_MANIFEST) and gives this daemon two tokens: the
 // app-level one (xapp-…, connections:write), with which it opens a WebSocket to Slack (outbound: no port is
 // opened on this host, so a server behind a firewall works), and the bot's (xoxb-…), for the Web API calls.
-// Whoever else writes to the app is not listened to: away.mjs checks each message's and click's user.
+// Whoever else writes to the app is not listened to: forward.mjs checks each message's and click's user.
 import fs from 'node:fs';
+import path from 'node:path';
 import WebSocket from 'ws';
 
 export const SLACK_MANIFEST = `display_information:
   name: IroWell
-  description: Your IroWell sessions while you are away
+  description: Your IroWell sessions on Slack
 features:
   bot_user:
     display_name: IroWell
@@ -186,4 +187,99 @@ export function message(text, buttons) {
   const parts = text.length <= 2900 ? [text] : chunks(text, 2900).slice(0, 45);
   return { text: text.length > 3000 ? text.slice(0, 2990) + '…' : text,
     blocks: [...parts.map((t) => ({ type: 'section', text: { type: 'mrkdwn', text: t } })), ...(buttons?.length ? [{ type: 'actions', elements: buttons }] : [])] };
+}
+
+// ---- the one connection of this daemon, and its settings (Settings → Slack) ----
+// `secrets.json` (only this user can read it): { appToken, botToken, userId }, never sent to a page; `link.json`:
+// { channel: the DM's id, user, at: when the settings were last changed, ms }. Both are in the folder away/, named after
+// the mode that had them first. `hooks`: whether the connection is wanted (`wants`: it is open only then, in the main
+// daemon), what the user wrote (`heard(event, user)`), a click (`clicked(payload, user)`), and `changed()` (it came up or
+// went down, or its settings changed).
+export function createSlackLink({ DIR, log, retiring, hooks = {} }) {
+  const HOME = path.join(DIR, 'away'), SECRETS_FILE = path.join(HOME, 'secrets.json'), LINK_FILE = path.join(HOME, 'link.json');
+  const API = process.env.IRO_TEST_SLACK_API || 'https://slack.com/api/'; // (the tests' own Slack)
+  const json = (file) => { try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return v && typeof v === 'object' ? v : null; } catch { return null; } };
+  const secrets = () => json(SECRETS_FILE) || {};
+  // (before link.json: away mode's own state had them)
+  const old = json(LINK_FILE) ? null : json(path.join(HOME, 'state.json'));
+  const state = { channel: '', user: '', at: 0, ...(old ? { ...old.slack, at: Number(old.at?.slack ?? old.changedAt) || 0 } : json(LINK_FILE)) };
+  const write = (file, v) => { fs.mkdirSync(HOME, { recursive: true }); fs.writeFileSync(file, JSON.stringify(v), { mode: 0o600 }); fs.chmodSync(file, 0o600); };
+  const save = () => { if (!retiring()) try { write(LINK_FILE, state); } catch (e) { log('slack: cannot save its state', e.message); } };
+  const whole = (k) => !!(k?.appToken && k.botToken && k.userId);
+  const set = () => whole(secrets());
+  let slack = null;
+  const stop = () => { slack?.stop(); slack = null; };
+  function sync() {
+    const want = !retiring() && !!hooks.wants?.() && set();
+    if (want && !slack) {
+      const k = secrets();
+      // (`paused`: once this daemon is retiring, what Slack sends is left for the new daemon's connection)
+      slack = createSlack({ appToken: k.appToken, botToken: k.botToken, api: API, log, paused: () => !!retiring(), onState: () => hooks.changed?.(),
+        onMessage: (e) => { if (slack) hooks.heard?.(e, slack.user); }, onAction: (p) => { if (slack) hooks.clicked?.(p, slack.user); } });
+      slack.user = k.userId;
+      slack.start();
+    } else if (!want && slack) stop();
+  }
+  setInterval(sync, 5000).unref?.(); // (a daemon that starts retiring lets go; one that starts with sessions forwarded connects)
+  setImmediate(sync);
+  async function dm(s = slack) {
+    if (state.channel && state.user === s.user) return state.channel;
+    const { channel } = await s.web('conversations.open', { users: s.user });
+    Object.assign(state, { channel: channel.id, user: s.user });
+    save();
+    return channel.id;
+  }
+  // Other tokens (null: none): the connection starts over with them.
+  function keep(k) {
+    if (k) write(SECRETS_FILE, { appToken: k.appToken, botToken: k.botToken, userId: k.userId }); else fs.rmSync(SECRETS_FILE, { force: true });
+    Object.assign(state, { channel: '', user: '' });
+    stop();
+  }
+  const handlers = {
+    // What is set (never the tokens), and Slack's own manifest for the app.
+    slackState() {
+      const k = secrets();
+      return { set: whole(k), userId: k.userId || '', appToken: !!k.appToken, botToken: !!k.botToken, connected: !!slack?.status.connected, error: slack?.status.error || '', manifest: SLACK_MANIFEST };
+    },
+    // The tokens and the user to talk to (one left out stays as it was), tried before they are kept: the bot's
+    // token, the app's (it may open a connection), and a DM with the user.
+    async slackSet(c, { appToken, botToken, userId }) {
+      const k = { ...secrets() };
+      if (appToken != null) { if (!/^xapp-[\w-]{10,}$/.test(String(appToken).trim())) throw new Error('The app-level token starts with xapp-'); k.appToken = String(appToken).trim(); }
+      if (botToken != null) { if (!/^xoxb-[\w-]{10,}$/.test(String(botToken).trim())) throw new Error('The bot token starts with xoxb-'); k.botToken = String(botToken).trim(); }
+      if (userId != null) { if (!/^[UW][A-Z0-9]{6,20}$/.test(String(userId).trim())) throw new Error('A Slack member ID looks like U0123ABCD (your profile → ⋯ → Copy member ID)'); k.userId = String(userId).trim(); }
+      if (!whole(k)) throw new Error('Slack needs all three: the app-level token, the bot token and your member ID');
+      const s = createSlack({ ...k, api: API, log, onMessage() {}, onAction() {} });
+      s.user = k.userId;
+      await s.web('auth.test');
+      await s.web('apps.connections.open', {}, k.appToken);
+      keep(k);
+      state.at = Date.now();
+      save();
+      await dm(s);
+      sync();
+      hooks.changed?.();
+      return handlers.slackState();
+    },
+    slackClear() {
+      keep(null);
+      state.at = Date.now();
+      save();
+      hooks.changed?.();
+      return handlers.slackState();
+    },
+    // The same with the tokens, for the client, which keeps them and gives them to every server (../client/main.mjs);
+    // never for a page (daemon.mjs, INTERNAL). `at`: when the user changed them, kept as it is given.
+    slackConfig() { const k = secrets(); return { slack: whole(k) ? { appToken: k.appToken, botToken: k.botToken, userId: k.userId } : null, at: state.at }; },
+    // (slack null: taken off)
+    slackConfigSet(c, { slack: k, at }) {
+      if (Number.isFinite(at)) state.at = at;
+      const now = secrets(), given = whole(k) ? Object.fromEntries(['appToken', 'botToken', 'userId'].map((x) => [x, String(k[x])])) : null;
+      if (['appToken', 'botToken', 'userId'].some((x) => (given?.[x] || '') !== (now[x] || ''))) { keep(given); sync(); }
+      save();
+      hooks.changed?.();
+      return { ok: true };
+    },
+  };
+  return { handlers, now: () => slack, set, sync, dm };
 }

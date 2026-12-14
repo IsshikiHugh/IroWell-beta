@@ -12,5 +12,3 @@ export const listSessions = (...args) => sdk ? sdk.listSessions(...args) : Promi
 export const getSessionMessages = (...args) => requireSdk().getSessionMessages(...args);
 export const getSessionInfo = (...args) => requireSdk().getSessionInfo(...args);
 export const renameSession = (...args) => requireSdk().renameSession(...args);
-export const tool = (...args) => requireSdk().tool(...args);
-export const createSdkMcpServer = (...args) => requireSdk().createSdkMcpServer(...args);

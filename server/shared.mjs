@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 // The code of server/ a release carries (package*.json: npm rewrites them)
-export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'away.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'codex.mjs', 'codex-rpc.mjs', 'codex-usage.mjs', 'codex-runtime.json'];
+export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'codex.mjs', 'codex-rpc.mjs', 'codex-usage.mjs', 'codex-runtime.json'];
 
 // IroWell's state folder (~/.iro-coding), made and kept private: only this user enters it. It holds what no
 // one else may read (pasted images, logs of tool inputs, side questions) or change (the releases and the socket
@@ -23,8 +23,6 @@ export const PEER_ALLOW_MS = 90e3;
 // A conversation gone cold: idle this long and with this much context, the next message has all of it written to the
 // API's cache again, and the page asks first.
 export const COLD_MS = 3600e3, COLD_TOKENS = 100_000;
-// Away mode's settings that every server shares (the client keeps them: client/main.mjs, away.mjs awayConfig).
-export const AWAY_KEYS = ['alignRemindMin', 'giveUpMin', 'slack', 'agentPrompt'];
 // The paths a Read, Grep or Glob call names: each is checked (some Claude Codes read a Grep's `file_path` as its `path`).
 export const toolPaths = (input) => ['file_path', 'path'].filter((k) => input?.[k] != null && input[k] !== '').map((k) => String(input[k]));
 // A path by its real path: links followed (one not there yet: by the real path of its nearest folder that is).

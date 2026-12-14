@@ -6,14 +6,13 @@
 //     videos and PDFs it links to are uploaded after the text.
 //   - while the main session works, one last message says so (⏳, with Stop); what comes next is written into it,
 //     and a new one follows if the turn goes on. A turn that leaves nothing for the user takes it away again.
-//   - what waits on the user (a tool permission, a question, a plan), with buttons; once settled, it says how.
+//   - what waits on the user (a tool permission, a question), with buttons; once settled, it says how.
 //   - a turn that stops on an error or a limit: one line.
 // What the user writes in the thread goes to the session as their message; while a request waits, it answers that
-// request (a question: `1a 2b` or their own words; a tool permission or a plan: denied, with their words). Nothing
+// request (a question: `1a 2b` or their own words; a tool permission: denied, with their words). Nothing
 // else on Slack reaches it: a message outside the thread, or in the thread of one that has ended, is ignored.
-// The session itself runs as it did (its permission mode, no time limits). A session forwarded is never watched by
-// away mode (./away.mjs), and the other way round. Detached, archived or exited: forwarding ends.
-// It shares away mode's Slack connection (`link`), and runs in the main daemon only, like away mode.
+// The session itself runs as it did (its permission mode, no time limits). Detached, archived or exited: forwarding
+// ends. It runs in the main daemon only, on its Slack connection (`link`: ./slack.mjs, createSlackLink).
 import { codexTurnItems, sessionIdOf, turnStatus } from './shared.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -171,7 +170,7 @@ export function parseAnswers(questions, text) {
 }
 
 export function createForward({ DIR, log, events, call, partial, retiring, link }) {
-  const FILE = path.join(DIR, 'away', 'forward.json');
+  const FILE = path.join(DIR, 'away', 'forward.json'); // (the folder of the Slack connection's files)
   const read = () => { try { const v = JSON.parse(fs.readFileSync(FILE, 'utf8')); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
   // { sessions: { <cid>: { uid, since, title, root: { channel, ts }, ph: the last message (⏳) or null, reqs: { <rid>: { ts, body } } } } }
   const state = { sessions: {}, ...read() };
@@ -290,8 +289,6 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
       const how = many ? 'Or reply `1a 2b`; your own words for one: `2 …`' : 'Or reply with a letter, or your own answer';
       return `🙋 ${body}\n\n_${how}._`;
     }
-    // (the whole plan: a long one in several messages, as any long text, the buttons under the last: request())
-    if (a.kind === 'plan') return `🙋 *Plan*\n\`\`\`\n${slackText(String(i.plan ?? '').replace(/```/g, "'''"), 40000)}\n\`\`\`\n\n_Or reply with what to change._`;
     const one = i.command || i.file_path || i.notebook_path || i.url || i.pattern;
     return `🙋 *${slackText(a.tool, 80)}*${one ? ` \`${slackText(String(one).replace(/`/g, "'"), 600)}\`` : ''}${a.description ? `\n${slackText(a.description, 300)}` : ''}`
       + '\n\n_Or reply with what the session should do instead (that denies it)._';
@@ -299,13 +296,12 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
   function requestButtons(a) {
     const qs = a.input?.questions || [];
     if (a.kind === 'tool') return [button('Allow', 'fwd_allow', { rid: a.rid }, 'primary'), button('Deny', 'fwd_deny', { rid: a.rid }, 'danger')];
-    if (a.kind === 'plan') return [button('Approve the plan', 'fwd_allow', { rid: a.rid }, 'primary'), button('Keep planning', 'fwd_deny', { rid: a.rid })];
     if (qs.length === 1 && !qs[0].multiSelect) return [...(qs[0].options || []).slice(0, 20).map((o, n) => button(o.label, `fwd_answer_${n}`, { rid: a.rid, q: qs[0].question, l: o.label })), button('Skip', 'fwd_deny', { rid: a.rid })];
     return [button('Skip', 'fwd_deny', { rid: a.rid })];
   }
-  const settledText = (a, e, words) => (e.cancelled ? '✖ Cancelled: the turn was stopped, or the session ended.' : e.allow ? (e.answers ? `✅ Answered: ${slackText(Object.values(e.answers).join('; '), 400)}` : a?.kind === 'plan' ? '✅ Plan approved.' : '✅ Allowed.')
-    : words ? `✋ ${a?.kind === 'plan' ? 'Keep planning' : a?.kind === 'question' ? 'Skipped' : 'Denied'}: “${slackText(words, 400)}”`
-    : a?.kind === 'plan' ? '✋ Keep planning.' : a?.kind === 'question' ? '✋ Skipped.' : '✋ Denied.');
+  const settledText = (a, e, words) => (e.cancelled ? '✖ Cancelled: the turn was stopped, or the session ended.' : e.allow ? (e.answers ? `✅ Answered: ${slackText(Object.values(e.answers).join('; '), 400)}` : '✅ Allowed.')
+    : words ? `✋ ${a?.kind === 'question' ? 'Skipped' : 'Denied'}: “${slackText(words, 400)}”`
+    : a?.kind === 'question' ? '✋ Skipped.' : '✋ Denied.');
 
   // ---- the conversation, as it goes ----
   // The main session works: the last message says so (posted if there is none).
@@ -338,7 +334,7 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     const cid = a && rows.get(a.sid)?.cid;
     const f = on(cid);
     if (!f || f.reqs[rid]) return;
-    // (too long for one message, a plan: its first parts go before, the last one has the buttons, and says how it was settled)
+    // (too long for one message: its first parts go before, the last one has the buttons, and says how it was settled)
     const parts = chunks(requestText(a));
     const body = parts.pop();
     if (parts.length) { put(cid, parts[0]); for (const p of parts.slice(1)) post(cid, p); }
@@ -418,7 +414,7 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
         if (live && on(r.cid)) stop(r.cid);
         break;
       case 'approval': {
-        const kind = e.tool === 'AskUserQuestion' ? 'question' : e.tool === 'ExitPlanMode' ? 'plan' : 'tool';
+        const kind = e.tool === 'AskUserQuestion' ? 'question' : 'tool';
         open.set(e.rid, { sid: e.sid, rid: e.rid, tool: e.tool, input: e.input, kind, title: e.title, description: e.description });
         if (live && on(r.cid)) later(() => request(e.rid));
         break;
@@ -492,7 +488,6 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
       f.root = { channel, ts: m.ts };
       if (state.sessions[cid]) return view(); // (started twice at once)
       state.sessions[cid] = f;
-      Promise.resolve(link.release(cid)).catch((e) => log('forward: away mode kept it', e.message)); // (away mode watches it no more)
     } finally { starting--; }
     save();
     // What waits on the user already: the last answer when it asks something, the requests open, the work going on.
@@ -518,15 +513,13 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
 
   // ---- from Slack ----
   const rootOf = (ts) => Object.keys(state.sessions).find((cid) => state.sessions[cid].root?.ts === ts) || null;
-  // A message in the DM: one in a forwarded session's thread is handled here (true); anything else is not.
+  // A message in the DM: one in a forwarded session's thread, by the user; anything else is left alone.
   function heard(e, user) {
     const cid = e.thread_ts && rootOf(e.thread_ts);
-    if (!cid) return false;
-    if (e.user !== user || e.bot_id || (e.subtype && e.subtype !== 'thread_broadcast' && e.subtype !== 'file_share')) return true;
+    if (!cid || e.user !== user || e.bot_id || (e.subtype && e.subtype !== 'thread_broadcast' && e.subtype !== 'file_share')) return;
     const text = fromSlack(e.text);
-    if (!text) return true;
+    if (!text) return;
     later(() => fromUser(cid, text, e).catch((err) => { log('forward: from slack', err.message); enqueue(cid, { op: 'say', text: `⚠️ Not delivered: ${slackText(err.message, 300)}` }); }));
-    return true;
   }
   async function fromUser(cid, text, e) {
     const sid = liveRow(cid);
@@ -550,12 +543,10 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     s.web('chat.postMessage', { channel, thread_ts: p.container?.thread_ts || ts, text: `_IroWell on \`${slackText(os.hostname(), 80)}\` does not know this request (another server's, if several use this Slack app, or one from before a restart): answer it in IroWell._` })
       .catch((e) => log('forward: slack', e.message));
   }
-  // A click on one of forward mode's buttons (true), or on someone else's (false).
+  // The user clicked one of forward mode's buttons.
   function clicked(p, user) {
-    const acts = (p.actions || []).filter((x) => String(x.action_id).startsWith('fwd_'));
-    if (!acts.length) return false;
-    if (p.user?.id !== user) return true;
-    for (const act of acts) {
+    if (p.user?.id !== user) return;
+    for (const act of (p.actions || []).filter((x) => String(x.action_id).startsWith('fwd_'))) {
       let v;
       try { v = JSON.parse(act.value); } catch { continue; }
       if (act.action_id === 'fwd_exit') { if (on(v?.cid)) stop(v.cid); continue; }
@@ -573,7 +564,6 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
       const answers = act.action_id.startsWith('fwd_answer') ? { [v.q]: v.l } : undefined;
       call({ type: 'approve', sid: a.sid, rid: a.rid, allow, ...(answers ? { answers } : {}) }).catch((e) => log('forward: approve', e.message));
     }
-    return true;
   }
 
   // ---- what the pages are told ----
@@ -590,7 +580,6 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
   };
   return {
     tap, handlers, heard, clicked, changed,
-    stop: (cid) => { if (state.sessions[cid]) stop(cid); },
     has: (cid) => !!state.sessions[cid],
     // (the Slack connection is wanted while a session is forwarded, or one is being, or what was is still being posted)
     wants: () => acting() && (starting > 0 || Object.keys(state.sessions).length > 0 || [...queues.values()].some((q) => q.items.length)),

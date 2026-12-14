@@ -25,14 +25,13 @@ await page.evaluate(async () => {
   const add = (b, res) => { const api = r.toolCard(b, '/w'); box.append(api.card); if (res) api.setResult(res); };
   add({ id: 't1', name: 'Edit', input: { file_path: '/w/a.py', old_string: 'return a - b', new_string: 'return a + b' } }, { content: 'ok' });
   add({ id: 't2', name: 'Bash', input: { command: 'false', description: 'fails' } }, { content: 'boom', is_error: true });
-  add({ id: 't3', name: 'TodoWrite', input: { todos: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'in_progress', activeForm: 'doing b' }] } }, { content: 'ok' });
 });
 const sample = page.locator('#sample');
 check(await sample.locator('.katex').count() >= 6 && await sample.locator('.katex-error, .katex .errorColor').count() === 0, 'LaTeX renders without errors');
 check((await sample.textContent()).includes('$5 and $6') && await sample.locator('code', { hasText: '$not_math$' }).count() === 1, 'money and code spans are not math');
 check(await sample.locator('table th').count() >= 3 && await sample.locator('.codeblock .hljs-keyword').count() > 0, 'tables and highlighted code');
 check(await sample.locator('script, img[onerror]').count() === 0 && (await sample.textContent()).includes('<script>'), 'raw HTML shown as text');
-check(await page.locator('#cards table.diff tr.add').count() === 1 && await page.locator('#cards .tool.error').count() === 1 && await page.locator('#cards ul.todos li').count() === 2, 'tool cards: diff, error, checklist');
+check(await page.locator('#cards table.diff tr.add').count() === 1 && await page.locator('#cards .tool.error').count() === 1, 'tool cards: diff, error');
 {
   const imgs = await page.evaluate(async () => {
     const el = (await import('/ui/render.js')).markdown('![leak](https://example.com/p.png?d=secret) ![x](//example.com/a.png) ![dot](data:image/png;base64,iVBORw0KGgo=)');

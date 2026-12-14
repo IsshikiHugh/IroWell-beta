@@ -3,9 +3,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PORT, check, until, startClient, openPage, endSuite, addFolder, hold, outDir, routeCmd, workDir } from '../lib.mjs';
-import { planFolder, editsFolder, skillsCopy, stylesHome, openSettings, answered, soon, drop400s, dropNotice } from './_qb.mjs';
+import { autoFolder, editsFolder, skillsCopy, stylesHome, openSettings, answered, soon, drop400s, dropNotice } from './_qb.mjs';
 
-const WORK = planFolder(), REM = editsFolder(); // (drafts in WORK start in Plan mode, in REM in Accept edits)
+const WORK = autoFolder(), REM = editsFolder(); // (drafts in WORK start in Auto mode, in REM in Accept edits)
 const SKILLS = skillsCopy();
 const STYLES_HOME = stylesHome();
 // (the folders registered before the page opens: one added in the moment the page connects can be lost to the
@@ -27,7 +27,7 @@ await page.waitForFunction(() => !/^(Model|Default)?$/.test(document.querySelect
 
 // ---- Settings: the defaults of a new session, the theme colour, and the usage sampling interval ----
 await newDraft(FOLDER);
-await page.waitForFunction(() => document.querySelector('#mode').value === 'plan', null, { timeout: 5000 });
+await page.waitForFunction(() => document.querySelector('#mode').value === 'auto', null, { timeout: 5000 });
 { // the model panel starts on the model the button names (it used to start on the first one while a draft had not chosen)
   const name = await page.locator('#modelBtn .mb-name').textContent();
   await page.click('#input');

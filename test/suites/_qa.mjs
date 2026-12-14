@@ -1,8 +1,8 @@
 // What the suites split from the old quick suite's part A share (basics, render, input, files, sidebar, shell).
 import { PORT, startClient, openPage, workDir, addFolder, check, expectSoon } from '../lib.mjs';
 
-// A project folder: a Python file, src/notes.md, and a .claude/settings.local.json that makes a draft here start
-// in Plan mode. `name` must be the suite's own (the suites of a run share its output folder).
+// A project folder: a Python file, src/notes.md, and a .claude/settings.local.json that starts Claude here in plan
+// mode (which IroWell does not offer: a draft here asks before edits). `name` must be the suite's own (the suites of a run share its output folder).
 export const work = (name) => workDir(name, {
   'calc.py': 'def add(a, b):\n    return a + b\n',
   'src/notes.md': '# notes\n',

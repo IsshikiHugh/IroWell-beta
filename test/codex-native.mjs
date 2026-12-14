@@ -46,7 +46,7 @@ try {
  assert.equal(refreshed.effort,'high','config/read observes external edits without interrupting the runtime');
  assert.equal(refreshed.sources.model_reasoning_effort.type,'user');
  const environment=await codex.handlers.engineEnvironment(null,{cwd:root});
- assert(Array.isArray(environment.skills)&&Array.isArray(environment.mcp));
+ assert(Array.isArray(environment.mcp));
  const skillDir=path.join(process.env.CODEX_HOME,'skills','iro-fixture');fs.mkdirSync(skillDir,{recursive:true});
  fs.writeFileSync(path.join(skillDir,'SKILL.md'),'---\nname: iro-fixture\ndescription: A temporary protocol test skill.\n---\nReport the current directory.\n');
  const skills=await codex.handlers.engineSkills(null,{cwd:root,forceReload:true});

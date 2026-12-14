@@ -384,7 +384,7 @@ export function transcript(id) {
 
 // One command straight to the daemon of state dir `dir`, on its socket (as client.mjs sends its own):
 // its reply with the daemon's `hello`, or null if none comes within `ms`. `reach`: said first, as a client says how
-// it reaches the daemon (e.g. { asks: true }: a client of now, which a daemon gives awayConfigSet to).
+// it reaches the daemon (e.g. { asks: true }: a client of now, which a daemon gives slackConfigSet to).
 export function daemonAsk(dir, cmd, ms = 8000, reach = null) {
   return new Promise((resolve) => {
     const sock = net.connect(path.join(dir, 'daemon.sock'));
@@ -511,8 +511,9 @@ export async function logNow(port, token) {
 
 // A daemon of its own in a fresh temp state dir (`env` added to the test's; no idle exit unless set), talked to on
 // its socket once that is up: { dir, proc, evs (its events), ask(cmd) → its reply, close() (stops it, removes dir) }.
-export async function tempDaemon(env = {}, prefix = 'iro-d-') {
+export async function tempDaemon(env = {}, prefix = 'iro-d-', seed = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  seed?.(dir);
   const sock = path.join(dir, 'daemon.sock');
   const proc = spawn(process.execPath, [path.join(REPO, 'server', 'daemon.mjs')], { cwd: dir, stdio: 'ignore', env: cleanEnv({ IRO_DIR: dir, IRO_IDLE_HOURS: '0', ...env }) });
   const exited = new Promise((r) => proc.once('exit', r));

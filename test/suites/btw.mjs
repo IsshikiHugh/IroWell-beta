@@ -97,11 +97,22 @@ const startedWith = (f) => JSON.parse(fs.readFileSync(path.join(process.env.CLAU
 const own = /^--(resume|fork-session|no-session-persistence|max-turns|replay-user-messages|include-hook-events)\b/; // (what only one of them has; none of it is in a request's beginning)
 const shared = (argv) => argv.filter((a, i) => !own.test(a) && !(own.test(argv[i - 1] || '') && !a.startsWith('--'))).map((a) => a.replace(/claude-opus-5-5|claude-sonnet-5-5/, 'M')).sort().join(' ');
 const side = startedWith('btw-asked'), main = startedWith('btw-main');
-check(side.some((a) => a.startsWith('--fork-session')) && !side.some((a) => /^--(tools|disallowedTools)\b/.test(a)), 'a side question goes to a fork that has the session\'s tools');
+const toolArgs = (argv) => argv.flatMap((a, i) => (/^--(tools|disallowedTools)\b/.test(a) ? [a, a.includes('=') ? '' : argv[i + 1]] : [])).join(' ');
+check(side.some((a) => a.startsWith('--fork-session')) && toolArgs(side) === toolArgs(main), 'a side question goes to a fork that has the session\'s tools');
 check(shared(main).split(' ').every((a) => shared(side).includes(a)), `… started with what the session was\n  ${shared(main)}\n  ${shared(side)}`);
 const forks = () => daemonPids().flatMap((pid) => { try { return execFileSync('pgrep', ['-f', '-P', pid, 'fork-session']).toString().trim().split('\n').filter(Boolean); } catch { return []; } });
 check(await until(() => !forks().length, 10000), 'its CLI has ended with its answer (the threads stay: one goes on below)');
 await hold(page, '#closeSess');
+await expectSoon(async () => await page.locator('#closeSess').textContent() === 'Reattach', 'the session is detached');
+
+// ---- detached: its threads can be read, a question waits for a reattach ----
+await command(page, '/btw and now?');
+check(await seen(page.locator('.toast.note', { hasText: 'Reattach this session first' }), 5000) && await page.locator('#btw').count() === 0, '/btw on a detached session asks to reattach it first');
+await page.locator('#btwlist .btw-item', { hasText: '2 exchanges' }).click();
+await page.fill('#btw .btw-input', 'Still there?');
+await page.press('#btw .btw-input', 'Enter');
+check(await answers().count() === 2 && await page.locator('#btw .btw-user').count() === 2 && await page.$eval('#btw .btw-input', (e) => e.value) === 'Still there?', 'its old threads can be read; a follow-up stays in its box');
+await page.locator('#btw .btw-close').click();
 
 // ---- after a daemon restart the thread is still there and goes on ----
 killDaemon();

@@ -451,7 +451,7 @@ const countChanges = (hunks) => hunks.reduce((a, hk) => {
 
 const ICON = {
   Bash: '›_', Read: '📄', Write: '✎', Edit: '✎', Grep: '⌕', Glob: '⌕', WebFetch: '🌐', WebSearch: '🌐',
-  TodoWrite: '☑', Agent: '⧉', Task: '⧉', ExitPlanMode: '📋', EnterPlanMode: '📋', AskUserQuestion: '❓', NotebookEdit: '✎', Artifact: '◰', ArtifactComments: '◰', ArtifactData: '◰',
+  Agent: '⧉', Task: '⧉', AskUserQuestion: '❓', NotebookEdit: '✎', Artifact: '◰', ArtifactComments: '◰', ArtifactData: '◰',
 };
 
 // Returns { card, name, label, children, changes, status, expand(), setResult(block, patch, agent), setApproval(el) }.
@@ -538,27 +538,6 @@ export function toolCard(b, cwd) {
       break;
     }
     case 'WebSearch': sum.textContent = input.query; break;
-    case 'TodoWrite': {
-      const list = h('ul', 'todos');
-      for (const t of input.todos || []) {
-        const li = h('li', 'todo ' + t.status, t.status === 'in_progress' ? (t.activeForm || t.content) : t.content);
-        list.append(li);
-      }
-      const done = (input.todos || []).filter((t) => t.status === 'completed').length;
-      sum.textContent = `${done}/${(input.todos || []).length} done`;
-      body.append(list);
-      break;
-    }
-    case 'TaskCreate': {
-      sum.textContent = input.subject || '';
-      break;
-    }
-    case 'TaskUpdate': {
-      const mark = { completed: '● done', in_progress: '◐ in progress', pending: '○ pending', deleted: '✗ deleted' }[input.status];
-      sum.textContent = input.subject || (input.taskId ? `#${input.taskId}` : '');
-      if (mark) extra.textContent = mark;
-      break;
-    }
     case 'Agent':
     case 'Task': {
       sum.textContent = input.description || '';
@@ -566,12 +545,6 @@ export function toolCard(b, cwd) {
       const prompt = h('details', 'sub-prompt');
       prompt.append(h('summary', null, 'Prompt'), markdown(input.prompt || ''));
       body.append(prompt, h('div', 'children'));
-      break;
-    }
-    case 'ExitPlanMode': {
-      sum.textContent = 'Plan ready for review';
-      body.append(markdown(input.plan || ''));
-      setOpen(true);
       break;
     }
     case 'Artifact': case 'ArtifactComments': case 'ArtifactData': {
@@ -618,8 +591,7 @@ export function toolCard(b, cwd) {
       return;
     }
     switch (b.name) {
-      case 'Edit': case 'Write': case 'TodoWrite': case 'ExitPlanMode': case 'EnterPlanMode':
-      case 'TaskCreate': case 'TaskUpdate': case 'AskUserQuestion':
+      case 'Edit': case 'Write': case 'AskUserQuestion':
         return; // the input view already says it all
       case 'Read': {
         const n = txt.split('\n').length;

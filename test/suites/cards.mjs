@@ -21,11 +21,6 @@ await page.evaluate(async () => {
   el.id = 'sample';
   f.append(el);
   const add = (b, res) => { const api = r.toolCard(b, '/w'); api.card.classList.add('synthetic'); f.append(api.card); api.setResult(res); };
-  add({ id: 't1', name: 'TodoWrite', input: { todos: [
-    { content: 'Fix add()', status: 'completed', activeForm: 'Fixing add()' },
-    { content: 'Run tests', status: 'in_progress', activeForm: 'Running tests' },
-    { content: 'Write summary', status: 'pending', activeForm: 'Writing summary' }] } }, { content: 'ok' });
-  add({ id: 't2', name: 'TaskUpdate', input: { taskId: '2', status: 'completed', subject: 'Run tests' } }, { content: 'ok' });
   add({ id: 't4', name: 'Write', input: { file_path: '/w/new.py', content: 'print(1)\n' } }, { content: 'File created' });
   add({ id: 't6', name: 'mcp__github__get_issue', input: { owner: 'o', repo: 'r', issue_number: 1 } }, { content: '{"title":"x"}' });
 });
@@ -33,8 +28,6 @@ const sample = page.locator('#sample'), syn = page.locator('.tool.synthetic');
 check(await sample.locator('input[type=checkbox]').count() === 2, 'a task list shows its checkboxes');
 check(await sample.locator('.codeblock .copy').count() === 2, 'each code block has a copy button');
 check(await sample.locator('a[target=_blank][rel*=noopener]').count() === 1, 'links open in a new tab');
-check(await syn.locator('li.todo.in_progress', { hasText: 'Running tests' }).count() === 1, 'TodoWrite shows the in-progress task by its activeForm');
-check(await syn.locator('.tool-extra', { hasText: 'done' }).count() >= 1, 'TaskUpdate shows its status');
 check(await syn.locator('.tool-sum', { hasText: 'new.py' }).count() === 1 && await syn.locator('.tool-sum', { hasText: '/w/new.py' }).count() === 0, 'paths show relative to the session folder');
 check(await syn.locator('.tool-name', { hasText: 'github · get_issue' }).count() === 1, 'an MCP tool shows as server · tool');
 

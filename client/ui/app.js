@@ -75,14 +75,12 @@ let view = null;
 const MODES = [
   ['default', 'Ask before edits'],
   ['acceptEdits', 'Accept edits'],
-  ['plan', 'Plan mode'],
   ['auto', 'Auto mode'],
   ['bypassPermissions', 'Bypass permissions'],
 ];
 const MODE_INFO = {
   default: 'Asks before editing files or running commands',
   acceptEdits: 'Edits files without asking; still asks for commands',
-  plan: 'Researches and proposes a plan; changes nothing until you approve',
   auto: 'A classifier approves safe actions and asks about the rest',
   bypassPermissions: 'Runs every tool without asking',
 };
@@ -172,16 +170,6 @@ function switchEngine(s, engine) {
   selectedSkills = []; hidePopup();
   localStorage.setItem(`iro-engine:${serverId}:${s.cwd}`, engine);
   renderFeed();
-}
-const codexPlan = h('section', 'codex-plan'); codexPlan.hidden = true; $('rail').append(codexPlan);
-function renderCodexPlan(s) {
-  codexPlan.hidden = s?.engine !== 'codex' || !s.codexPlan?.length;
-  codexPlan.replaceChildren();
-  if (codexPlan.hidden) return;
-  codexPlan.append(h('b', null, 'Plan'));
-  const list = h('ul', 'todos');
-  for (const step of s.codexPlan) list.append(h('li', 'todo ' + ({ inProgress: 'in_progress', pending: 'pending', completed: 'completed' }[step.status] || 'pending'), step.step));
-  codexPlan.append(list);
 }
 
 // ---------------------------------------------------------------- event stream
@@ -290,7 +278,7 @@ function onStream(d) {
     else if (d.target && pickerOpen()?.dataset.required) closePicker();
     // Only as it comes up: a status comes for every step of a deploy, a port change and more, and the
     // progress list drawn again would drop an item being reworded or dragged.
-    if (d.up && !was) { recheckBtw(); setTimeout(loadOverview, 500); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadAway(); loadForward(); }
+    if (d.up && !was) { recheckBtw(); setTimeout(loadOverview, 500); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadForward(); }
     // (the log replayed meanwhile: the open session is drawn now, once, from its last turns)
     if (replaying) { replaying = false; if (current && sessions[current]) opened(current); else renderFeed(); }
   } else if (d.type === 'peerAllow') allowPeer(d);
@@ -323,9 +311,7 @@ function onStream(d) {
     else if (d.op === 'todo') todo.onPartial(d);
     else if (d.op === 'cleared' || d.op === 'branched') queuedRan(d);
     else if (d.op === 'unsent-input' && sessions[d.sid]) putBackInto(d.sid, d.text, [], [], d.parts, d.skills);
-    else if (d.op === 'away') gotAway(d.away);
     else if (d.op === 'forward') gotForward(d.forward);
-    else if (d.op === 'awayReport') gotAwayReport(d.report);
     else if (d.op === 'start' || d.op === 'delta') { keepStream(d); if (view && d.sid === view.sid) livePartial(d); }
   } else if (d.type === 'error') {
     tell(d.text);
@@ -371,8 +357,6 @@ function setConn(up, text, error, t = {}) {
   if (ports) line.append(ports);
   // What sessions that have ended left running (ui/leftrunning.js): there while there is any.
   line.append(leftRunningButton({ openModal, closeModal, post, onClose: (fn) => { onModalClose = fn; }, tilde: (p) => tilde(p), facts: (p) => procFacts(p), title: procTitle }));
-  // Away: right of Settings, while the server is up.
-  if (up && !t.deploying) $('sideFoot').append(awayButton()); else awayBtn?.remove();
   if (up && !t.deploying) {
     if (!stopBtn) {
       stopBtn = h('button', 'conn-icon conn-stop', '⏻');
@@ -478,11 +462,9 @@ function forgetServer() {
   lastSeq = 0; folders = null; foldersGen++; remoteHome = null; skew = 0;
   modelList = []; defaultModel = ''; modelsAsked = null; $('model').length = 1; appSettings = null;
   lastLimits = null; lastLimitsAt = 0; lastForecast = null; codexLimits = null; codexLimitsRead = null;
-  // Away and forward mode are the old server's: until the new one says otherwise (loadAway, loadForward), none. Kept,
-  // the page stayed dimmed over a server that never came up, its picker and Start server under the dim.
-  away = null; forward = null; beforeAway = null; awaitingReport = null;
-  showAwayView(false);
-  if (awayPicking) pickAway(false);
+  // Forward mode is the old server's: until the new one says otherwise (loadForward), none. Kept, the page stayed
+  // dimmed over a server that never came up.
+  forward = null;
   gotLeftRunning([]);
   clearComposer();
   progress.reset();
@@ -494,7 +476,7 @@ function apply(e) {
   if (e.kind === 'created') {
     sessions[e.sid] = { engine: e.engine || 'claude', nativeSessionId: e.nativeSessionId || e.claudeSessionId, modelChoice: e.modelChoice, effortChoice: e.effortChoice, fromUi: e.fromUi, historyMode: e.historyMode, permissions: e.permissions, approvalsReviewer: e.approvalsReviewer,
       cwd: e.cwd, title: e.title, state: 'idle', model: e.model, mode: e.mode, effort: e.effort, effortChoice: e.effortChoice, claudeSessionId: e.claudeSessionId, events: [],
-      dormant: !!e.dormant, lastActive: e.lastActive || e.ts, color: e.color, own: e.own, keepTitle: e.keepTitle };
+      dormant: !!e.dormant, lastActive: e.lastActive || e.ts, color: e.color, keepTitle: e.keepTitle };
     if (wantNonce && e.nonce === wantNonce) {
       wantNonce = null;
       // A session shown before the server had it (a new one, a branch) becomes this one once its first
@@ -507,7 +489,6 @@ function apply(e) {
     } else if (e.sid === restoreSid) { current = e.sid; restoreSid = restoreClaude = null; }
     // (a restarted daemon lists it again, detached, under a new sid)
     else if (restoreClaude && e.dormant && identity(sessions[e.sid]) === restoreClaude) { current = e.sid; restoreClaude = null; }
-    else if (e.sid === wantOpen) { wantOpen = null; current = e.sid; } // (the away agent, started by a click on its row)
   }
   if (e.kind === 'archived') { // every copy of the row goes, live or detached
     for (const [k, x] of Object.entries(sessions)) {
@@ -525,12 +506,11 @@ function apply(e) {
   if (!s) return;
   if (e.kind === 'codex_reset') {
     s.events = s.events.filter(x => x.kind === 'created' || x.kind === 'init');
-    s.events.push(e); s.codexCursor = e.cursor; s.codexPlan = [];
+    s.events.push(e); s.codexCursor = e.cursor;
     if (e.sid === current && !replaying) renderFeed();
     return;
   }
   if (e.kind === 'codex_history') { s.codexCursor = e.cursor; s.historyMode = e.historyMode || s.historyMode; }
-  if (e.kind === 'codex_plan') s.codexPlan = e.plan;
   if (e.kind === 'codex_turn') s.lastActive = e.ts;
   if (s.streams) dropStreams(s, e);
   if (e.kind === 'state') s.state = e.state;
@@ -607,7 +587,7 @@ function apply(e) {
       }
     }
     pendingUi.controls = true;
-    if (e.kind === 'user_text') { const a = actOf(e.sid); a.turnStart ??= Date.now() - skew; a.tickAt = Date.now(); a.tokens = 0; a.thinkingAt = 0; }
+    if (e.kind === 'user_text') { const a = actOf(e.sid); a.turnStart ??= Date.now() - skew; a.tickAt = Date.now(); a.thinkingAt = 0; }
     if (e.kind === 'codex_turn' || (e.kind === 'msg' && e.msg.type === 'result')) actOf(e.sid).turnStart = null;
   }
   if (e.kind === 'user_text' || e.kind === 'codex_item' || (e.kind === 'sys' && e.subtype === 'branched')) {
@@ -651,7 +631,7 @@ function failPending(stand, back) {
   if (d.pending.kind === 'new') {
     const { typed: text, attachments: sent, skills = [] } = d.pending; // what you typed (not the stand-in text an image alone is sent with)
     d.pending = null;
-    if (!d.keepTitle) d.title = d.own ? 'Away agent' : 'New session';
+    if (!d.keepTitle) d.title = 'New session';
     if (current === stand) {
       const m = mergeRefs(sent, attachments, input.value);
       input.value = joinText(text, m.text);
@@ -815,9 +795,6 @@ const iconBtn = (cls, icon, title, onclick) => {
 
 const SIDEBAR_MAX = 8;
 function renderList() {
-  // (while away mode is on: each live session has its box; the page is dimmed but for the ticked ones, and the agent's input)
-  const picking = !!away?.on;
-  if (awayPicking !== picking) return pickAway(picking);
   updateTabTitle();
   // A press in the list waits for its click: a list drawn anew between the press and the release lost the click.
   // (a press lasts a moment: one whose release never came here, held past that, holds nothing back)
@@ -830,7 +807,7 @@ function renderList() {
   // while the folder has fewer than SIDEBAR_MAX rows (the server remembers that many across restarts).
   // A stand-in (pending) is listed; the server's session it is about to become is not, until it does.
   const standIns = new Set(Object.values(sessions).map((s) => s.pending?.sid).filter(Boolean));
-  const byUse = Object.entries(sessions).filter(([sid, s]) => (!s.draft || s.pending) && !s.own && !standIns.has(sid) && folderShown(s.cwd))
+  const byUse = Object.entries(sessions).filter(([sid, s]) => (!s.draft || s.pending) && !standIns.has(sid) && folderShown(s.cwd))
     .sort(([ka, a], [kb, b]) => alive(b) - alive(a) || (kb === current) - (ka === current) || (b.lastActive || 0) - (a.lastActive || 0));
   const seen = new Set(); // Claude session ids already listed: a reattached session shows up once, as the live copy
   for (const [sid, s] of byUse) {
@@ -844,7 +821,7 @@ function renderList() {
   for (const rows of groups.values()) rows.sort(([, a], [, b]) => (b.lastActive || 0) - (a.lastActive || 0));
   for (const d of folders || []) if (!groups.has(d)) groups.set(d, []);
   // A draft (a new session, before its first message) has no row: it shows up once that message starts it.
-  for (const s of Object.values(sessions)) if (s.draft && !s.pending && !s.own && !groups.has(s.cwd)) groups.set(s.cwd, []);
+  for (const s of Object.values(sessions)) if (s.draft && !s.pending && !groups.has(s.cwd)) groups.set(s.cwd, []);
   if (!groups.size) list.append(h('div', 'side-empty', folders ? 'No folders yet. Add one with the button above.' : ''));
   let rings = false; // a dot sending out two rings (waiting on you, or a turn not looked at yet): the logo turns
   // Folders stay put: sorted by path, never by what is open or used last.
@@ -882,32 +859,18 @@ function renderList() {
     }
     list.append(folder);
   }
-  // Away mode's own agent: above the folders (its folder is away mode's, never one of yours). While away mode is on
-  // and it isn't started yet (it starts when it is needed: a message from Slack, or a click here), its row shows the
-  // logo turning.
-  const agent = Object.entries(sessions).filter(([, s]) => s.own === 'away' && !s.draft).sort(([, a], [, b]) => alive(b) - alive(a) || (b.lastActive || 0) - (a.lastActive || 0))[0];
-  if (agent && alive(agent[1])) adoptAgent(agent[0]);
-  if (agent) {
-    const row = sessionRow(...agent);
-    if (row.rings) rings = true;
-    row.classList.add('away-agent');
-    list.prepend(row);
-  } else if (away?.on) list.prepend(h('div', 'agent-slot' + (current === AGENT_DRAFT ? ' active' : ''))); // (its kept row: put in below)
   const live = $('list');
-  const sig = list.innerHTML + [...list.querySelectorAll('input')].map((b) => +b.checked).join('');
+  const sig = list.innerHTML;
   if (sig !== listSig) {
     listSig = sig;
     // (the keyboard focus, on the same row or button of the new list)
     const f = document.activeElement, fs = f?.closest('.sess'), ff = f?.closest('.folder');
-    const where = !live.contains(f) ? null : fs?.dataset.sid ? `.sess[data-sid="${CSS.escape(fs.dataset.sid)}"]${f.matches('.box') ? ' .box' : ''}`
+    const where = !live.contains(f) ? null : fs?.dataset.sid ? `.sess[data-sid="${CSS.escape(fs.dataset.sid)}"]`
       : ff ? `.folder[data-dir="${CSS.escape(ff.dataset.dir)}"] ${f.matches('.folder-new') ? '.folder-new' : f.matches('.folder-btn') ? '.folder-btn:not(.folder-new)' : '.folder-head'}` : null;
     live.replaceChildren(...list.childNodes);
-    live.querySelector('.agent-slot')?.replaceWith(agentLoadingRow());
     if (where) live.querySelector(where)?.focus({ preventScroll: true });
     syncDots(live);
-  } else if (away?.on && !agent) agentLoadingRow();
-  // (the agent's conversation shows while away; any other session's doesn't: see showAwayView)
-  agentOpen(!!sessions[current]?.own);
+  }
   brandLogo.hold('rings', rings);
 }
 let listSig = '', listPressed = 0, listOwed = false; // (listPressed: when the press began)
@@ -936,8 +899,7 @@ function rowDot(sid, s) {
   const ring = !stopped ? '' : unseen(sid, waits(s).agentEnd) ? ' unseen' : st === 'busy' ? ' background' : '';
   return `dot st-${st}${ring}`;
 }
-// A session's row in the sidebar. While away mode's sessions are being picked, a live one with a Claude session id
-// has a box in front: ticked, away mode watches it (at once: see awayPick), and the row is not dimmed.
+// A session's row in the sidebar.
 function sessionRow(sid, s) {
   const st = sessionStatus(s);
   const row = h('div', `sess ${st}` + (sid === current ? ' active' : ''));
@@ -981,17 +943,6 @@ function sessionRow(sid, s) {
   row.onclick = () => select(sid);
   row.onkeydown = (ev) => { if (ev.target === row && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); row.onclick(); } };
   row.oncontextmenu = (ev) => { ev.preventDefault(); if (!s.pending) sessionMenu(sid, pointer(ev)); };
-  if (awayPicking && !s.own && nativeId(s) && alive(s)) {
-    const box = h('input', 'box');
-    box.type = 'checkbox';
-    box.checked = !!away?.on && away.sessions.some((x) => x.cid === nativeId(s));
-    box.setAttribute('aria-label', `Watch "${s.title}" while away`);
-    box.onclick = (ev) => ev.stopPropagation();
-    box.onchange = () => { row.classList.toggle('picked', box.checked); awayPick(nativeId(s), box.checked); };
-    row.classList.toggle('picked', box.checked);
-    t.prepend(box);
-    row.onclick = () => { box.checked = !box.checked; box.onchange(); };
-  }
   return row;
 }
 // The sidebar is rebuilt on every update, many times a minute while a session works, and each new dot
@@ -1005,195 +956,9 @@ function syncDots(root) {
 }
 const saveCollapsed = () => { try { localStorage.setItem('iro-collapsed-dirs', JSON.stringify([...collapsedDirs])); } catch {} };
 
-// ---------------------------------------------------------------- away mode (server/away.mjs)
-// Away turns away mode on and opens the away agent's conversation (a draft: the agent starts ten minutes on, with what you
-// wrote it in that minute, what the work is about, and what away mode had for it).
-// While away mode is on each live session has a box in front: one ticked is watched while you are away, at once. The
-// page is dimmed but for the ticked sessions (and the agent's input, its conversation open). Back turns away mode off: the report of the time away, a Markdown file on
-// the server, opens once it is written (none if nothing was watched).
-let away = null; // the server's: { on, since, sessions: [{ cid, sid, title }], alignRemindMin, giveUpMin, waiting, slack }
-let awayPicking = false;
-let awayBtn = null, awayDim = null;
-// The logo as a mask the marks of away mode paint in their colour (style.css: .turn-q-logo, .ol-logo). (The SVG
-// itself, put in the page, drew nothing on a request's card: its masks are found by id.)
+// The logo as a mask its marks paint in their own colour (style.css: .fwd-logo). (The SVG itself, put in the page,
+// drew nothing there: its masks are found by id.)
 document.documentElement.style.setProperty('--logo-mask', `url("data:image/svg+xml,${encodeURIComponent(logoSvg('#000', 'mask'))}")`);
-let awaitingReport = null; // the report this page asked for (Back), while it is written: { since }
-let lastReport = null; // the newest report the server announced (it may come before Back's own answer)
-async function loadAway() {
-  const a = await call('awayState', {}, { quiet: true });
-  if (a) gotAway(a);
-}
-function gotAway(a) {
-  away = a;
-  renderAway();
-  showAwayView(!!a?.on);
-  schedule();
-}
-// The away agent's row before it is started: the logo turning in place of its dot. A click opens its conversation
-// (a draft: the agent starts with the first message to it there, or when away mode first needs it).
-// (one element, kept: the list is drawn again many times a minute, and a new logo would start its turn over)
-let agentLoading = null, agentLoadingLogo = null;
-function agentLoadingRow() {
-  if (!agentLoading) {
-    agentLoading = h('div', 'sess away-agent agent-loading');
-    const t = h('div', 't');
-    const logo = h('span', 'agent-logo');
-    agentLoadingLogo = new LogoMotion(logo, 'agent-loading');
-    t.append(logo, h('span', 'sess-title', 'Away agent'));
-    agentLoading.append(t);
-    agentLoading.title = 'Away agent: starts ten minutes after Away, with what you wrote it meanwhile';
-    agentLoading.onclick = openAgent;
-  }
-  agentLoading.classList.toggle('active', current === AGENT_DRAFT);
-  // (each time it is put in: a turn stops for good once its row is out of the page, as after a Back, and the next
-  // Away put the same row back with its logo stopped half way)
-  queueMicrotask(() => { if (agentLoading.isConnected) agentLoadingLogo.hold('loading', true); });
-  return agentLoading;
-}
-let wantOpen = null; // the agent's sid asked for, opened as soon as the page has it
-// The away agent's conversation: the agent's own once it runs, else a draft of it (what is sent there in the first
-// minute waits for its end, when the agent starts with it; later, it starts the agent at once).
-const AGENT_DRAFT = 'draft-away';
-function openAgent() {
-  const live = Object.entries(sessions).find(([, s]) => s.own === 'away' && alive(s));
-  if (live) return select(live[0]);
-  sessions[AGENT_DRAFT] ||= { draft: true, own: 'away', cwd: '', title: 'Away agent', state: 'draft', events: [], modeSet: true, mode: 'default' };
-  select(AGENT_DRAFT);
-}
-// The agent started without the draft's message (a session needed it, or the user wrote on Slack): the draft gives
-// way to it, with what was typed in it.
-function adoptAgent(sid) {
-  const d = sessions[AGENT_DRAFT];
-  // (sent in the first ten minutes, it waited: the agent started with it)
-  if (d?.pending?.waits) return queueMicrotask(() => { if (sessions[AGENT_DRAFT]?.pending) { openPending(AGENT_DRAFT, sid); renderList(); } });
-  if (!d || d.pending) return;
-  if (buffers[AGENT_DRAFT] && !buffers[bufKey(sid)]) buffers[bufKey(sid)] = buffers[AGENT_DRAFT];
-  delete buffers[AGENT_DRAFT];
-  delete sessions[AGENT_DRAFT];
-  if (current === AGENT_DRAFT) queueMicrotask(() => { if (current === AGENT_DRAFT || !sessions[current]) { opened(sid); renderList(); } });
-}
-// While away mode is on, the page shows no session but the away agent: in place of the conversation and the rail,
-// the logo turning; on the agent's conversation, the logo turns behind it.
-let awayView = null, awayLogo = null, agentBack = null, agentBackLogo = null;
-function showAwayView(on) {
-  // (the usage page, a fresh page's or one open as Away began, gives way: while away it has no place, and kept, the
-  // page was blank, the usage page hidden by away mode and away mode's logo by the usage page)
-  if (on && !document.body.classList.contains('away-on')) showPage(null);
-  document.body.classList.toggle('away-on', on);
-  if (on && !awayView) {
-    awayView = h('div', 'usage-wait away-view');
-    awayView.setAttribute('aria-label', 'Away');
-    document.querySelector('main').append(awayView);
-    awayLogo = new LogoMotion(awayView, 'away-view');
-    agentBack = h('div', 'agent-back');
-    $('middle').prepend(agentBack);
-    agentBackLogo = new LogoMotion(agentBack, 'agent-back');
-  }
-  syncAwayLogos();
-}
-// (each turns only while it shows)
-function syncAwayLogos() {
-  const on = !!away?.on, open = document.body.classList.contains('away-agent-open');
-  awayLogo?.hold('away', on && !open);
-  agentBackLogo?.hold('away', on && open);
-}
-function agentOpen(open) {
-  if (document.body.classList.contains('away-agent-open') === open) return;
-  document.body.classList.toggle('away-agent-open', open);
-  syncAwayLogos();
-}
-function awayButton() {
-  if (!awayBtn) {
-    awayBtn = h('button', 'side-icon away-btn');
-    awayBtn.type = 'button';
-    awayBtn.id = 'awayBtn';
-    awayBtn.onclick = () => (away?.on || awayPicking ? awayBack() : goAway());
-  }
-  renderAway();
-  return awayBtn;
-}
-function renderAway() {
-  if (!awayBtn) return;
-  const on = !!away?.on || awayPicking;
-  awayBtn.textContent = on ? 'Back' : 'Away';
-  awayBtn.classList.toggle('on', on);
-  awayBtn.title = away?.on ? `Away since ${new Date(away.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: come back and read what happened`
-    : 'Away: pick the sessions to watch while you are away';
-}
-// Away: away mode goes on at once, the away agent's conversation opens (to tell it what the work is about), and the
-// sessions are picked beside it.
-let beforeAway = null; // the session open before Away: open again after Back
-async function goAway() {
-  const was = current;
-  const r = await call('awayStart', { sessions: [] });
-  if (!r) return;
-  beforeAway = was;
-  gotAway(r);
-  openAgent();
-}
-function pickAway(on) {
-  awayPicking = on;
-  document.body.classList.toggle('away-picking', on);
-  if (on && !awayDim) {
-    awayDim = h('div', 'away-dim');
-    awayDim.onclick = () => { if (!away?.sessions.length) awayBack(); }; // (nothing picked yet: a click beside leaves)
-    document.body.append(awayDim);
-  } else if (!on && awayDim) { awayDim.remove(); awayDim = null; }
-  renderAway();
-  renderList();
-}
-async function awayPick(cid, on) {
-  const r = on ? await call(away?.on ? 'awayWatch' : 'awayStart', away?.on ? { add: [cid] } : { sessions: [cid] }) : await call('awayWatch', { remove: [cid] });
-  if (r) gotAway(r); else renderList(); // (refused: the box goes back to what holds)
-}
-// Back: away mode off, and the report of the time away opens (none if no session was watched).
-async function awayBack() {
-  if (!away?.on) return pickAway(false);
-  const r = await call('awayStop');
-  if (!r) return;
-  const onAgent = !sessions[current] || !!sessions[current].own; // (the agent's session goes with away mode)
-  gotAway(r);
-  pickAway(false);
-  if (sessions[AGENT_DRAFT]) { delete sessions[AGENT_DRAFT]; delete buffers[AGENT_DRAFT]; }
-  if (onAgent) { if (beforeAway && sessions[beforeAway]) select(beforeAway); else { current = null; renderFeed(); } }
-  beforeAway = null;
-  if (r.reportSince == null) return;
-  waitReport(r.reportSince);
-}
-// The report being written, in its dialog. Closed before it comes, it is offered once it does.
-let reportClosedEarly = null; // the since of a report whose dialog was closed while it was written
-function waitReport(since) {
-  const body = openModal('While you were away');
-  body.append(meta('Writing the report…'));
-  onModalClose = () => { if (awaitingReport) reportClosedEarly = awaitingReport.since; awaitingReport = null; };
-  awaitingReport = { since };
-  if (lastReport?.since === since) showReport(lastReport);
-}
-function gotAwayReport(r) {
-  if (r.error) {
-    if (!awaitingReport || r.since !== awaitingReport.since || !$('modal')) return void tell(`The report of the time away could not be written: ${r.error}`);
-    // (it failed: say so, with a way to try again)
-    const body = $('modal').querySelector('.modal-body');
-    const again = h('button', null, 'Try again');
-    again.type = 'button';
-    again.onclick = async () => {
-      body.replaceChildren(meta('Writing the report…'));
-      const out = await call('awayReport', { since: r.since, fresh: true });
-      if (out && awaitingReport?.since === r.since) showReport(out);
-      else if (!out && awaitingReport?.since === r.since) gotAwayReport({ since: r.since, error: 'no report' });
-    };
-    body.replaceChildren(meta(`The report could not be written: ${r.error}`, 'warn'), again);
-    return;
-  }
-  lastReport = r;
-  if (awaitingReport && r.since === awaitingReport.since && $('modal')) return showReport(r);
-  if (reportClosedEarly === r.since) {
-    reportClosedEarly = null;
-    tell('The report of the time away is ready: click to read it');
-    const t = document.querySelector('.toast.note');
-    if (t) { t.style.cursor = 'pointer'; t.onclick = () => { t.remove(); showReport(r); }; }
-  }
-}
 // ---------------------------------------------------------------- forward mode (server/forward.mjs)
 // Send held for a second (a ring fills round it): the open session's conversation goes on in a Slack thread, and here
 // it is read only, dimmed, the logo turning over it; send shows Slack's mark, and held again, forwarding ends. What is
@@ -1215,7 +980,7 @@ function gotForward(f) {
 // Whether send held now turns forward mode on or off: a session of yours that has started (detached: it is reattached first).
 function canForward() {
   const s = sessions[current];
-  return !!(connected && forward && s && !s.draft && !s.own && !s.pending && nativeId(s));
+  return !!(connected && forward && s && !s.draft && !s.pending && nativeId(s));
 }
 function renderForward(s, live) {
   const on = forwarded(s);
@@ -1270,26 +1035,6 @@ async function sendNow() {
   if (ok !== undefined && sessions[current] === s && input.value.startsWith(text)) clearComposer(input.value.slice(text.length).replace(/^\s*\n/, ''));
 }
 
-// The report in a dialog of its own, rendered; Export saves the Markdown file on this computer.
-function showReport(r) {
-  awaitingReport = null;
-  const body = openModal(tilde(r.path));
-  body.classList.add('report');
-  body.parentElement.style.width = 'min(760px, 100%)';
-  const exp = h('button', 'modal-act', 'Export');
-  exp.type = 'button';
-  exp.title = 'Save the report on this computer';
-  exp.onclick = () => {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([r.text], { type: 'text/markdown' }));
-    a.download = r.path.split('/').pop();
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
-  body.parentElement.querySelector('.modal-head').lastChild.before(exp);
-  body.append(markdown(r.text));
-}
-
 // A new session starts with the defaults from Settings (model, effort, permission mode, kept on the
 // server); one of them left unset follows Claude's own settings, as the terminal does. What you pick in
 // a draft (`modeSet`, `modelSet`, `effortSet`) stays; the defaults only fill in what you have not touched.
@@ -1300,7 +1045,6 @@ function fillDraft(d) {
     const def = appSettings?.codexDefaults || {};
     if (!d.modelSet) d.modelChoice = def.model || undefined;
     if (!d.effortSet) d.effortChoice = def.effort || undefined;
-    if (!d.modeSet) d.mode = def.mode || 'default';
     if (!d.permissionsSet) { d.permissions = def.permissions; d.approvalsReviewer = def.approvalsReviewer; }
     return;
   }
@@ -1372,27 +1116,11 @@ function contextMenu(items, at, { align = 'start', gap = 0 } = {}) {
     if (it.key) b.append(h('span', 'ctx-key', it.key)); // (the key or click that does the same)
     if (it.title) b.title = it.title;
     if (it.run && it.hold) {
-      if (it.info) b.onmouseenter = () => it.info(); // (fetched ahead, to be there when the hold starts)
-      holdToRun(b, () => { close(); it.run(); }, it.info && { onStart: () => showInfo(b, it.info), onEnd: hideInfo });
+      holdToRun(b, () => { close(); it.run(); });
     } else if (it.run) b.onclick = () => { close(); it.run(); }; else b.disabled = true;
     m.append(b);
   }
-  // While an item with `info` is held: what it will do, in a card beside the menu.
-  let info = null;
-  async function showInfo(b, get) {
-    const card = h('div', 'ctx-menu hold-info');
-    info = card;
-    const text = await get();
-    if (info !== card || !text) return;
-    card.append(h('div', 'dlg-text', text));
-    document.body.append(card);
-    const mr = m.getBoundingClientRect(), br = b.getBoundingClientRect();
-    const right = mr.right + 6 + card.offsetWidth <= window.innerWidth - 8;
-    card.style.left = `${right ? mr.right + 6 : Math.max(8, mr.left - 6 - card.offsetWidth)}px`;
-    card.style.top = `${Math.max(8, Math.min(br.top - 4, window.innerHeight - card.offsetHeight - 8))}px`;
-  }
-  function hideInfo() { info?.remove(); info = null; }
-  showLayer(m, { onClose: () => { hideInfo(); m.remove(); document.removeEventListener('keydown', onEsc, true); } });
+  showLayer(m, { onClose: () => { m.remove(); document.removeEventListener('keydown', onEsc, true); } });
   document.body.append(m);
   placeNear(m, at, { gap, align });
   document.addEventListener('keydown', onEsc, true);
@@ -1627,10 +1355,6 @@ function renderControls() {
   renderForward(s, live);
   $('stop').disabled = !(live && inTurn(s));
   $('model').disabled = $('mode').disabled = $('effort').disabled = !live || !!s?.pending;
-  // Away mode's agent has no permission mode to pick (away mode decides each of its tools): no picker, no ⇧Tab.
-  if (s?.own) $('mode').disabled = true;
-  if (s?.own && s.draft) $('model').disabled = $('effort').disabled = true; // (it starts as away mode starts it)
-  agentOpen(!!s?.own);
   // One button: Detach while live, Reattach once detached.
   $('closeSess').textContent = detached ? 'Reattach' : 'Detach';
   $('closeSess').title = detached ? 'Reattach: resume this session here' : 'Detach: stop this session here, with the tasks and processes it runs (reattach any time)';
@@ -1649,7 +1373,6 @@ function renderControls() {
   dd.mode.button.hidden = $('mode').hidden = isCodex; // (Codex: its work mode and permissions, codexControls)
   document.getElementById('loginNotice')?.classList.toggle('codex-hidden', isCodex);
   codexControls.render();
-  renderCodexPlan(s);
   renderStatus();
   renderQueue();
   applyTheme(s?.color);
@@ -1787,7 +1510,7 @@ async function setColor(arg) {
 // Like the terminal's spinner: what is running now, for how long, whether the server is still
 // talking to us, and which background tasks (background shells, subagents) are alive.
 
-const actOf = (sid) => (sessions[sid].act ??= { tasks: [], tokens: 0 });
+const actOf = (sid) => (sessions[sid].act ??= { tasks: [] });
 
 // The server's clock can be off from this computer's, and the times it sends (a turn's start, a task's, a
 // process's) are on its clock: `skew` is this computer's time less the server's, as of its last heartbeat.
@@ -1800,7 +1523,7 @@ function onActivity(d) {
   const a = actOf(d.sid);
   if (d.op === 'tick') { if (d.at) skew = Date.now() - d.at; a.turnStart = d.turnStart; a.tickAt = Date.now(); }
   else if (d.op === 'tasks') { setTasks(d.sid, d.tasks); a.procs = d.procs || []; schedule(); }
-  else if (d.what === 'thinking') { a.tokens = d.tokens; a.thinkingAt = Date.now(); }
+  else if (d.what === 'thinking') a.thinkingAt = Date.now();
   else if (d.what === 'tool') a.tool = { id: d.toolUseId, elapsed: d.elapsed, at: Date.now() };
   if (d.sid === current) renderActivity();
 }
@@ -1876,7 +1599,6 @@ function renderActivity() {
 
   const parts = [];
   if (busy && a.turnStart) parts.push(`turn ${fmtSecs(secsSince(a.turnStart))}`); // (the label may have a time of its own: the tool's)
-  if (busy && a.tokens && a.thinkingAt) parts.push(`${fmtK(a.tokens)} thinking tokens`);
   const meta = $('act-meta');
   meta.textContent = parts.join(' · ');
   meta.className = '';
@@ -2233,11 +1955,10 @@ async function openModelPanel() {
 $('modelBtn').onclick = () => (floating?.anchor === $('modelBtn') ? closeFloating(true) : openModelPanel());
 
 // ⇧Tab cycles the permission mode, like the terminal (bypass is never reached by cycling).
-const CYCLE = ['default', 'acceptEdits', 'plan', 'auto'];
+const CYCLE = ['default', 'acceptEdits', 'auto'];
 async function cycleMode() {
   const s = sessions[current];
-  if (s?.engine === 'codex') { const el = $('codexMode'); if (!el.disabled) { el.value = el.value === 'plan' ? 'default' : 'plan'; el.dispatchEvent(new Event('change')); } return; }
-  if (!s || $('mode').disabled) return;
+  if (!s || s.engine === 'codex' || $('mode').disabled) return;
   const next = CYCLE[(CYCLE.indexOf(s.mode || 'default') + 1) % CYCLE.length]; // unknown until the first turn: that's default
   $('mode').value = next;
   dd.mode.refresh();
@@ -2318,10 +2039,9 @@ document.addEventListener('keydown', (ev) => {
   const step = matches('anchor.prev', ev) ? -1 : matches('anchor.next', ev) ? 1 : 0;
   if (step && !$('modal') && !floating && !covered() && !elsewhere) { ev.preventDefault(); stepAnchor(step); }
 }, true);
-// A page over the conversation (Usage, UI skills, Output style, Plugins, away mode's): the session's keys (⇧Tab,
+// A page over the conversation (Usage, UI skills, Output style, Plugins): the session's keys (⇧Tab,
 // ⌥M, Ctrl+C…) would act on a session that doesn't show.
-const covered = () => /\b(usage|skills|styles|plugins)-mode\b/.test(document.querySelector('main').className)
-  || (document.body.classList.contains('away-on') && !document.body.classList.contains('away-agent-open'));
+const covered = () => /\b(usage|skills|styles|plugins)-mode\b/.test(document.querySelector('main').className);
 
 const dd = { mode: enhanceSelect($('mode'), { className: 'dd-modepick', button: modeView, item: modeItem }) };
 
@@ -2749,30 +2469,26 @@ function renderFeed() {
     startTurn: e => startTurn({ ...e, sid: current }), startReport: triggerEvent, turn: () => view.turn, preamble: () => view.preamble,
     sendApproval: (rid, result) => call('approve', { sid: current, rid, result }),
     loadImage: path => call('codexImage', { path }, { quiet: true }),
-    plan: () => renderCodexPlan(s),
     step: stepInto, stepChanged: (api) => { const g = groupOf(api.card); if (g) refreshGroup(g); },
   });
   if (!s) { f.append(h('div', 'empty', 'Pick a session on the left, or start one with + on a folder.')); return renderControls(); }
   if (s.draft && !s.pending) {
     const intro = h('div', 'draft-intro');
-    if (s.own) intro.append(h('div', 'di-t', 'Away agent'), h('div', 'di-note', 'Write it what the work is about and what to do while you are away. It starts ten minutes after Away, with your message.'));
-    else {
-      const engines = h('div', 'seg draft-engine');
-      engines.setAttribute('role', 'group');
-      engines.setAttribute('aria-label', 'Session engine');
-      for (const [engine, label] of [['claude', 'Claude Code'], ['codex', 'Codex (GPT)']]) {
-        const selected = engine === (s.engine || 'claude');
-        const button = h('button', selected ? 'active' : null, label);
-        button.type = 'button';
-        button.setAttribute('aria-pressed', String(selected));
-        button.onclick = () => {
-          switchEngine(s, engine);
-          input.focus();
-        };
-        engines.append(button);
-      }
-      intro.append(h('div', 'di-t', 'New session'), h('div', 'di-dir', tilde(s.cwd)), engines);
+    const engines = h('div', 'seg draft-engine');
+    engines.setAttribute('role', 'group');
+    engines.setAttribute('aria-label', 'Session engine');
+    for (const [engine, label] of [['claude', 'Claude Code'], ['codex', 'Codex (GPT)']]) {
+      const selected = engine === (s.engine || 'claude');
+      const button = h('button', selected ? 'active' : null, label);
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(selected));
+      button.onclick = () => {
+        switchEngine(s, engine);
+        input.focus();
+      };
+      engines.append(button);
     }
+    intro.append(h('div', 'di-t', 'New session'), h('div', 'di-dir', tilde(s.cwd)), engines);
     f.append(intro);
     return renderControls();
   }
@@ -2810,7 +2526,7 @@ function renderFeed() {
   }
   resumeLive(s);
   if (s.pending?.kind === 'new' && !isCommand(s.pending.text)) startTurn({ text: s.pending.text, images: s.pending.images, shown: s.pending.shown, ts: s.pending.at });
-  if (s.pending) putText(meta(s.pending.waits ? 'the away agent starts with this ten minutes after Away…' : s.pending.kind === 'new' ? 'starting the session…' : 'starting the branch…', 'note pending-note'));
+  if (s.pending) putText(meta(s.pending.kind === 'new' ? 'starting the session…' : 'starting the branch…', 'note pending-note'));
   fitFeedPad();
   if (!restoreReading(current)) scrollDown();
   markActiveTurn();
@@ -3070,11 +2786,6 @@ function startTurn(e) {
     qText.prepend(h('span', 'turn-q-cmd', cmd[1]));
   } else if (e.shown) frontQuotes = requestTyped(qText, e.shown, e.images);
   else requestText(qText, e.text, e.images);
-  // Sent for you while you were away (away mode): the IroWell logo in place of your initial, on a card of its own tint.
-  if (e.via === 'away') {
-    q.classList.add('away');
-    qText.prepend(h('span', 'turn-q-logo'));
-  }
   // Sent from Slack (forward mode): Slack's mark in place of your initial.
   if (e.via === 'slack') {
     q.classList.add('slack');
@@ -3112,7 +2823,6 @@ function startTurn(e) {
   main.append(body);
   const item = h('div', 'ol-item', requestTitle(e.text).slice(0, 80) || '(image)');
   item.title = e.text.replaceAll(OBJ, '[image]').slice(0, 400); // (cut short in the rail)
-  if (e.via === 'away') item.prepend(h('span', 'ol-logo'));
   const turn = addTurn(e, sec, main, body, foot, item);
   turn.command = isCommand(e.text) ? e.text.trim() : null;
   if (turn.command) sec.classList.add('command');
@@ -3330,15 +3040,6 @@ function appendEvent(e) {
     case 'created': if (e.resumed) view.preamble.append(meta('reopened from history')); break;
     case 'init': break;
     case 'notify': if (view.codex) view.codex.report(e); else triggerEvent(e); break;
-    // What away mode sent to Slack (the away agent's session): an edit there comes again with the same id.
-    case 'away_post': {
-      const el = assistantText(e.text);
-      el.classList.add('away-post');
-      el.dataset.post = e.id;
-      const was = feed().querySelector(`.away-post[data-post="${CSS.escape(e.id)}"]`);
-      if (was) was.replaceWith(el); else putText(el);
-      break;
-    }
     case 'user_text':
       dropLive('');
       view.pendingCmd = null;
@@ -3364,9 +3065,7 @@ function appendEvent(e) {
       break;
     case 'rewound': {
       view.turn = null; view.pendingCmd = null;
-      const n = e.files?.length || 0;
-      const what = n ? `${n} file${n > 1 ? 's' : ''} restored${e.insertions != null ? ` (+${e.insertions} −${e.deletions})` : ''}` : 'no file changes to undo';
-      feed().append(meta(`— rewound: the conversation continues from here · ${what}${e.fileError ? ` · files not restored: ${e.fileError}` : ''} —`, 'divider'));
+      feed().append(meta('— rewound: the conversation continues from here —', 'divider'));
       break;
     }
     case 'approval': showApproval(e); break;
@@ -3448,8 +3147,8 @@ function renderMsg(m, cwd) {
         const api = toolCard(b, cwd);
         api.startedAt = view.ts || Date.now() - skew; // server time the call was made
         view.tools.set(b.id, api);
-        // Questions and plans are part of the conversation, not background steps.
-        if (b.name === 'AskUserQuestion' || b.name === 'ExitPlanMode') putText(api.card, parentId);
+        // Questions are part of the conversation, not background steps.
+        if (b.name === 'AskUserQuestion') putText(api.card, parentId);
         else putStep(api.card, api, parentId);
       }
     }
@@ -3937,32 +3636,27 @@ function finishApproval(e) {
     // Answered, it can fold away to its one-line head (never before: an open question must stay visible).
     if (card) {
       card.classList.add('answered');
-      const done = h('span', 'ask-done', e.by === 'away' ? '✓ answered for you' : e.by === 'agent' ? '✓ answered by the away agent' : '✓ answered');
-      if (e.quote) done.title = e.by === 'agent' ? e.quote : `Your words: “${e.quote}”`;
+      const done = h('span', 'ask-done', '✓ answered');
       card.querySelector('.tool-head')?.append(done);
       card.querySelector('.tool-head')?.addEventListener('click', () => card.classList.toggle('folded'));
     }
   } else if (box.querySelector('.q') && !e.allow) {
-    // Not answered (Skip, or no answer in time): the questions stay, greyed, with what became of them; replaced by
+    // Not answered (Skip): the questions stay, greyed, with what became of them; replaced by
     // the verdict alone, what Claude had asked was gone from the page.
     for (const el of box.querySelectorAll('input, textarea, button')) el.disabled = true;
     box.querySelector('.btns')?.remove();
     box.classList.add('unanswered');
-    const verdict = e.cancelled ? '✗ cancelled' : e.by === 'away' ? '✗ not answered in time' : e.by === 'agent' ? '✗ declined by the away agent' : '✗ skipped';
+    const verdict = e.cancelled ? '✗ cancelled' : '✗ skipped';
     if (card) { // (it folds as an answered one does)
       card.classList.add('answered');
       const done = h('span', 'ask-done skipped', verdict);
-      if (e.quote) done.title = e.quote;
       card.querySelector('.tool-head')?.append(done);
       card.querySelector('.tool-head')?.addEventListener('click', () => card.classList.toggle('folded'));
     } else box.append(meta(verdict, 'warn'));
   } else {
     // (cancelled: nobody answered it, the turn was stopped or the session ended)
-    const verdict = e.cancelled ? '✗ cancelled' : e.by === 'away' ? (!e.allow ? '✗ not allowed: no answer in time' : e.answers ? '✓ answered for you' : '✓ approved for you')
-      : e.by === 'agent' ? (!e.allow ? '✗ denied by the away agent' : e.answers ? '✓ answered by the away agent' : '✓ approved by the away agent')
-      : !e.allow ? '✗ denied' : e.answers ? '✓ answered' : e.always ? '✓ always allowed' : '✓ allowed';
+    const verdict = e.cancelled ? '✗ cancelled' : !e.allow ? '✗ denied' : e.answers ? '✓ answered' : e.always ? '✓ always allowed' : '✓ allowed';
     const v = meta(verdict, e.allow ? 'ok' : 'warn');
-    if (e.quote) v.title = e.by === 'agent' ? e.quote : `Your words: “${e.quote}”`;
     box.replaceChildren(v);
   }
   if (!box.classList.contains('settled')) view.unsettled--;
@@ -4187,7 +3881,7 @@ function keepUsage({ samples, forecast, cost }) {
   const cut = Date.now() - 35 * 24 * 3600 * 1000;
   try { localStorage.setItem(USAGE_KEPT, JSON.stringify({ server: serverId, samples: samples?.filter((x) => x.t >= cut), forecast, cost: cost?.filter((r) => r[0] >= cut) })); } catch {}
 }
-$('usageBtn').onclick = () => (!$('usageView').hidden ? showPage(null) : !away?.on && showUsagePage()); // (dimmed while away: see showAwayView)
+$('usageBtn').onclick = () => (!$('usageView').hidden ? showPage(null) : showUsagePage());
 for (const button of $('usageProvider').querySelectorAll('button')) {
   button.onclick = () => {
     if (button.dataset.engine === usageProvider && button.dataset.engine === usagePageProvider) return;
@@ -4503,8 +4197,7 @@ document.addEventListener('keydown', (ev) => {
 });
 // Ask aside (btw) on a selection: a side question with the selection quoted in its box, for you to ask about.
 function askAside(text, code) {
-  const s = sessions[current];
-  if (!s || s.draft || !nativeId(s)) return void tell('/btw needs a conversation to ask about: send a message first');
+  if (!canBtw(sessions[current])) return;
   openBtwCard({});
   const f = btw.els.follow;
   f.value = quoteBlock({ quote: text.replace(/\s+$/, ''), code }) + '\n\n';
@@ -4859,7 +4552,7 @@ function openBtwCard(thread) {
   // (typed while the answer comes, it waits for it: Enter does nothing until then)
   const submit = () => {
     const text = follow.value.trim();
-    if (text && btw && btw.streaming == null) { follow.value = ''; fitArea(follow); btwSend(text); }
+    if (text && btw && btw.streaming == null && canBtw(sessions[btw.sid])) { follow.value = ''; fitArea(follow); btwSend(text); }
     follow.focus();
   };
   follow.addEventListener('input', () => fitArea(follow)); // (a longer follow-up grows the box, as the composer does)
@@ -4974,10 +4667,17 @@ function btwWhom(sid) {
   return { sid, claudeSessionId: nativeId(s) || undefined, cwd: s?.cwd || undefined };
 }
 
+// A side question forks the running conversation: one that has not started or is detached has none (its old threads
+// stay readable in the btw tab). Says so, if not.
+function canBtw(s) {
+  if (!s || s.draft || !nativeId(s)) tell('/btw needs a conversation to ask about: send a message first');
+  else if (!alive(s)) tell('Reattach this session first (send a message or click Reattach), then ask.');
+  else return true;
+  return false;
+}
 function askBtw(question) {
   if (!question) { showRailTab('btw'); return; }
-  const s = sessions[current];
-  if (!s || s.draft || !nativeId(s)) { tell('/btw needs a conversation to ask about: send a message first'); return; }
+  if (!canBtw(sessions[current])) return;
   openBtwCard({});
   btwSend(question);
 }
@@ -5097,22 +4797,10 @@ const turnItems = (e, turn) => [
   e.engine === 'codex' ? { label: 'Revert conversation to here',
     run: turn.lastUuid && (() => rewindTo({ ...e, turnId: turn.codexId || e.turnId })),
     title: 'Remove this turn and later turns from the conversation' }
-  : { label: 'Rewind to here', run: () => rewindTo(e), hold: alive(sessions[current]), info: rewindPreview(e),
-    title: 'Back to just before this message: undo Claude\'s file changes since, drop this and later turns (hold)' },
+  : { label: 'Rewind to here', run: () => rewindTo(e), hold: alive(sessions[current]),
+    title: 'Back to just before this message: drop this and later turns; files stay as they are (hold)' },
 ];
 
-// What a rewind to before `e` would restore, shown while "Rewind to here" is held: which files go
-// back (seen nowhere else). Asked once, when first wanted.
-function rewindPreview(e) {
-  const sid = current, s = sessions[sid];
-  let p = null;
-  return () => p ||= call('rewind', { sid, uuid: e.uuid, dryRun: true }, { quiet: true }).then((dry) => {
-    if (!dry) return null;
-    const n = dry.filesChanged?.length || 0;
-    return n ? `Files restored (${n}${dry.insertions != null ? `, +${dry.insertions} −${dry.deletions}` : ''}):\n${dry.filesChanged.slice(0, 12).map((f) => '  ' + relPath(f, s.cwd)).join('\n')}${n > 12 ? `\n  … and ${n - 12} more` : ''}`
-      : dry.canRewind === false && dry.error ? `Files can't be restored: ${dry.error}` : 'No file changes to undo.';
-  });
-}
 // Rewind (the terminal's Esc Esc): back to just before the message `e` (held: hold.js); the message
 // goes back into the input, as in the terminal.
 async function rewindTo(e) {
@@ -5123,7 +4811,7 @@ async function rewindTo(e) {
   const r = await call('rewind', at);
   if (!r) return;
   if (current === sid) { putBack(r.text, r.images, r.parts, r.skills); input.focus(); } // (with the images of the messages that were queued; ready to edit and send again)
-  toast(r.files.length ? `Rewound · ${r.files.length} file${r.files.length > 1 ? 's' : ''} restored` : 'Rewound', $('input'));
+  toast('Rewound', $('input'));
 }
 
 // A new session that starts as a copy of this conversation: all of it, or up to the assistant
@@ -5348,18 +5036,7 @@ async function send() {
   let ok;
   sending = true;
   try {
-    if (s.draft && s.own) {
-      // The away agent's first message starts it (in the first ten minutes away, when they are over, with the rest of them).
-      const stand = current;
-      s.pending = { kind: 'new', text: body, typed: text, images, attachments: sent, at: Date.now() };
-      s.lastActive = Date.now();
-      clearComposer();
-      renderList(); renderFeed();
-      const r = await startPending(stand, 'awayAgent', { text: body, images });
-      // (in the first ten minutes away it starts when they are over)
-      if (r?.waits && sessions[stand]?.pending) { sessions[stand].pending.waits = true; if (current === stand) renderFeed(); }
-      return;
-    } else if (s.draft) {
+    if (s.draft) {
       // The first message is what creates the session. It shows as started at once (the message, its
       // row in the sidebar, titled as the server will title it); the server's session replaces it.
       const stand = current;
@@ -5372,7 +5049,7 @@ async function send() {
       renderList(); renderFeed();
       const codex = s.engine === 'codex';
       await startPending(stand, 'new', { engine: s.engine || 'claude', cwd: s.cwd, title, text: body, images, shown, skills, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer,
-        mode: codex ? s.mode : s.modeSet || appSettings?.defaults.mode ? s.mode : undefined, // else settings.json decides
+        mode: !codex && (s.modeSet || appSettings?.defaults.mode) ? s.mode : undefined, // else settings.json decides
         model: s.modelChoice || undefined, effort: codex ? s.effortChoice : s.effortSet || appSettings?.defaults.effort ? s.effort : undefined });
       return;
     } else {

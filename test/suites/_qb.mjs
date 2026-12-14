@@ -23,7 +23,7 @@ export function pluginsDir() {
 }
 
 // A folder whose drafts start in Plan mode, and one whose drafts start in Accept edits (their own settings).
-export const planFolder = () => dirOf('work', { '.claude/settings.local.json': JSON.stringify({ permissions: { defaultMode: 'plan' } }) });
+export const autoFolder = () => dirOf('work', { '.claude/settings.local.json': JSON.stringify({ permissions: { defaultMode: 'auto' } }) });
 export const editsFolder = () => dirOf('edits', { '.claude/settings.local.json': JSON.stringify({ permissions: { defaultMode: 'acceptEdits' } }) });
 
 // The UI Skills page edits a copy of skills/ (IRO_SKILLS_DIR), never the checkout's.

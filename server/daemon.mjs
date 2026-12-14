@@ -18,7 +18,7 @@ import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
 const FAKE_CLAUDE = process.env.IRO_FAKE_CLAUDE || '';
 const query = FAKE_CLAUDE ? (args) => sdkQuery({ ...args, options: { ...args.options, pathToClaudeCodeExecutable: FAKE_CLAUDE } }) : sdkQuery;
 import { CODE_FILES, COLD_MS, COLD_TOKENS, conversationEvent, fingerprint, lines, reading, olderReading, weekForecast, queuedSessionCommand, privateDir, PEER_ALLOW_MS, realOrNearest, within as inside, noMentions, toolPaths } from './shared.mjs';
-import { createAway } from './away.mjs';
+import { createSlackLink } from './slack.mjs';
 import { createForward } from './forward.mjs';
 import { machine } from './machine.mjs';
 
@@ -472,7 +472,7 @@ process.on('unhandledRejection', uncaught('unhandled'));
 const events = [];
 let seq = 0;
 const subscribers = new Set(); // clients that have synced and get live events
-const taps = []; // what else reads every event as it is logged (away mode)
+const taps = []; // what else reads every event as it is logged (forward mode)
 // (`replay`: an event of the past logged again — a transcript's history, the previous daemon's log in an update —
 // not something happening now: it is read, never acted on)
 const tap = (raw, replay = false) => { const e = conversationEvent(raw); if (!e) return; for (const t of taps) try { t(e, replay); } catch (err) { log('event tap', err); } };
@@ -599,15 +599,14 @@ function askApproval(s, tool, input, opts = {}) {
   });
 }
 
-// `message`: what Claude is told of a denial (the user's plain "denied" by default); `by`: 'away' when away mode
-// decided it (see ./away.mjs), the user otherwise, and `quote`: the user's words it went by.
+// `message`: what Claude is told of a denial (the user's plain "denied" by default).
 // `cancelled`: nobody answered it (the turn was stopped, the session ended): not the user's Deny.
-function settle(s, rid, allow, { answers, always, message, by, quote, cancelled } = {}) {
+function settle(s, rid, allow, { answers, always, message, cancelled } = {}) {
   const p = s.pending.get(rid);
   if (!p) return;
   s.pending.delete(rid);
   always = !!(allow && always && p.suggestions);
-  emit(s.id, { kind: 'approval_done', rid, allow, ...(allow && answers ? { answers } : {}), ...(always ? { always } : {}), ...(by ? { by } : {}), ...(quote ? { quote } : {}), ...(cancelled ? { cancelled } : {}) });
+  emit(s.id, { kind: 'approval_done', rid, allow, ...(allow && answers ? { answers } : {}), ...(always ? { always } : {}), ...(cancelled ? { cancelled } : {}) });
   if (!s.pending.size) setState(s, 'running');
   p.resolve(allow
     ? {
@@ -723,7 +722,7 @@ const ON_MESSAGE = {
     emit(s.id, { kind: 'sys', subtype: 'retry', attempt: m.attempt, max: m.max_retries, status: m.error_status, delay: m.retry_delay_ms });
   },
   'system/local_command_output'(s, m) { emit(s.id, { kind: 'sys', subtype: 'local', text: clip(String(m.content ?? '')) }); },
-  // The plan's limit as each answer left it: a change of its status (a warning, a refusal) is logged (away mode reports these).
+  // The plan's limit as each answer left it: a change of its status (a warning, a refusal) is logged (forward mode reports these).
   rate_limit_event(s, m) {
     const i = m.rate_limit_info || {};
     if (!i.status || i.status === s.limitStatus) return;
@@ -732,7 +731,7 @@ const ON_MESSAGE = {
     if (!was && i.status === 'allowed') return;
     emit(s.id, { kind: 'limit', status: i.status, limit: i.rateLimitType, resetsAt: i.resetsAt, utilization: i.utilization });
   },
-  // A tool call refused with no one asked: the auto-mode classifier, or a rule (away mode reports these).
+  // A tool call refused with no one asked: the auto-mode classifier, or a rule.
   'system/permission_denied'(s, m) {
     const use = events.findLast((e) => e.sid === s.id && e.kind === 'msg' && e.msg.type === 'assistant' && e.msg.message.content.some((b) => b.type === 'tool_use' && b.id === m.tool_use_id))
       ?.msg.message.content.find((b) => b.id === m.tool_use_id);
@@ -895,6 +894,8 @@ const harness = () => ({
   // mode that check asks the classifier, which a headless CLI reports as unavailable, and the comment is
   // then dropped without a word: allowing the tool by rule lets the comment start a turn, as in the terminal.
   allowedTools: ['ArtifactComments'],
+  // Not offered here, for any engine: plan mode, and the engine's own to-do list (skills/progress is the one shown).
+  disallowedTools: ['EnterPlanMode', 'ExitPlanMode', 'TodoWrite', 'TaskCreate', 'TaskGet', 'TaskUpdate', 'TaskList'],
   env: { ...process.env, CLAUDE_CODE_ARTIFACT: process.env.CLAUDE_CODE_ARTIFACT ?? '1', CLAUDE_CODE_FORK_SUBAGENT: process.env.CLAUDE_CODE_FORK_SUBAGENT ?? '1' },
 });
 
@@ -930,7 +931,6 @@ async function run(s) {
         // Each message the CLI takes in comes back on its stream, a report or another session's message too:
         // the UI shows what Claude answers (see trigger()).
         extraArgs: { 'replay-user-messages': null, ...thinkingArgs(s.cwd) },
-        enableFileCheckpointing: true, // (as the terminal keeps them)
         // Hook runs and a one-line summary of what each subagent is doing, as the terminal shows them.
         includeHookEvents: true,
         agentProgressSummaries: true,
@@ -938,8 +938,7 @@ async function run(s) {
         ...(s.fork ? { forkSession: true } : {}),
         // A branch, or a rewind: the conversation only up to this assistant message.
         ...(s.fork?.at || s.resumeAt ? { resumeSessionAt: s.fork?.at || s.resumeAt } : {}),
-        // (a session of away mode's own decides some itself: see startOwn)
-        canUseTool: (tool, input, opts) => (s.canUse ? s.canUse(tool, input, opts, () => askApproval(s, tool, input, opts)) : askApproval(s, tool, input, opts)),
+        canUseTool: (tool, input, opts) => askApproval(s, tool, input, opts),
         // What the user changed in the session's progress list since Claude last read it goes with their message.
         // Where the session works (beside the title): a tool run in another worktree asks it whether it works there now.
         hooks: {
@@ -947,7 +946,6 @@ async function run(s) {
           PostToolUse: [{ hooks: [async (input) => workplaceCheck(s, input)] }],
         },
         ...(s.resume ? { resume: s.resume } : {}),
-        ...(s.custom || {}), // (a session of away mode's own: its prompt, tools and settings)
         stderr: (d) => log(`[${s.id}] stderr`, d.trimEnd()),
       },
     });
@@ -1672,7 +1670,7 @@ function noteCommand(s, item, ended) {
 // Returns true when the message is only activity information.
 function activity(s, m) {
   if (m.type === 'system' && m.subtype === 'thinking_tokens') {
-    partial(s.id, { op: 'act', what: 'thinking', tokens: m.estimated_tokens });
+    partial(s.id, { op: 'act', what: 'thinking' });
     return true;
   }
   if (m.type === 'tool_progress') {
@@ -1827,7 +1825,7 @@ function messageContent(text, images) {
   return [...out, ...placed.map(block), ...at];
 }
 // `hold`: the message shows as sent at once but goes to the CLI only HOLD_MS later (see holdMessage).
-// `via`: 'away' for a message away mode sent for the user (./away.mjs): the page draws it apart.
+// `via`: 'slack' for a message the user wrote there (./forward.mjs): the page draws it apart.
 // `typed`: how the page draws the message, if not from its text: { text, quotes } (see shownOf).
 function sendText(s, text, images = [], hold = null, via, typed) {
   // What a message taken back puts back as it was (the rest of what this does stays: harmless).
@@ -1878,7 +1876,7 @@ function deliver(s, msg) {
 // compact it before. { idle: ms since the last answer, tokens }, or null: nothing to ask. (A Codex session: codex.mjs.)
 const NO_TURN = /^\s*\/(compact|context|cost|usage|model|effort|config|mcp|status|agents|help)(\s|$)/; // (commands that don't send the conversation, or make it short)
 function coldContext(s, text) {
-  if (s.own || NO_TURN.test(text)) return null;
+  if (NO_TURN.test(text)) return null;
   // (a branch not written to yet: the conversation it copies)
   const last = s.claudeSessionId ? lastAnswer(s.claudeSessionId, rewindPoint(s.claudeSessionId)) : s.resume && lastAnswer(s.resume, s.fork?.at);
   const idle = last ? Date.now() - last.t : 0;
@@ -2178,10 +2176,13 @@ function promptText(content) {
   return text;
 }
 
+// Plan mode is not offered: a session that would start in it (a setting saved before, the terminal's own default, one
+// handed over) starts in the default mode.
+const modeOf = (cwd, mode) => (mode === 'plan' || (!mode && claudeSetting(cwd, (j) => j?.permissions?.defaultMode) === 'plan') ? 'default' : mode || undefined);
 // `id`: a session handed over by the previous daemon keeps the sid the UI knows it by.
 function newSession({ cwd, title, model, mode, resume }, id = randomUUID().slice(0, 8)) {
   const s = {
-    id, engine: 'claude', cwd, title, state: 'idle', queued: 0, model: model || undefined, mode: mode || undefined,
+    id, engine: 'claude', cwd, title, state: 'idle', queued: 0, model: model || undefined, mode: modeOf(cwd, mode),
     resume, inbox: inbox(), pending: new Map(), toolNames: new Map(), tasks: new Map(), created: Date.now(),
     // what started each turn (see trigger()): the uuids of the messages sent from here, reports not shown yet
     // (task id -> note), what this turn has shown, and whether the turn the CLI is in has a head in the UI
@@ -2472,7 +2473,7 @@ function claudeSetting(cwd, pick, has = (v) => typeof v === 'string' && v) {
     if (has(v)) return v;
   }
 }
-const settingsDefaultMode = (cwd) => claudeSetting(cwd, (j) => j?.permissions?.defaultMode) || 'default';
+const settingsDefaultMode = (cwd) => modeOf(cwd) || claudeSetting(cwd, (j) => j?.permissions?.defaultMode) || 'default';
 // Claude Code asks for no thinking text by default (its showThinkingSummaries is off), and the Thinking
 // steps came out empty. So the API's summary of the thinking is asked for, unless a settings file turns it off.
 const thinkingArgs = (cwd) =>
@@ -2502,6 +2503,8 @@ const USAGE_INTERVALS = [5, 10, 15, 20, 30, 60];
 const settings = { suggest: true, usageInterval: 30, defaults: {}, codexDefaults: {}, ...readJson(SETTINGS_FILE, {}) };
 if (!USAGE_INTERVALS.includes(settings.usageInterval)) settings.usageInterval = 30;
 if (jsonKind(settings.defaults) !== 'object' || !settings.defaults) settings.defaults = {};
+if (settings.defaults.mode === 'plan') delete settings.defaults.mode; // (no longer offered)
+delete settings.codexDefaults?.mode;
 const shownSettings = () => ({ suggest: settings.suggest, usageInterval: settings.usageInterval, defaults: settings.defaults, codexDefaults: settings.codexDefaults,
   defaultEngine: settings.defaultEngine || null, intervals: USAGE_INTERVALS, color: settings.color || null });
 
@@ -2646,15 +2649,12 @@ function btwAsk(t, text) {
     out(answer == null ? { op: 'btw-done', error } : { op: 'btw-done', text: answer });
   })();
 }
-// What a side question's CLI is started with: as the session it is about (as it runs now; a detached one, as it last
-// ran), with every tool refused. Away mode's own agent has tools only its own CLI can have: none there.
+// What a side question's CLI is started with: as the session it is about runs now, with every tool refused.
 function btwOptions(t) {
-  const of = [...sessions.values()].filter((x) => x.claudeSessionId === t.claudeSessionId);
-  const s = of.find(alive) || of.at(-1), st = s?.stats?.model ? s.stats : null; // (the model and effort its CLI last reported, as for a branch)
-  if (s?.own || away.ownOf(t.claudeSessionId)) return { cwd: t.cwd, tools: [], includePartialMessages: true };
+  const s = sessions.get(t.sid), st = s?.stats?.model ? s.stats : null; // (the model and effort its CLI last reported, as for a branch)
   const no = 'A side question runs no tools: answer from the conversation.';
   return {
-    ...sessionOptions({ cwd: t.cwd, model: st?.model || s?.model, mode: s?.mode || settings.defaults.mode, effort: (st ? st.effort : s ? s.effort : settings.defaults.effort) || undefined }),
+    ...sessionOptions({ cwd: t.cwd, model: st?.model || s?.model, mode: s?.mode, effort: (st ? st.effort : s?.effort) || undefined }),
     extraArgs: thinkingArgs(t.cwd),
     canUseTool: async () => ({ behavior: 'deny', message: no }), // (with none, the CLI leaves out the tools that ask the user)
     hooks: { PreToolUse: [{ hooks: [async () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: no } })] }] },
@@ -2820,13 +2820,11 @@ async function resumeSession({ claudeSessionId, cwd, title, color, nonce }) {
   const def = settings.defaults;
   const s = newSession({ cwd: dir, title: title || 'Resumed session', resume: claudeSessionId, model: def.model, mode: def.mode });
   if (def.effort) s.effort = def.effort;
-  const own = away.ownOf(claudeSessionId); // (away mode's agent, reattached: with its own tools again, not Claude Code's)
-  if (own) Object.assign(s, away.ownOptions(own), { own, model: 'opus', mode: 'default' });
   s.claudeSessionId = claudeSessionId;
   s.resumeAt = rewindPoint(claudeSessionId);
   // A reattached session keeps its /color: the UI passes the detached copy's, else the remembered one.
   s.color = (typeof color === 'string' && color) || colors[claudeSessionId];
-  emit(s.id, { kind: 'created', cwd: dir, title: s.title, nonce, resumed: true, claudeSessionId, model: s.model, mode: s.mode, effort: s.effort, ...(s.color ? { color: s.color } : {}), ...(own ? { own } : {}) });
+  emit(s.id, { kind: 'created', cwd: dir, title: s.title, nonce, resumed: true, claudeSessionId, model: s.model, mode: s.mode, effort: s.effort, ...(s.color ? { color: s.color } : {}) });
   if (s.color && colors[claudeSessionId] !== s.color) saveColor(s);
   touchRecent(s);
   for (const ev of history) emit(s.id, ev, true);
@@ -3248,12 +3246,11 @@ const handlers = {
     resuming.set(claudeSessionId, p); // (before any wait: a resume meanwhile joins this one)
     try { return await p; } finally { resuming.delete(claudeSessionId); }
   },
-  // Rewind (the terminal's Esc Esc): back to just before the user message `uuid`. Files Claude changed
-  // since are restored from their checkpoints, and the conversation goes on from the end of the turn
-  // before it: the CLI restarts under the same sid, resuming the transcript at that point (the later
-  // turns stay in the transcript file, off the path, as the terminal leaves them). `dryRun` only says
-  // which files would change.
-  async rewind(c, { sid, uuid, dryRun }) {
+  // Rewind (the terminal's Esc Esc, the conversation only: files stay as they are): back to just before the user
+  // message `uuid`. The conversation goes on from the end of the turn before it: the CLI restarts under the same sid,
+  // resuming the transcript at that point (the later turns stay in the transcript file, off the path, as the terminal
+  // leaves them).
+  async rewind(c, { sid, uuid }) {
     const s = live(sid);
     // The message, and the answer it follows, as events (not places in the log: compactEvents takes other
     // sessions' events out of it meanwhile).
@@ -3261,38 +3258,21 @@ const handlers = {
     if (i < 0) throw new Error('That message can\'t be rewound to');
     const target = events[i];
     const prev = shownEvents(sid, i).filter(isAnswer).pop();
-    let files = await s.q.rewindFiles(uuid, { dryRun: true }).catch((e) => ({ canRewind: false, error: e.message }));
-    if (dryRun) return files;
     if (s.rewinding || sessions.get(sid) !== s) throw new Error(REWINDING); // another rewind got here first
-    if (!alive(s)) throw new Error('Session is not running'); // (detached meanwhile)
     // A message still held never reached the CLI: taken back, it goes into the input. Rewound to, that is
     // all there is to do (the first message of a session: it stays, a session with nothing sent yet); an
     // earlier one rewound to, it goes into the input after that one's text.
     const heldIsTarget = s.hold?.uuid === uuid;
     const unsent = takeBack(s);
-    if (heldIsTarget) return { text: unsent.text, images: unsent.images, parts: unsent.parts, files: [] };
+    if (heldIsTarget) return { text: unsent.text, images: unsent.images, parts: unsent.parts };
     // From here until the CLI restarts, nothing else may use the session: a second rewind would
     // orphan the first one's CLI, a message would go to the CLI being closed, an update would move it.
     s.rewinding = true;
-    // As in the terminal, a busy session can be rewound: the running turn is stopped first (so it
-    // changes no file after they are restored), queued messages go back into the input with the
-    // rewound one, and the restart below ends its background tasks.
+    // As in the terminal, a busy session can be rewound: the running turn is stopped first, queued messages go back
+    // into the input with the rewound one, and the restart below ends its background tasks.
     const queued = s.outbox || [];
     clearQueue(s);
-    try {
-      if (turnBusy(s)) {
-        await within(s.q.interrupt().catch((e) => log('interrupt failed', e)), 15000); // (the restart below stops it anyway)
-        files = await s.q.rewindFiles(uuid, { dryRun: true }).catch((e) => ({ canRewind: false, error: e.message })); // what the turn did until it stopped
-      }
-      if (files.canRewind && files.filesChanged?.length) files = { ...files, ...(await s.q.rewindFiles(uuid)) };
-    } catch (e) {
-      s.rewinding = false;
-      // (nothing was rewound: what was queued waits again, and goes as soon as the session is free; the message
-      // taken back first of all)
-      if (unsent) queued.unshift({ qid: randomUUID().slice(0, 8), text: unsent.text, images: unsent.images, ...(unsent.parts[0]?.shown ? { shown: unsent.parts[0].shown } : {}) });
-      if (queued.length) { s.outbox = [...queued, ...(s.outbox || [])]; emitQueue(s); drainQueue(s); }
-      throw e;
-    }
+    if (turnBusy(s)) await within(s.q.interrupt().catch((e) => log('interrupt failed', e)), 15000); // (the restart below stops it anyway)
     s.replaced = true;
     try { s.predQ?.close(); } catch {}
     try { s.q.close(); } catch {}
@@ -3307,14 +3287,14 @@ const handlers = {
       setState(s, 'ended'); // (as over() does for a session that isn't replaced)
       stopLeftovers(s);
       release(s);
-      if (!prev) throw new Error(`${s.closed ? 'The session was detached' : 'The server stopped'} during the rewind: its conversation was not rewound${files.canRewind && files.filesChanged?.length ? ' (its files were)' : ''}`);
+      if (!prev) throw new Error(`${s.closed ? 'The session was detached' : 'The server stopped'} during the rewind: its conversation was not rewound`);
     } else {
       sessions.delete(sid);
       // A branch nobody has written to yet has no transcript of its own: it is still a copy of the original's,
       // now up to the answer before the message.
       const fork = prev && !s.claudeSessionId && s.fork;
       n = newSession({ cwd: s.cwd, title: s.title, model: s.model, mode: s.mode, resume: fork ? s.resume : prev ? s.claudeSessionId : undefined }, sid);
-      Object.assign(n, { claudeSessionId: prev ? s.claudeSessionId : undefined, color: s.color, effort: s.effort, stats: s.stats, resumeAt: fork ? undefined : prev?.msg.uuid, turnNo: s.turnNo, own: s.own, custom: s.custom, canUse: s.canUse });
+      Object.assign(n, { claudeSessionId: prev ? s.claudeSessionId : undefined, color: s.color, effort: s.effort, stats: s.stats, resumeAt: fork ? undefined : prev?.msg.uuid, turnNo: s.turnNo });
       if (fork) n.fork = { at: prev.msg.uuid };
       // (the same conversation goes on: its Bash calls, and the reports of jobs that ended meanwhile, go with it)
       if (prev) Object.assign(n, { bash: s.bash, reports: s.reports || [], quiet: s.quiet, reported: s.reported });
@@ -3323,10 +3303,10 @@ const handlers = {
       else if (s.claudeSessionId) forgetRecent(s.claudeSessionId);
     }
     if (prev) setRewindPoint(s.claudeSessionId, prev.msg.uuid);
-    emit(sid, { kind: 'rewound', from: target.seq, files: files.filesChanged || [], insertions: files.insertions, deletions: files.deletions, fileError: files.canRewind ? undefined : files.error });
+    emit(sid, { kind: 'rewound', from: target.seq });
     if (n) run(n);
     const back = [...(unsent ? [unsent] : []), ...queued];
-    return { text: [target.text, ...back.map((m) => m.text)].join('\n\n'), images: back.flatMap((m) => m.images || []), files: files.filesChanged || [], ...(n ? {} : { closed: true }),
+    return { text: [target.text, ...back.map((m) => m.text)].join('\n\n'), images: back.flatMap((m) => m.images || []), ...(n ? {} : { closed: true }),
       parts: [partOf(target, []), ...back.flatMap((m) => m.parts || [partOf(m)])] }; // (the message rewound to: its images stay in the log, as before)
   },
   // /branch and "Branch from here": a new session that starts as a copy of this one's conversation
@@ -3369,7 +3349,7 @@ const handlers = {
   // `cold`: 'ask' has a message to a conversation gone cold not sent, and what it would cost returned ({ cold }: see
   // coldContext); 'compact' compacts the conversation first (the message waits in the queue, and goes after it).
   send(c, { sid, text, images, via, shown, cold }) {
-    via = via === 'away' || via === 'slack' ? via : undefined;
+    if (via !== 'slack') via = undefined;
     const s = sessions.get(sid);
     if (!alive(s)) throw new Error('Session is not running');
     if (s.rewinding) throw new Error(REWINDING);
@@ -3404,11 +3384,10 @@ const handlers = {
     if (turnBusy(s)) s.q?.interrupt().catch((e) => log('interrupt failed', e));
     else drainQueue(s);
   },
-  approve(c, { sid, rid, allow, answers, always, message, by, quote }) {
+  approve(c, { sid, rid, allow, answers, always, message }) {
     const s = sessions.get(sid);
     if (s) settle(s, rid, !!allow, { answers: answers && typeof answers === 'object' ? answers : undefined, always,
-      message: typeof message === 'string' && message.trim() ? message.slice(0, 4000) : undefined, by: by === 'away' || by === 'agent' ? by : undefined,
-      quote: (by === 'away' || by === 'agent') && typeof quote === 'string' ? quote.slice(0, 500) : undefined });
+      message: typeof message === 'string' && message.trim() ? message.slice(0, 4000) : undefined });
   },
   // Stop (Ctrl+C). A message still held is taken back instead, and its text returned to put in the input
   // ({ unsent }); the first message of a new session takes the session with it (archived, as if never started).
@@ -3430,6 +3409,7 @@ const handlers = {
   },
   async setMode(c, { sid, mode }) {
     const s = live(sid);
+    if (mode === 'plan') throw new Error('Plan mode is not offered in IroWell');
     await s.q.setPermissionMode(mode);
     setMeta(s, { mode });
     refreshStats(s);
@@ -3619,18 +3599,17 @@ const handlers = {
   },
   // /btw: side conversations on a throwaway fork of the session (no tools, never saved as a session),
   // so they can run while the main turn is busy and never show up in it. Follow-ups continue the thread.
-  // A detached session this daemon doesn't hold (detached before it started, or opened from Past sessions) is
-  // asked about by the Claude session id and folder the page has for it.
-  btw(c, { sid, text, bid, claudeSessionId, cwd }) {
+  // A detached conversation is not asked about (its threads can still be read: btwList).
+  btw(c, { sid, text, bid }) {
     const s = sessions.get(sid);
-    const id = s?.claudeSessionId || s?.nativeSessionId || btwSessionId(claudeSessionId);
-    const dir = s?.cwd || (typeof cwd === 'string' && cwd ? resolveDir(cwd) : null);
-    if (!id || !dir) throw new Error('/btw needs a conversation to ask about: send a message first');
+    if (!s || s.closed || !alive(s)) throw new Error('Reattach this conversation to ask about it');
+    const id = s.claudeSessionId || s.nativeSessionId;
+    if (!id) throw new Error('/btw needs a conversation to ask about: send a message first');
     if (typeof text !== 'string' || !text.trim()) throw new Error('Usage: /btw <question>');
     let t = bid && btwThread(bid);
     if (bid && !t) throw new Error('That side thread is gone');
     if (!t) {
-      t = { bid: randomUUID().slice(0, 8), sid: s?.id || sid, claudeSessionId: id, cwd: dir, created: Date.now(), messages: [], ...(s?.engine === 'codex' ? { engine: 'codex' } : {}) };
+      t = { bid: randomUUID().slice(0, 8), sid: s.id, claudeSessionId: id, cwd: s.cwd, created: Date.now(), messages: [], ...(s.engine === 'codex' ? { engine: 'codex' } : {}) };
       btwThreads.set(t.bid, t);
     }
     if (t.busy) throw new Error('Still answering the previous question');
@@ -3753,17 +3732,14 @@ const handlers = {
     if (defaults) {
       const field = engine === 'codex' ? 'codexDefaults' : 'defaults';
       const next = { ...settings[field] };
-      for (const k of engine === 'codex' ? ['model', 'effort', 'mode', 'permissions', 'approvalsReviewer'] : ['model', 'effort', 'mode']) {
+      for (const k of engine === 'codex' ? ['model', 'effort', 'permissions', 'approvalsReviewer'] : ['model', 'effort', 'mode']) {
         if (!(k in defaults)) continue;
         const v = defaults[k];
         if (v == null || v === '') delete next[k];
         else if (typeof v === 'string' && v.length < 100) next[k] = v;
         else throw new Error(`Bad default ${k}`);
       }
-      if (engine === 'codex') {
-        if (next.mode && !['default', 'plan'].includes(next.mode)) throw new Error('Unknown Codex work mode');
-        if ('permissions' in defaults || 'approvalsReviewer' in defaults) await codex.validatePermissions({ ...next, cwd });
-      }
+      if (engine === 'codex' && ('permissions' in defaults || 'approvalsReviewer' in defaults)) await codex.validatePermissions({ ...next, cwd });
       settings[field] = next;
     }
     if (defaultEngine !== undefined) {
@@ -3892,7 +3868,7 @@ async function handOver(s) {
   await s.done; // its CLI has exited: two CLIs must never write one transcript
   sessions.delete(s.id);
   const m = { type: 'handover', sid: s.id, claudeSessionId: s.claudeSessionId || null, cwd: s.cwd, title: s.title, color: s.color || null,
-    model: s.model, mode: s.mode, effort: s.effort, stats: s.stats, fork: !s.claudeSessionId && s.fork ? { from: s.resume, at: s.fork.at } : undefined, own: s.own };
+    model: s.model, mode: s.mode, effort: s.effort, stats: s.stats, fork: !s.claudeSessionId && s.fork ? { from: s.resume, at: s.fork.at } : undefined };
   if (retiring.target) reply(retiring.target, m);
   else log(`[${s.id}] closed while no new daemon was connected: it shows as detached there`);
   told();
@@ -4088,10 +4064,10 @@ function fromUpstream(link, l) {
       transfer.finally(() => transferring.delete(m.sid));
       return;
     }
+    if (m.own) return void emit(m.sid, { kind: 'archived', claudeSessionId: m.claudeSessionId || null }); // (the agent of away mode, which a daemon from before has: there is none here)
     const s = newSession({ cwd: m.cwd, title: m.title, model: m.model, mode: m.mode, resume: m.claudeSessionId || m.fork?.from || undefined }, m.sid);
     Object.assign(s, { claudeSessionId: m.claudeSessionId || undefined, color: m.color || undefined, effort: m.effort, stats: m.stats });
     if (!m.claudeSessionId && m.fork) s.fork = { at: m.fork.at }; // a branch nobody has written to yet
-    if (m.own) Object.assign(s, away.ownOptions(m.own), { own: m.own }); // (away mode's agent: with its own tools again)
     s.resumeAt = rewindPoint(m.claudeSessionId);
     run(s); // like a reattach: the CLI waits for the next message
     log(`[${s.id}] taken over from the previous daemon`);
@@ -4238,8 +4214,8 @@ const portWaits = new Map(); // rid -> a port asked of the clients: { left, erro
 const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
 Object.assign(handlers, {
   // (`peers`: it carries a session's questions to the other servers it is connected to: see peersCli. `asks`: it asks
-  // the user before it has a session here read for another server, and never passes on away settings a server
-  // reports; one from before that is given neither to do: sessionFetch, awayConfigSet)
+  // the user before it has a session here read for another server, and never passes on Slack settings a server
+  // reports; one from before that is given neither to do: sessionFetch, slackConfigSet)
   reach(c, { remote: far, ssh, ports, peers, asks }) {
     const r = { remote: !!far, ssh: far && /^[\w.@%:[\]+-]{1,200}$/.test(ssh || '') ? ssh : '', ports: !!far && !!ports, peers: !!peers, asks: !!asks };
     reach.set(c, r);
@@ -4728,35 +4704,18 @@ Object.assign(handlers, {
   },
 });
 
-// ---- away mode (./away.mjs): while the user is away, what waits on them is answered only when sure ----
-// A session of away mode's own (its agent): started as one from the page is, with the options away mode gives it
-// (`own`: what it is, so that an update or a reattach starts it the same way again). Returns its sid.
-function startOwn({ cwd, title, model, own, nonce }) {
-  const s = newSession({ cwd, title, model, mode: 'default' });
-  Object.assign(s, away.ownOptions(own), { own });
-  emit(s.id, { kind: 'created', cwd, title, model, mode: 'default', effort: s.effort, own, ...(nonce ? { nonce } : {}) });
-  run(s);
-  return s.id;
-}
-const awayHooks = {};
-const away = createAway({ DIR, log, events, call, emit, oneShot, partial, startOwn, retiring: () => !!retiring || exiting, hooks: awayHooks });
-taps.push(away.tap);
-Object.assign(handlers, away.handlers);
+// ---- forward mode (./forward.mjs): a session's conversation goes on in a Slack thread, on this daemon's connection ----
+const slackHooks = {};
+const slackLink = createSlackLink({ DIR, log, retiring: () => !!retiring || exiting, hooks: slackHooks });
+Object.assign(handlers, slackLink.handlers);
 { // (only from a client that passes on no settings a server reports: see reach)
-  const set = handlers.awayConfigSet;
-  handlers.awayConfigSet = (c, args) => { if (!reach.get(c)?.asks) throw new Error(OLD_CLIENT); return set(c, args); };
+  const set = handlers.slackConfigSet;
+  handlers.slackConfigSet = (c, args) => { if (!reach.get(c)?.asks) throw new Error(OLD_CLIENT); return set(c, args); };
 }
-// ---- forward mode (./forward.mjs): a session's conversation goes on in a Slack thread, on away mode's connection ----
-const fwd = createForward({ DIR, log, events, call, partial, retiring: () => !!retiring || exiting, link: away.link });
+const fwd = createForward({ DIR, log, events, call, partial, retiring: () => !!retiring || exiting, link: slackLink });
 taps.push(fwd.tap);
 Object.assign(handlers, fwd.handlers);
-Object.assign(awayHooks, { wants: fwd.wants, heard: fwd.heard, clicked: fwd.clicked, claim: fwd.stop, slackChanged: fwd.changed });
-// (IRO_TEST_ASK, for the tests, with no model: `testAsk` puts a request to the user as a session's CLI would,
-// its reply the answer the CLI would get; `testEmit` logs an event of a session as if it had happened)
-if (process.env.IRO_TEST_ASK) Object.assign(handlers, {
-  testAsk(c, { sid, tool, input, opts }) { return askApproval(session(sid), tool, input || {}, opts || {}); },
-  testEmit(c, { sid, ev }) { emit(sid, ev); },
-});
+Object.assign(slackHooks, { wants: fwd.wants, heard: fwd.heard, clicked: fwd.clicked, changed: fwd.changed });
 
 function onClient(c) {
   clients.add(c);
@@ -4780,7 +4739,7 @@ setInterval(() => {
 }, 5000).unref();
 // Commands between client.mjs and daemons only: the page can't send these (client.mjs forwards the
 // page only what `hello` lists).
-const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'peersCli', 'peersReply', 'sessionFetch', 'uiPrompt', 'progressCli', 'workplaceCli', 'testAsk', 'testEmit', 'testAwayTool', 'awayConfig', 'awayConfigSet']);
+const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'peersCli', 'peersReply', 'sessionFetch', 'uiPrompt', 'progressCli', 'workplaceCli', 'testAsk', 'testEmit', 'slackConfig', 'slackConfigSet']);
 function serve(c) {
   if (c.destroyed) return;
   reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), sdk: SDK, auth: AUTH, user: USER_NAME, release: RELEASE,
@@ -5056,10 +5015,8 @@ setInterval(() => {
   if (min <= 0 || retiring) return;
   for (const s of liveOwn()) {
     if (!quiet(s) || Date.now() - Math.max(s.lastMsgAt || 0, s.created) < min * 60e3) continue;
-    // Not one that works for you while you are away: the away agent, a session it watches (the agent may send it
-    // a message), one forwarded to Slack (an answer there may be hours off).
-    const cid = s.engine === 'codex' ? s.nativeSessionId : s.claudeSessionId;
-    if (s.own || (cid && ((away.state.on && away.state.sessions?.[cid]) || fwd.has(cid)))) continue;
+    // Not one forwarded to Slack (an answer there may be hours off).
+    if (fwd.has(s.engine === 'codex' ? s.nativeSessionId : s.claudeSessionId)) continue;
     log(`[${s.id}] quiet for ${min} min: detached`);
     Promise.resolve(handlers.close(null, { sid: s.id })).catch((e) => log(`[${s.id}] idle detach failed`, e));
   }

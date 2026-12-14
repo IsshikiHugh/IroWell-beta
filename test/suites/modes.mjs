@@ -1,4 +1,4 @@
-// A session's settings and life in the page, on the fake Claude: started in plan mode; mode and model switched
+// A session's settings and life in the page, on the fake Claude: started in Accept edits; mode and model switched
 // from the header; / completion; an image sent and looked at; Accept edits needs no approval; rename in place;
 // Esc does not interrupt; after a daemon restart a detached session is renamed, reopened from History under
 // that name, and goes on with its earlier conversation.
@@ -12,14 +12,16 @@ const T = eventStream(PORT, token);
 const lastReply = async () => (await page.locator('.md.assistant').last().textContent()) || '';
 const meta = (key, value) => T.events.some((e) => e.kind === 'meta' && e[key] === value);
 
-// ---- a new session in plan mode ----
-await startSession(page, WORK, 'Remember the codeword PELICAN.', { mode: 'plan' });
+// ---- a new session in Accept edits ----
+await startSession(page, WORK, 'Remember the codeword PELICAN.', { mode: 'acceptEdits' });
 await page.locator('.meta.result').first().waitFor({ timeout: 15000 });
-check(await page.inputValue('#mode') === 'plan', 'the session starts in plan mode');
+check(await page.inputValue('#mode') === 'acceptEdits', 'the session starts in the mode picked');
 
 // ---- mode and model switched from the header ----
+await page.selectOption('#mode', 'auto');
+check(await until(() => meta('mode', 'auto'), 10000) && await page.inputValue('#mode') === 'auto', 'the mode switches to Auto');
 await page.selectOption('#mode', 'acceptEdits');
-check(await until(() => meta('mode', 'acceptEdits'), 10000) && await page.inputValue('#mode') === 'acceptEdits', 'the mode switches to Accept edits');
+await until(() => meta('mode', 'acceptEdits'), 10000);
 await page.waitForFunction(() => [...document.getElementById('model').options].some((o) => o.value === 'haiku'), null, { timeout: 10000 });
 await page.selectOption('#model', 'haiku');
 check(await until(() => meta('model', 'haiku'), 10000) && await page.inputValue('#model') === 'haiku', 'the model switches to Haiku');

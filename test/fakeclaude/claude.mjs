@@ -151,7 +151,6 @@ function onControl(request_id, r) {
       session: { model_usage: { [resolved(S.model)]: { inputTokens: 1000 * S.turns, outputTokens: 200 * S.turns, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }, total_cost_usd: S.cost, total_duration_ms: 1000 * S.turns, total_lines_added: 0, total_lines_removed: 0 } });
     case 'mcp_status': return reply(request_id, { mcpServers: script.mcpServers || [] }); // (a suite's `export const mcpServers`)
     case 'stop_task': stopTask(r.task_id); return reply(request_id, {});
-    case 'rewind_files': return reply(request_id, rewindFiles(r.user_message_id, r.dry_run));
     default: return reply(request_id, {});
   }
 }
@@ -192,7 +191,7 @@ async function pump() {
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b.type === 'text').map((b) => b.text).join('\n') : '');
 function begin() {
   msg({ type: 'system', subtype: 'session_state_changed', state: 'running', sdk_host_only: true });
-  msg({ type: 'system', subtype: 'init', cwd: S.cwd, session_id: S.id, tools: ['Task', 'AskUserQuestion', 'Bash', 'Edit', 'Read', 'Write', 'Glob', 'Grep', 'ExitPlanMode'],
+  msg({ type: 'system', subtype: 'init', cwd: S.cwd, session_id: S.id, tools: ['Task', 'AskUserQuestion', 'Bash', 'Edit', 'Read', 'Write', 'Glob', 'Grep'],
     mcp_servers: [], model: resolved(S.model), permissionMode: S.mode, slash_commands: COMMANDS.map((c) => c.name), apiKeySource: 'none',
     claude_code_version: VERSION, output_style: 'default', agents: ['general-purpose'], skills: [], plugins: [] });
 }
@@ -224,7 +223,6 @@ async function userTurn(m) {
   const extra = await hook('UserPromptSubmit', { hook_event_name: 'UserPromptSubmit', prompt: text });
   out({ type: 'user', message: m.message, session_id: S.id, parent_tool_use_id: null, uuid: m.uuid, timestamp: now(), isReplay: true });
   write({ type: 'user', message: m.message, uuid: m.uuid, timestamp: now(), promptId: randomUUID() });
-  checkpoint(m.uuid);
   const ctx = { text, content, extra, session: S, chain: () => S.chain, ctl, oneShot };
   try {
     const steps = await stepsFor(ctx);
@@ -303,7 +301,7 @@ function toolResult(toolUseId, result, { parent = null, isError = false, useResu
 // { exit: code }               the CLI dies
 const NEEDS_OK = new Set(['Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch']);
 const EDITS = new Set(['Write', 'Edit', 'NotebookEdit']);
-const ALWAYS_ASK = new Set(['AskUserQuestion', 'ExitPlanMode']);
+const ALWAYS_ASK = new Set(['AskUserQuestion']);
 const needsOk = (tool, force) => force ?? (ALWAYS_ASK.has(tool) || (NEEDS_OK.has(tool) && !S.allowed.has(tool)
   && S.mode !== 'bypassPermissions' && !(S.mode === 'acceptEdits' && EDITS.has(tool))));
 async function run(steps, signal, parent, ctx) {
@@ -383,7 +381,6 @@ async function perform(name, input, signal, answers) {
     }
     case 'Write': {
       const f = abs(input.file_path), before = exists(f) ? fs.readFileSync(f, 'utf8') : null;
-      remember(f, before);
       fs.mkdirSync(path.dirname(f), { recursive: true });
       fs.writeFileSync(f, input.content ?? '');
       return { result: before == null ? `File created successfully at: ${f}` : `The file ${f} has been updated.`,
@@ -393,7 +390,6 @@ async function perform(name, input, signal, answers) {
       const f = abs(input.file_path), before = fs.readFileSync(f, 'utf8');
       if (!before.includes(input.old_string)) throw new Error(`String to replace not found in file.\nString: ${input.old_string}`);
       const after = input.replace_all ? before.split(input.old_string).join(input.new_string) : before.replace(input.old_string, () => input.new_string);
-      remember(f, before);
       fs.writeFileSync(f, after);
       return { result: `The file ${f} has been updated.`, useResult: { filePath: f, oldString: input.old_string, newString: input.new_string, originalFile: before, structuredPatch: patch(before, after), userModified: false, replaceAll: !!input.replace_all } };
     }
@@ -401,7 +397,6 @@ async function perform(name, input, signal, answers) {
       const a = answers || {};
       return { result: `User has answered your questions: ${Object.entries(a).map(([q, v]) => `"${q}"="${v}"`).join(', ')}. You can now continue with the user's answers in mind.`, useResult: { questions: input.questions, answers: a } };
     }
-    case 'ExitPlanMode': return { result: 'User has approved your plan. You can now start coding.' };
     default: return { result: 'ok' };
   }
 }
@@ -506,27 +501,6 @@ function deliver(d) {
     });
     pump();
   }, d.after || 0);
-}
-
-// ---- file checkpoints (rewind) ----
-const CP = path.join(CONFIG, 'fake-file-history', `${S.id}.json`);
-let cp = (() => { try { return JSON.parse(fs.readFileSync(path.join(CONFIG, 'fake-file-history', `${resume || S.id}.json`), 'utf8')); } catch { return { order: [], pre: {} }; } })();
-let cpAt = null;
-function checkpoint(uuid) { cpAt = uuid; cp.order.push(uuid); cp.pre[uuid] = {}; saveCp(); }
-function remember(file, before) { if (cpAt && !(file in cp.pre[cpAt])) { cp.pre[cpAt][file] = before; saveCp(); } }
-function saveCp() { if (!persist) return; fs.mkdirSync(path.dirname(CP), { recursive: true }); fs.writeFileSync(CP, JSON.stringify(cp)); }
-function rewindFiles(uuid, dryRun) {
-  const i = cp.order.indexOf(uuid);
-  if (i < 0) return { canRewind: false, error: 'No file checkpoint for that message' };
-  const first = new Map();
-  for (const u of cp.order.slice(i)) for (const [f, before] of Object.entries(cp.pre[u] || {})) if (!first.has(f)) first.set(f, before);
-  let insertions = 0, deletions = 0;
-  for (const [f, before] of first) {
-    const now = exists(f) ? fs.readFileSync(f, 'utf8') : '';
-    for (const h of patch(now, before ?? '')) for (const l of h.lines) { if (l[0] === '+') insertions++; else if (l[0] === '-') deletions++; }
-    if (!dryRun) { if (before == null) fs.rmSync(f, { force: true }); else fs.writeFileSync(f, before); }
-  }
-  return { canRewind: true, filesChanged: [...first.keys()], insertions, deletions };
 }
 
 // ---- which steps: the suite's rules, then the built-in ones ----

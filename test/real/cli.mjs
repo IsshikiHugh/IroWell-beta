@@ -1,5 +1,5 @@
 // What only the real Claude Code shows (the suites in test/suites run on a stand-in): the tools a headless
-// CLI is given as in the terminal; its own fork (forkSession + resumeSessionAt), file checkpoints and resume
+// CLI is given as in the terminal; its own fork (forkSession + resumeSessionAt) and resume
 // going on from the right point; a settings hook's output in the turn; and Claude following IroWell's skills
 // (irowell:progress, and the workplace note a PostToolUse hook leaves). Few turns, answers fixed by the prompt.
 import { PORT, check, until, log, startSuite, startSession, eventStream, transcript, turn, workDir, endSuite } from '../lib.mjs';
@@ -30,6 +30,7 @@ const at = assistants(A).pop().msg.uuid;
 const snap = transcript(claudeId(A)).split('\n').filter((l) => l.includes('"prompt_snapshot"') && l.includes('"tools"')).pop() || '';
 check(/"name":"Artifact"/.test(snap), 'the Artifact tool is available (as in the terminal)');
 check(/subagent_type: \\?"fork/.test(snap), 'forked subagents are offered (as in the terminal)');
+check(!/"name":"(EnterPlanMode|ExitPlanMode|TodoWrite|TaskCreate|TaskUpdate)"/.test(snap), 'plan mode and Claude Code\'s own to-do list are not');
 
 await ask(A, 'Use the Edit tool to change "one" to "two" in a.txt. Also, the codeword is now HERON. Then reply with just: done');
 check(aTxt() === 'two', 'the edit happened');
@@ -41,7 +42,7 @@ check(/PELICAN/i.test(fromB) && !/HERON/i.test(fromB), `a branch from the first 
 
 const u2 = userTexts(A)[1];
 const rw = await cmd({ type: 'rewind', sid: A, uuid: u2.uuid });
-check(rw.data && aTxt() === 'one', `a rewind restores the file from its checkpoint (${JSON.stringify(rw.data || rw.error)})`);
+check(rw.data && aTxt() === 'two', `a rewind leaves the files as they are (${JSON.stringify(rw.data || rw.error)})`);
 const said = await ask(A, ASK);
 check(/PELICAN/i.test(said) && !/HERON/i.test(said), `the conversation goes on from before the rewound message (${said})`);
 

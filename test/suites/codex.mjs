@@ -62,7 +62,7 @@ try {
  await page.locator('.model-pop .eff-slider').waitFor();
  check(await page.locator('.model-pop .mp-list .dd-item').count()===1&&await page.locator('.model-pop .mp-list .hover .dd-label').innerText()==='Fixture model','the model panel selects the configured model without a duplicate alias');
  await page.keyboard.press('Escape');
- check(await page.locator('#mode').isVisible()&&await page.locator('#codexMode').count()===0,'Esc leaves the draft on Claude');
+ check(await page.locator('#mode').isVisible()&&await page.locator('#codexPermissions').count()===0,'Esc leaves the draft on Claude');
  await page.click('#modelBtn');await page.locator('.model-pop .mp-tabs button[data-engine="codex"]').click();await page.locator('.model-pop .eff-slider').waitFor();
  await page.keyboard.press('Enter');
  await page.waitForFunction(()=>!document.querySelector('#codexModel').disabled);
@@ -84,9 +84,9 @@ try {
  await page.waitForFunction(()=>document.querySelector('#codexPermissions').value===':workspace');
  const defaults=(await cmd({type:'getSettings'})).data;
  check(defaults.defaults.effort==='max'&&defaults.codexDefaults.effort==='high'&&defaults.codexDefaults.permissions===':workspace','Claude and Codex defaults are stored separately and reach untouched drafts');
- await page.locator('#settings-codex summary').filter({hasText:'Skills & MCP'}).click();
- await page.getByText('fixture-skill · user',{exact:true}).waitFor();
- check((await page.locator('#settings-codex').innerText()).includes('fixture-mcp · Connection status unavailable'),'native environment lists skills and reports unknown MCP status honestly');
+ await page.locator('#settings-codex summary').filter({hasText:'MCP'}).click();
+ await page.getByText('fixture-mcp · Connection status unavailable').waitFor();
+ check(!(await page.locator('#settings-codex').innerText()).includes('fixture-skill'),'the native MCP servers are listed, an unknown status said so');
  await page.screenshot({path:path.join(work,'codex-settings.png')});
  await page.locator('.modal-head button').click();
  // A draft's concrete effort selection survives later Settings changes.
@@ -105,7 +105,7 @@ try {
  const A=T.events.find(e=>e.kind==='created'&&e.engine==='codex').sid;
  const native=T.of(A).find(e=>e.kind==='created').nativeSessionId;
  check(await engines.count()===0,'the direct engine switch only appears before the first message');
- check(wire().find(x=>x.method==='turn/start').params.collaborationMode.settings.reasoning_effort==='high'&&wire().find(x=>x.method==='thread/start').params.permissions===':workspace','Codex settings reach the native thread and turn');
+ check(wire().find(x=>x.method==='turn/start').params.collaborationMode.settings.reasoning_effort==='high'&&wire().find(x=>x.method==='turn/start').params.collaborationMode.mode==='default'&&wire().find(x=>x.method==='thread/start').params.permissions===':workspace','Codex settings reach the native thread and turn');
  await cmd({type:'setSettings',engine:'codex',defaults:{effort:null,permissions:null,approvalsReviewer:null}});
  check(await page.inputValue('#codexEffort')==='high','changing defaults leaves existing Codex sessions unchanged');
  check(native && native!=='tree-id','branch identity uses thread.id');
@@ -120,13 +120,6 @@ try {
  check(fixed.join()==='claude:false:true,codex:true:false',`a started session stays with its provider: the other tab is off (${fixed})`);
  check(await page.locator('#railtabs [data-tab="btw"]').isVisible(),'a Codex session has the btw tab');
  await page.keyboard.press('Escape');
- const modeButton=page.locator('#codexMode + .dd-btn');
- check(await modeButton.innerText()==='Execute','the status line shows the current work mode');
- await modeButton.click();
- await page.locator('.dd-menu .dd-item').filter({hasText:'Plan'}).click();
- await page.waitForFunction(()=>document.querySelector('#codexMode').value==='plan'&&document.querySelector('#codexMode + .dd-btn').innerText==='Plan');
- check((await ask('stats',{sid:A})).mode==='plan','selecting Plan in the status line updates the session');
- await cmd({type:'setMode',sid:A,engine:'codex',mode:'default'});
  // IroWell's own layer is the same as Claude's: the UI prompt and IroWell's skills.
  const started=wire().find(x=>x.method==='thread/start').params;
  check(started.developerInstructions.includes('Keep native instructions.')&&started.developerInstructions.includes('# IroWell UI')&&started.developerInstructions.includes(':::reply'),'a Codex session gets the UI prompt Claude gets, after its own developer instructions');

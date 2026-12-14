@@ -5,6 +5,7 @@
 // started on the new daemon, and one after the client restarted under the open page. (The update restarts
 // the daemon from this checkout.)
 import { PORT, log, check, until, startClient, openPage, eventStream, hold, cleanEnv, workDir, seen, endSuite } from '../lib.mjs';
+import { fakeSlack } from '../fakeslack.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,8 +30,8 @@ const leave = (cid) => {
 const runsStill = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 process.on('exit', () => { for (const pid of left) try { process.kill(pid, 'SIGKILL'); } catch {} });
 
-// (away mode's first ten minutes, which the agent waits out: 1.5 s)
-let { client, token, cmd } = await startClient(PORT, { env: cleanEnv({ IRO_TEST_AWAY_MINUTE: '150' }), stdio: ['ignore', 'pipe', 'pipe'] });
+const slack = await fakeSlack(); // (B is forwarded to it, over the updates)
+let { client, token, cmd } = await startClient(PORT, { env: cleanEnv({ IRO_TEST_SLACK_API: slack.api }), stdio: ['ignore', 'pipe', 'pipe'] });
 client.stderr.on('data', (d) => log('client err:', d.toString().trim()));
 const T = eventStream(PORT, token, cmd);
 const { of, results, state, closed, claudeId, ask, lastText } = T;
@@ -58,15 +59,13 @@ async function update(n) {
   await until(() => T.resets > resets && T.up && question(C) && results(B).length, 20000, `update ${n}: the page is on the new daemon`);
 }
 
-// Away mode watches B: its last turn goes to the away agent once, at the start (when the first ten minutes are over, after
-// the user's first message to the agent). An update replays the old daemon's log in the new one: that is
-// the past, and none of B's turns goes to the agent again (see the check after the updates).
-const away = await cmd({ type: 'awayStart', sessions: [cidB] });
-await cmd({ type: 'awayAgent', text: 'Keep B going while I am away.' });
-const uidB = away.data?.sessions?.[0]?.uid;
-// (the first one comes in the user's first message to the agent, after it)
-const toldB = () => T.events.filter((e) => e.kind === 'user_text' && typeof e.text === 'string').reduce((n, e) => n + e.text.split(`[Away] Session [${uidB}]`).length - 1, 0);
-check(!!uidB && await until(() => toldB() === 1, 15000), `away mode on for B: its last turn goes to the agent (${toldB()})`);
+// B is forwarded to Slack. An update replays the old daemon's log in the new one: that is the past, and none of B's
+// turns goes to its thread again (see the check after the updates).
+await cmd({ type: 'slackSet', appToken: 'xapp-1-A0TEST-1234567890-abcdef', botToken: 'xoxb-1234567890-abcdefghij', userId: 'U0USER0001' });
+const fwd = await cmd({ type: 'forwardStart', sid: B });
+check(fwd.data?.sessions?.[0]?.cid === cidB, `B is forwarded to Slack (${JSON.stringify(fwd.data || fwd.error)})`);
+const thread = slack.posts().find((p) => !p.thread_ts && /Forwarding since/.test(p.text))?.ts;
+const inThread = () => { const m = new Map(); for (const p of slack.posts()) if (p.thread_ts === thread) m.set(p.ts, p.text); for (const u of slack.updates()) if (m.has(u.ts)) m.set(u.ts, u.text); return [...m.values()]; };
 
 // ---- the first update: B moves, A and C stay ----
 await update(1);
@@ -99,9 +98,10 @@ for (const n of [2, 3]) {
   await until(() => oldSocks().length === 1, 10000, `update ${n}: only C's daemon is left (${oldSocks().join(' ')})`);
 }
 
-check(await until(() => toldB() === 2, 15000) && toldB() === 2,
-  `over three updates, the agent is told only of B's one new turn: the replayed logs are not news (${toldB()})`);
-await cmd({ type: 'awayStop' });
+check(!!thread && await until(() => inThread().some((x) => /PELICAN/.test(x)), 15000) && inThread().filter((x) => /PELICAN/.test(x)).length === 1 && !inThread().some((x) => x.trim() === 'ok')
+  && (await cmd({ type: 'forwardState' })).data.sessions.length === 1 && slack.posts().filter((p) => !p.thread_ts).length === 1,
+  `over three updates B stays forwarded, and its thread has its one new turn once: the replayed logs are not news (${JSON.stringify(inThread())})`);
+await cmd({ type: 'forwardStop', cid: cidB });
 
 // The link to C's daemon breaks while that daemon runs on (something else adopts it): the main daemon takes
 // it back, and C neither shows as detached nor gets its conversation twice.
@@ -169,4 +169,5 @@ check(await seen(page.locator('.sess', { hasText: 'alpha2' }), 10000), 'its stre
 await detach(A, 'alpha2', T2);
 check(native === 0, `no native dialogs (${native})`);
 
+slack.close();
 await endSuite({ browser, client, errors: pageErrors });

@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 One list per session: the things its long task has to do, each marked todo, doing or done. It is kept outside the conversation, so it is still there after a compaction, a detach or a restart. From the moment it has its first item, the user sees it at the foot of the right rail, and writes to it as you do: they mark items, reword them, add their own, reorder and remove. Every change is recorded with who made it, and you are shown the user's. When the task is over, the list is ended: by the user's End button, or by you once they agreed.
 
-It holds the task's steps at the level the user follows it. TodoWrite stays for the small steps inside one of them.
+It holds the task's steps at the level the user follows it. The small steps inside one of them stay off it.
 
 ## Commands
 
@@ -74,6 +74,6 @@ On a long run without the user (many items in one turn), run the script with no 
 
 | Output | Meaning | Do |
 |---|---|---|
-| `Cannot reach the IroWell daemon` | The session was not started from the IroWell UI | There is no list to show: keep track with TodoWrite |
+| `Cannot reach the IroWell daemon` | The session was not started from the IroWell UI | There is no list to show: keep track in your replies |
 | `The server doesn't know "progressCli"` | This server runs an older IroWell | Tell the user to reconnect to update |
 | `The list has no item <id>` | That id is gone (removed by the user, or mistyped) | Run it with no command and use the ids it prints |

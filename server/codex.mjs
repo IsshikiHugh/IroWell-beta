@@ -127,7 +127,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     fs.mkdirSync(recordsDir, { recursive: true });
     const file = recordPath(s.nativeSessionId), previous = read(file);
     const record = { ...previous, nativeSessionId: s.nativeSessionId, cwd: s.cwd, title: s.title, color: s.color, t: s.lastMsgAt || s.created || previous.t,
-      ...(s.pending ? { model: s.modelChoice, effort: s.effortChoice, mode: s.mode, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, outbox: s.outbox } : {}), ...extra };
+      ...(s.pending ? { model: s.modelChoice, effort: s.effortChoice, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, outbox: s.outbox } : {}), ...extra };
     const tmp = `${file}.${process.pid}.tmp`;
     try {
       fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
@@ -164,7 +164,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   }
   function create(args, sid = randomUUID().slice(0, 8)) {
     const s = { id: sid, engine: 'codex', nativeSessionId: args.nativeSessionId, cwd: args.cwd, title: args.title || args.text?.trim().slice(0, 60) || 'New session',
-      modelChoice: args.model, effortChoice: args.effort, mode: args.mode || 'default', permissions: args.permissions, approvalsReviewer: args.approvalsReviewer,
+      modelChoice: args.model, effortChoice: args.effort, permissions: args.permissions, approvalsReviewer: args.approvalsReviewer,
       color: args.color, state: 'idle', created: Date.now(), pending: new Map(), tasks: new Map(), bash: new Map(), reports: [], outbox: args.outbox || [],
       items: new Map(), sent: new Set(args.sent || []), starting: true };
     s.done = new Promise(resolve => { s.finished = resolve; });
@@ -211,10 +211,10 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
         await rpc.call('thread/name/set', { threadId: s.nativeSessionId, name: s.title }).catch(() => {}); // (save keeps it for IroWell)
       }
       addFolder(s.cwd);
-      event(s, { kind: 'created', cwd: s.cwd, title: s.title, nonce: args.nonce, model: s.model, modelChoice: s.modelChoice, mode: s.mode, effort: s.effort, effortChoice: s.effortChoice,
+      event(s, { kind: 'created', cwd: s.cwd, title: s.title, nonce: args.nonce, model: s.model, modelChoice: s.modelChoice, effort: s.effort, effortChoice: s.effortChoice,
         color: s.color, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, historyMode: s.historyMode, resumed: method !== 'thread/start', fromUi: true });
       save(s, { hidden: false, managed: true }); // (after 'created': what it may have to say needs the row)
-      event(s, { kind: 'init', model: s.model, effort: s.effort, mode: s.mode, permissionLabel: s.permissionLabel,
+      event(s, { kind: 'init', model: s.model, effort: s.effort, permissionLabel: s.permissionLabel,
         nativePermissions: s.nativePermissions || sandboxPermission[result.sandbox?.type], effectiveReviewer: s.effectiveReviewer, historyMode: s.historyMode });
       if (method !== 'thread/start') {
         const page = await history(s.nativeSessionId).catch(e => { event(s, { kind: 'error', text: e.message }); return { turns: [], cursor: null }; });
@@ -359,7 +359,8 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       s.lastMsgAt = Date.now();
       const params = { threadId: s.nativeSessionId, input, clientUserMessageId: message.qid,
         ...permissionSettings(s), model: s.modelChoice || s.model };
-      params.collaborationMode = { mode: s.mode, settings: { model: s.modelChoice || s.model, reasoning_effort: s.effortChoice || s.effort || null, developer_instructions: null } };
+      // (always Codex's default mode: plan mode is not offered, and a thread may have been left in it by another client)
+      params.collaborationMode = { mode: 'default', settings: { model: s.modelChoice || s.model, reasoning_effort: s.effortChoice || s.effort || null, developer_instructions: null } };
       // /compact: Codex's own summary of the conversation so far, in place of a turn of the model's.
       const compact = s.compacting = message.text.trim() === '/compact' && input.length === 1;
       // What IroWell has to tell Codex with this message (a map replaces the last turn's: none of it is said twice).
@@ -405,7 +406,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     }
   }
   function sessionChoices(s) {
-    return { model: s.modelChoice, effort: s.effortChoice, mode: s.mode,
+    return { model: s.modelChoice, effort: s.effortChoice,
       permissions: s.permissions, approvalsReviewer: s.approvalsReviewer };
   }
   async function runQueued(s, command) {
@@ -529,7 +530,6 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const item = { ...s.items.get(p.itemId), id: p.itemId, type: 'fileChange', changes: p.changes };
       s.items.set(item.id, item); event(s, { kind: 'codex_item', item, turnId: p.turnId });
     } else if (method === 'item/mcpToolCall/progress') event(s, { kind: 'codex_progress', itemId: p.itemId, turnId: p.turnId, message: p.message });
-    else if (method === 'turn/plan/updated') event(s, { kind: 'codex_plan', ...p });
     else if (method === 'turn/diff/updated') event(s, { kind: 'codex_diff', ...p });
     else if (method === 'thread/tokenUsage/updated') { s.tokenUsage = p.tokenUsage; event(s, { kind: 'stats', ...stats(s) }); } // (the page's context meter, as a Claude session's stats)
     else if (method === 'thread/prediction/updated') {
@@ -737,7 +737,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       const nativeSessionId = src?.nativeSessionId || args.nativeSessionId;
       if (!nativeSessionId) throw new Error('Nothing to branch yet: send a message first');
       const record = src ? null : read(recordPath(nativeSessionId));
-      const choices = src ? sessionChoices(src) : { model: record.model, effort: record.effort, mode: record.mode,
+      const choices = src ? sessionChoices(src) : { model: record.model, effort: record.effort,
         permissions: record.permissions, approvalsReviewer: record.approvalsReviewer };
       const title = typeof args.title === 'string' ? args.title.trim().slice(0, 120) : '';
       const s = await open({ ...args, ...choices, nativeSessionId, cwd: src?.cwd || args.cwd,
@@ -755,15 +755,11 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
       s.answeredAt = 0; // (how long the conversation is now, Codex tells only after its next turn)
       resetEvents(s.id); s.items.clear();
       event(s, { kind: 'codex_reset', ...page });
-      return { files: [], text: args.text || '' };
+      return { text: args.text || '' };
     },
     async setModel(_c, { sid, model }) {
       const s = requireSession(sid); s.modelChoice = model || undefined; s.effortChoice = undefined; save(s);
       event(s, { kind: 'meta', model: s.modelChoice || '', effort: '' }); return { nextTurn: true };
-    },
-    setMode(_c, { sid, mode }) {
-      if (!['default', 'plan'].includes(mode)) throw new Error('Unknown Codex work mode');
-      const s = requireSession(sid); s.mode = mode; s.modeSet = true; save(s); event(s, { kind: 'meta', mode });
     },
     setEffort(_c, { sid, effort }) { const s = requireSession(sid); s.effortChoice = effort || undefined; save(s); event(s, { kind: 'meta', effort }); },
     async setPermissions(_c, { sid, permissions, approvalsReviewer }) {
@@ -773,12 +769,12 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     },
     async models() { const r = await rpc.call('model/list'); return r.data.map(m => ({ ...m, value: m.model, resolvedModel: m.model })); },
     async engineOptions(_c, { cwd } = {}) {
-      const [config, permissions, modes, skills, requirements] = await Promise.all([
-        rpc.call('config/read', { cwd }), rpc.call('permissionProfile/list', { cwd }), rpc.call('collaborationMode/list'), rpc.call('skills/list', { cwds: cwd ? [cwd] : [] }), rpc.call('configRequirements/read')]);
+      const [config, permissions, skills, requirements] = await Promise.all([
+        rpc.call('config/read', { cwd }), rpc.call('permissionProfile/list', { cwd }), rpc.call('skills/list', { cwds: cwd ? [cwd] : [] }), rpc.call('configRequirements/read')]);
       const keys = ['model', 'model_reasoning_effort', 'model_provider', 'default_permissions', 'sandbox_mode', 'approval_policy', 'approvals_reviewer'];
       return { model: config.config.model, effort: config.config.model_reasoning_effort, provider: providerInfo(config.config), permissions: permissions.data, defaultPermissions: nativePermissions(config.config),
         sources: Object.fromEntries(keys.map(key => [key, config.origins?.[key]?.name || null])),
-        approvalPolicy: config.config.approval_policy, approvalsReviewer: config.config.approvals_reviewer, modes: modes.data, skills: skills.data, requirements: requirements.requirements };
+        approvalPolicy: config.config.approval_policy, approvalsReviewer: config.config.approvals_reviewer, skills: skills.data, requirements: requirements.requirements };
     },
     async engineSkills(_c, { cwd, forceReload = false }) {
       return rpc.call('skills/list', { cwds: [resolveDir(cwd)], forceReload });
@@ -786,7 +782,6 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     async engineEnvironment(_c, { cwd, sid } = {}) {
       const s = sessions.get(sid);
       const threadId = s?.engine === 'codex' && !s.closed ? s.nativeSessionId : undefined;
-      const skills = await rpc.call('skills/list', { cwds: cwd ? [cwd] : [], forceReload: true });
       const mcp = [];
       let cursor;
       do {
@@ -794,7 +789,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
         mcp.push(...page.data.map(p => ({ name: p.name, runtimeStatus: p.runtimeStatus, authStatus: p.authStatus })));
         cursor = page.nextCursor;
       } while (cursor);
-      return { skills: skills.data, mcp, threadId };
+      return { mcp, threadId };
     },
     async codexLimits() {
       if (limits) return limits;
@@ -900,7 +895,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
   function stats(s) {
     const usage = s.tokenUsage?.last, max = s.tokenUsage?.modelContextWindow;
     return { engine: 'codex', nativeSessionId: s.nativeSessionId, cwd: s.cwd, title: s.title, model: s.modelChoice || s.model,
-      effort: s.effortChoice || s.effort, mode: s.mode, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, permissionLabel: s.permissionLabel,
+      effort: s.effortChoice || s.effort, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, permissionLabel: s.permissionLabel,
       ctx: usage && max ? { used: usage.totalTokens, max, pct: usage.totalTokens / max * 100 } : null, tokenUsage: s.tokenUsage, work: workOf(s) };
   }
   return {
@@ -909,7 +904,7 @@ export function createCodex({ dir, sessions, remote, emit, partial, resetEvents,
     async handover(s) {
       if (!await release(s)) return null;
       s.closed = true; s.finished();
-      return { engine: 'codex', nativeSessionId: s.nativeSessionId, cwd: s.cwd, title: s.title, color: s.color, model: s.modelChoice, effort: s.effortChoice, mode: s.mode, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, sent: [...s.sent] };
+      return { engine: 'codex', nativeSessionId: s.nativeSessionId, cwd: s.cwd, title: s.title, color: s.color, model: s.modelChoice, effort: s.effortChoice, permissions: s.permissions, approvalsReviewer: s.approvalsReviewer, sent: [...s.sent] };
     },
     takeOver: args => resume({ ...args, confirmStopped: true }, args.sid),
     dormant() {

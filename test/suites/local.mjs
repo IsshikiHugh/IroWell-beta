@@ -57,16 +57,16 @@ try {
   // ---- reopened (from Past sessions, or reattached): it runs with the defaults from Settings ----
   await cmd({ type: 'close', sid: B });
   await until(() => closed(B), 10000, 'B detached');
-  await cmd({ type: 'setSettings', defaults: { model: 'opus', effort: 'low', mode: 'plan' } });
+  await cmd({ type: 'setSettings', defaults: { model: 'opus', effort: 'low', mode: 'acceptEdits' } });
   const C = (await cmd({ type: 'resume', claudeSessionId, cwd: WORK, title: 'A' })).data?.sid;
   const made = of(C).find((e) => e.kind === 'created');
-  check(made?.model === 'opus' && made.effort === 'low' && made.mode === 'plan', `it starts with the defaults (${JSON.stringify(made && { model: made.model, effort: made.effort, mode: made.mode })})`);
+  check(made?.model === 'opus' && made.effort === 'low' && made.mode === 'acceptEdits', `it starts with the defaults (${JSON.stringify(made && { model: made.model, effort: made.effort, mode: made.mode })})`);
   const again = await T.ask(C, 'What was the codeword?');
   await until(() => of(C).some((e) => e.kind === 'stats' && e.model), 5000, 'the reopened session\'s stats');
   // (what its CLI was started with, as the fake reports it: not the model the conversation ran on before)
   const init = of(C).find((e) => e.kind === 'init'), st = of(C).filter((e) => e.kind === 'stats' && e.model).at(-1);
   const before = of(A).find((e) => e.kind === 'init')?.model;
-  check(!/opus/i.test(before || 'opus') && init?.mode === 'plan' && /opus/i.test(init?.model || '') && /opus/i.test(st?.model || '') && st?.effort === 'low' && again === 'BLUEJAY',
+  check(!/opus/i.test(before || 'opus') && init?.mode === 'acceptEdits' && /opus/i.test(init?.model || '') && /opus/i.test(st?.model || '') && st?.effort === 'low' && again === 'BLUEJAY',
     `its CLI runs them, with the conversation (${init?.mode}, ${init?.model} (was ${before}), ${st?.model}, ${st?.effort}, ${again})`);
   await cmd({ type: 'setSettings', defaults: { model: null, effort: null, mode: null } });
 } finally {

@@ -1,4 +1,4 @@
-// A stand-in for Slack (the Web API and Socket Mode) for the away-mode tests: it records every call, answers
+// A stand-in for Slack (the Web API and Socket Mode) for the Slack tests: it records every call, answers
 // as Slack would, and sends frames down the socket as Slack sends events and clicks.
 import http from 'node:http';
 import { createRequire } from 'node:module';

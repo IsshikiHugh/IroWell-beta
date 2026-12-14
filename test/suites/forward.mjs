@@ -40,7 +40,7 @@ async function daemonOnly() {
 
   const notSet = await ask({ type: 'forwardStart', sid });
   check(/Set up Slack first/.test(notSet.error || ''), `no Slack set up: forward mode says so (${notSet.error})`);
-  await ask({ type: 'awaySlackSet', appToken: APP, botToken: BOT, userId: ME });
+  await ask({ type: 'slackSet', appToken: APP, botToken: BOT, userId: ME });
   const on = await ask({ type: 'forwardStart', sid });
   check(on.data?.sessions?.[0]?.cid === cid && slack.connected(), `on: the daemon connects to Slack (${JSON.stringify(on.data || on.error)})`);
   const root = slack.posts().find((p) => !p.thread_ts && /^📨 `[A-Z2-9]{4}` \*Reply with just: ready\*\n\n_Forwarding since/.test(p.text));
@@ -121,14 +121,15 @@ async function daemonOnly() {
     && await until(() => slack.updates().some((u) => u.ts === inThread().slice(n1).find((p) => /^⏳/.test(p.text))?.ts && /3 tests/.test(u.text)), 15000),
     'Slack out of reach: what came meanwhile goes once it is back, in order');
 
-  // Away mode takes the session: forwarding ends; forwarded again, away mode lets it go
-  await ask({ type: 'awayStart', sessions: [cid] });
+  // The connection drops: it comes back. Forwarding stopped from the page: the message says when it ran
+  slack.drop();
+  check(await until(() => !slack.connected(), 3000) && await until(() => slack.connected(), 8000), 'a dropped connection comes back');
+  await ask({ type: 'forwardStop', cid });
   check(await until(async () => !(await ask({ type: 'forwardState' })).data.sessions.length, 3000)
     && await until(() => edits(root.ts).some((u) => /^`[A-Z2-9]{4}` \*Reply with just: ready\*\n\n_Forwarded .* – .*\(\d+ min\)_$/.test(u.text) && u.blocks.length === 1), 5000),
-    'watched by away mode: forwarding ends, and its message says when it ran (no Exit)');
+    'stopped from the page: forwarding ends, and its message says when it ran (no Exit)');
   await ask({ type: 'forwardStart', sid });
-  check(await until(async () => !(await ask({ type: 'awayState' })).data.sessions.length, 3000), 'forwarded again: away mode watches it no more');
-  await ask({ type: 'awayStop' });
+  await until(() => slack.posts().filter((p) => !p.thread_ts && /^📨/.test(p.text)).length >= 2, 3000);
   const root2 = slack.posts().findLast((p) => !p.thread_ts && /^📨/.test(p.text));
   check(root2.ts !== root.ts, 'each time forwarding starts, a message of its own');
   const n2 = toldUser().length;
@@ -154,7 +155,7 @@ async function onPage() {
   const { page } = api;
   const ask = (cmd) => daemonAsk(process.env.IRO_DIR, cmd);
   await addFolder(page, work);
-  await ask({ type: 'awaySlackSet', appToken: APP, botToken: BOT, userId: ME });
+  await ask({ type: 'slackSet', appToken: APP, botToken: BOT, userId: ME });
   await ask({ type: 'new', cwd: work, text: 'Reply with just: hi there' });
   await page.locator('.sess', { hasText: 'Reply with just: hi there' }).click();
   await page.locator('#feed .turn', { hasText: 'hi there' }).last().waitFor({ timeout: 15000 });

@@ -12,7 +12,7 @@ const readJson = (f) => { try { return JSON.parse(fs.readFileSync(path.join(IRO_
 // Sessions remembered from before a daemon restart: 10 in one folder, of which the newest 8 are listed. (The
 // folder sorts before the work folder.)
 const REM = workDir('sidebar-rem', { '.claude/settings.local.json': JSON.stringify({ permissions: { defaultMode: 'acceptEdits' } }) }); // a draft here shows Accept edits
-const WORK = work('sidebar-work'); // a draft here shows Plan
+const WORK = work('sidebar-work'); // (its settings start Claude in plan mode)
 const NINE = '00000000-0000-4000-8000-000000000009';
 fs.writeFileSync(path.join(IRO_DIR, 'recent.json'), JSON.stringify({
   [REM]: Array.from({ length: 10 }, (_, i) => ({ id: `00000000-0000-4000-8000-00000000000${i}`, title: `remembered ${i}`, t: Date.now() - (10 - i) * 60e3 })),
@@ -104,10 +104,11 @@ check(await page.locator('.draft-intro').isVisible() && await page.locator('.ses
 check(!(await page.locator('#input').isDisabled()) && await page.locator('#closeSess').isDisabled(), 'the draft takes input; nothing to detach');
 await expectSoon(async () => { const name = await page.locator('#modelBtn .mb-name').textContent(); return /^[A-Z][a-z]+ \d/.test(name) && name; },
   'a draft names the model it will run, not "Model"', 5000);
-await expectSoon(async () => await page.inputValue('#mode') === 'plan', 'a draft shows the folder\'s permissions.defaultMode (plan)', 5000);
+await expectSoon(async () => await page.inputValue('#mode') === 'default', 'a draft in a folder whose settings start in plan mode asks before edits: plan mode is not offered', 5000);
 await page.click('#input');
 await page.keyboard.press('Shift+Tab');
-check(await page.inputValue('#mode') !== 'plan', '⇧Tab sets the draft\'s mode locally');
+await page.keyboard.press('Shift+Tab');
+check(await page.inputValue('#mode') === 'auto', '⇧Tab sets the draft\'s mode locally');
 // a new session elsewhere does not inherit what another draft was changed to: it starts from its own defaults
 await newDraft(page, REM);
 await expectSoon(async () => await page.locator('.draft-intro').isVisible() && await page.inputValue('#mode') === 'acceptEdits',

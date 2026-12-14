@@ -1,0 +1,304 @@
+// The interface between IroWell and an engine (Claude Code, Codex, …): the one list of everything that differs
+// from engine to engine. A difference that is not here is not allowed. It says:
+//   FEATURES  what an engine may or may not support, and what the page does without it
+//   OPS       what IroWell asks of an engine
+//   EVENTS    what an engine reports
+//   ACCESS    the permissions control: one field, with any number of parallel groups of options
+// An engine answers every feature (server/engines/<id>/support.mjs, checked by registry.mjs); docs/engines.md is made
+// from the answers. A feature is supported whole or not at all. What an engine may leave out without the page doing
+// anything else (a command's description, its output while it runs) is no feature but a field with a `?`: shown when it
+// is there. What IroWell can do by itself for every engine (output styles, defaults, skills) is not here. Nothing is imported here, so the
+// page can load this file too.
+// (The daemon and the page don't read this list yet: they move over to it engine by engine.)
+
+// ---- answers -------------------------------------------------------------------------------------------------
+// `true`, or one of these. The page treats both the same; they differ in what can be done about it.
+export const no = (why) => ({ can: 'no', why }); // the engine can't do it
+export const todo = (why) => ({ can: 'todo', why }); // the engine can; IroWell's side of it is missing or not complete
+
+// ---- features ------------------------------------------------------------------------------------------------
+// What the page does without a feature:
+export const WITHOUT = {
+  grey: 'the control stays where it is, greyed out, with the reason as its tooltip',
+  absent: 'nothing is shown, and no space is left for it',
+  fallback: 'IroWell does it another way',
+  note: 'the main function works; the page says what is missing before it is used',
+};
+export const AREAS = {
+  core: 'Required',
+  account: 'Engine and account',
+  config: 'Configuration',
+  session: 'Sessions',
+  input: 'Input',
+  content: 'Conversation',
+  asks: 'Requests to the user',
+  live: 'Live state',
+  helper: 'Background helpers',
+};
+const need = (shows) => ({ area: 'core', shows, required: true });
+const may = (area, shows, how, text = '') => ({ area, shows, without: { how, text } });
+export const FEATURES = {
+  'runtime': need('Whether the engine is installed, its version and path, or why it can’t run'),
+  'session.start': need('Start a conversation, with IroWell’s system prompt (message format, output style) and skills'),
+  'session.resume': need('Continue one by its native id, with the same'),
+  'session.stop': need('End one'),
+  'turn.send': need('Send a text, with what IroWell has to tell the engine (your change to the progress list…), and get a turn'),
+  'turn.interrupt': need('Stop the running turn (ending the process is allowed)'),
+  'item.text': need('The reply’s text (in one piece is enough)'),
+  'turn.end': need('How a turn ended (done, interrupted, or failed and why) and the tokens it used'),
+
+  'runtime.install': may('account', 'Install button in Settings', 'note', 'how to install it by hand'),
+  'account': may('account', 'Account and plan, signing in and out', 'grey'),
+  'usage.limits': may('account', 'Plan limits in the sidebar, with their history and forecast', 'grey'),
+  'usage.spend': may('account', 'Tokens and cost on the Usage page', 'grey'),
+
+  'model.list': may('config', 'Models and their effort levels', 'grey', 'shows the current model’s name'),
+  'model.switch': may('config', 'A message can go to another model or effort than the last one', 'grey'),
+  'access': may('config', 'Permissions control and ⇧Tab', 'grey'),
+  'mcp.status': may('config', 'MCP servers: state, tools, what went wrong', 'grey'),
+  'mcp.manage': may('config', 'MCP servers: add, change, remove, switch on and off, sign in, reconnect', 'grey'),
+
+  'fork': may('session', '/branch, and Branch from here', 'grey'),
+  'rewind': may('session', 'Rewind to here (the conversation; files stay as they are)', 'grey'),
+  'history': may('session', 'Past sessions: the list, reading one that isn’t attached, a new title shown in the engine’s own list', 'grey'),
+
+  'input.images': may('input', 'Pasting images', 'grey'),
+  'input.commands': may('input', 'The engine’s own commands and skills, offered in the composer', 'absent'),
+  'compact': may('input', '/compact, and a line where the context was compacted', 'grey'),
+
+  'stream.text': may('content', 'The reply appears as it is written', 'fallback', 'it appears in one piece'),
+  'item.thinking': may('content', 'Thinking steps', 'absent'),
+  'item.tool': may('content', 'Tool cards, diffs of changed files, “Changed N files”', 'absent'),
+  'item.subagent': may('content', 'A subagent’s steps inside its card', 'fallback', 'in one flat list'),
+  'notice': may('content', 'What a hook said, the API being retried, actions refused without asking you', 'absent'),
+
+  'ask.permission': may('asks', 'Approval card, with the engine’s own choices and what to do instead', 'note', '“doesn’t ask while it runs; the permissions control decides”'),
+  'ask.question': may('asks', 'Question card (choices, your own answer, skip); an MCP server’s form or authorization page', 'absent', 'the engine can only ask in its reply'),
+
+  'context': may('live', 'How full the context is, and what fills it', 'grey'),
+  'tasks': may('live', 'Background tasks: the list, stopping one, which session a process left running belongs to', 'absent'),
+  'side': may('live', '/btw', 'grey'),
+  'suggest': may('live', 'A guess at your next message', 'absent'),
+
+  'helper.agent': may('helper', 'An agent of IroWell’s own with limited tools, or none (reading another server’s session)', 'fallback', 'another engine on this host, or greyed out'),
+};
+
+// ---- shapes --------------------------------------------------------------------------------------------------
+// 'str' 'num' 'bool' 'any'; one('a','b'); list(shape); map(shape) (any keys); either(shape, …); { key: shape }, where
+// 'key?' may be left out. A key the shape doesn't have is an error: that is what keeps one engine's extras out.
+export const one = (...values) => ({ $one: values });
+export const list = (of) => ({ $list: of });
+export const map = (of) => ({ $map: of });
+export const either = (...of) => ({ $either: of });
+// What is wrong with `value` (null: nothing), with the place in it.
+export function mismatch(value, shape, at = 'value') {
+  const isObject = value != null && typeof value === 'object' && !Array.isArray(value);
+  if (shape === 'any') return null;
+  if (shape === 'str') return typeof value === 'string' ? null : `${at}: not a text`;
+  if (shape === 'num') return Number.isFinite(value) ? null : `${at}: not a number`;
+  if (shape === 'bool') return typeof value === 'boolean' ? null : `${at}: not true or false`;
+  if (shape.$one) return shape.$one.includes(value) ? null : `${at}: ${JSON.stringify(value)} is none of ${shape.$one.join(', ')}`;
+  if (shape.$either) {
+    const why = shape.$either.map((s) => mismatch(value, s, at));
+    return why.includes(null) ? null : why.join('; or ');
+  }
+  if (shape.$list) {
+    if (!Array.isArray(value)) return `${at}: not a list`;
+    for (let i = 0; i < value.length; i++) { const why = mismatch(value[i], shape.$list, `${at}[${i}]`); if (why) return why; }
+    return null;
+  }
+  if (!isObject) return `${at}: not an object`;
+  if (shape.$map) {
+    for (const [k, v] of Object.entries(value)) { const why = mismatch(v, shape.$map, `${at}.${k}`); if (why) return why; }
+    return null;
+  }
+  const keys = new Map(Object.entries(shape).map(([k, s]) => [k.replace(/\?$/, ''), { s, optional: k.endsWith('?') }]));
+  for (const k of Object.keys(value)) if (!keys.has(k)) return `${at}.${k}: not in the contract`;
+  for (const [k, { s, optional }] of keys) {
+    if (value[k] === undefined) { if (optional) continue; return `${at}.${k}: missing`; }
+    const why = mismatch(value[k], s, `${at}.${k}`);
+    if (why) return why;
+  }
+  return null;
+}
+
+// ---- permissions ---------------------------------------------------------------------------------------------
+// One control with k ≥ 1 groups; a choice in one says nothing about the others. Claude has one (its permission mode),
+// Codex one (its permission profile). The value is { [group id]: option id }.
+//   tone      how the option is coloured, by how much it lets through
+//   confirm   a question asked before it is switched to
+//   cycle     ⇧Tab goes through these (one group's only)
+//   disabled  why it can't be chosen here
+// `default`: what the engine's own configuration has chosen.
+export const ACCESS = {
+  groups: list({ id: 'str', label: 'str', options: list({
+    id: 'str', label: 'str', 'description?': 'str', 'tone?': one('ask', 'auto', 'open'), 'confirm?': 'str', 'cycle?': 'bool', 'disabled?': 'str' }) }),
+  'default?': map('str'),
+};
+export const ACCESS_VALUE = map('str');
+// What is wrong with a description of the control (null: nothing), beyond its shape.
+export function accessProblem(access) {
+  const why = mismatch(access, ACCESS, 'access');
+  if (why) return why;
+  if (!access.groups.length) return 'access.groups: at least one is needed';
+  const twice = (ids) => ids.find((id, i) => ids.indexOf(id) !== i);
+  const dup = twice(access.groups.map((g) => g.id));
+  if (dup) return `access: two groups are called ${dup}`;
+  for (const g of access.groups) {
+    if (!g.options.length) return `access.${g.id}: no options`;
+    const same = twice(g.options.map((o) => o.id));
+    if (same) return `access.${g.id}: two options are called ${same}`;
+  }
+  if (access.groups.filter((g) => g.options.some((o) => o.cycle)).length > 1) return 'access: ⇧Tab can go through one group only';
+  return access.default ? accessValueProblem(access, access.default, true) : null;
+}
+// What is wrong with a choice (`partial`: groups may be left out).
+export function accessValueProblem(access, value, partial = false) {
+  const why = mismatch(value, ACCESS_VALUE, 'choice');
+  if (why) return why;
+  for (const [group, option] of Object.entries(value)) {
+    const g = access.groups.find((x) => x.id === group);
+    if (!g) return `choice: no group ${group}`;
+    const o = g.options.find((x) => x.id === option);
+    if (!o) return `choice.${group}: no option ${option}`;
+    if (o.disabled) return `choice.${group}: ${o.disabled}`;
+  }
+  const left = !partial && access.groups.find((g) => !(g.id in value));
+  return left ? `choice.${left.id}: missing` : null;
+}
+
+// ---- what an engine reports ----------------------------------------------------------------------------------
+// `tool` says which card is drawn; `name` (the engine's own name for it) is only text on the card.
+const TOOL = {
+  command: { command: 'str', 'cwd?': 'str', 'describe?': 'str', 'output?': 'str', 'exit?': 'num', 'background?': 'bool' },
+  read: { path: 'str', 'from?': 'num', 'lines?': 'num', 'output?': 'str' },
+  edit: { files: list({ path: 'str', how: one('add', 'change', 'delete', 'move'), 'to?': 'str', 'added?': 'num', 'removed?': 'num', 'diff?': 'str' }) },
+  search: { query: 'str', 'path?': 'str', 'output?': 'str' },
+  fetch: { url: 'str', 'output?': 'str' },
+  websearch: { query: 'str', 'links?': list({ url: 'str', 'title?': 'str' }) },
+  agent: { prompt: 'str', 'describe?': 'str', 'type?': 'str', 'model?': 'str', 'output?': 'str' },
+  mcp: { server: 'str', 'input?': 'any', 'output?': 'str' },
+  skill: { skill: 'str', 'input?': 'str', 'output?': 'str' },
+  other: { 'input?': 'any', 'output?': 'str' },
+};
+export const TOOLS = Object.keys(TOOL);
+// (guess: the engine doesn't say, so its translation counted the text)
+const TOKENS = { input: 'num', output: 'num', 'cached?': 'num', 'written?': 'num', 'thinking?': 'num', 'guess?': 'bool' };
+const IMAGE = { type: 'str', data: 'str' };
+// An item's own fields, by kind. (An engine's own to-do list and plans are not reported.) `turn`, `parent` and `phase`
+// are the same for all (an item in the history is at 'end').
+const ITEM = {
+  user: { text: 'str', 'images?': list(IMAGE) },
+  text: { text: 'str' },
+  thinking: { 'text?': 'str' },
+};
+const itemOf = (kind, own) => ({ type: one('item'), id: 'str', turn: 'str', kind: one(kind), phase: one('start', 'update', 'end'), 'parent?': 'str', 'at?': 'num', ...own });
+const itemShapes = {
+  ...Object.fromEntries(Object.entries(ITEM).map(([k, own]) => [k, itemOf(k, own)])),
+  ...Object.fromEntries(Object.entries(TOOL).map(([tool, own]) => [`tool:${tool}`,
+    itemOf('tool', { tool: one(tool), name: 'str', 'failed?': 'bool', 'images?': list(IMAGE), ...own })])),
+};
+const CHOICE = { id: 'str', label: 'str', 'tone?': one('allow', 'always', 'deny'), 'scope?': 'str' };
+const ASK = {
+  permission: { text: 'str', choices: list(CHOICE), 'why?': 'str' },
+  question: { questions: list({ id: 'str', text: 'str', 'title?': 'str', 'many?': 'bool', 'own?': 'bool', 'secret?': 'bool', options: list({ id: 'str', label: 'str', 'description?': 'str', 'preview?': 'str' }) }) },
+  form: { text: 'str', 'url?': 'str', 'fields?': list({ id: 'str', label: 'str', kind: one('text', 'number', 'bool', 'choice', 'choices'), 'description?': 'str', 'required?': 'bool', 'options?': list({ id: 'str', label: 'str' }), 'value?': 'any' }) },
+};
+const askShapes = Object.fromEntries(Object.entries(ASK).map(([k, own]) => [k, { type: one('ask'), id: 'str', kind: one(k), 'turn?': 'str', 'item?': 'str', ...own }]));
+const WINDOW = { id: 'str', label: 'str', used: 'num', 'resets?': 'num', 'minutes?': 'num' }; // (used: 0 to 100)
+const ACCOUNT = { signedIn: 'bool', 'name?': 'str', 'email?': 'str', 'plan?': 'str', 'method?': 'str', 'provider?': 'str' };
+const SETTINGS = { 'model?': 'str', 'effort?': 'str', 'access?': ACCESS_VALUE };
+export const EVENTS = {
+  'turn.start': { shape: { type: one('turn.start'), turn: 'str', by: one('user', 'report', 'self'), 'at?': 'num' } },
+  'item': { by: (e) => (e.kind === 'tool' ? `tool:${e.tool}` : e.kind), shapes: itemShapes },
+  // Shown as it comes, never logged: the item's last event has the whole text.
+  'delta': { shape: { type: one('delta'), item: 'str', of: one('text', 'thinking', 'output'), text: 'str' } },
+  'turn.end': { shape: { type: one('turn.end'), turn: 'str', how: one('done', 'interrupted', 'failed'), 'error?': 'str', tokens: TOKENS, 'cost?': 'num', 'at?': 'num' } },
+  'ask': { by: (e) => e.kind, shapes: askShapes },
+  'ask.done': { shape: { type: one('ask.done'), id: 'str', how: one('answered', 'gone'), 'choice?': 'str', 'answers?': map(list('str')), 'reason?': 'str' } },
+  'notice': { shape: { type: one('notice'), code: one('info', 'hook', 'retry', 'denied', 'compacted'), level: one('info', 'warn', 'error'), text: 'str', 'turn?': 'str', 'item?': 'str', 'at?': 'num' } },
+  'context': { shape: { type: one('context'), used: 'num', max: 'num' } },
+  'tasks': { shape: { type: one('tasks'), tasks: list({ id: 'str', text: 'str', kind: one('command', 'agent', 'other'), state: one('running', 'done', 'failed', 'stopped'), 'item?': 'str', 'since?': 'num' }) } },
+  'limits': { shape: { type: one('limits'), windows: list(WINDOW) } },
+  'account': { shape: { type: one('account'), account: ACCOUNT } },
+  'settings': { shape: { type: one('settings'), settings: SETTINGS } },
+  'title': { shape: { type: one('title'), text: 'str' } },
+  'suggestion': { shape: { type: one('suggestion'), text: 'str', 'turn?': 'str' } },
+  'gone': { shape: { type: one('gone'), why: 'str' } }, // the engine's side of the session has ended
+};
+export function eventProblem(e) {
+  const def = Object.hasOwn(EVENTS, e?.type) ? EVENTS[e.type] : null;
+  if (!def) return `event ${JSON.stringify(e?.type)}: not in the contract`;
+  if (!def.by) return mismatch(e, def.shape, e.type);
+  const kind = def.by(e);
+  return Object.hasOwn(def.shapes, kind) ? mismatch(e, def.shapes[kind], `${e.type} ${kind}`) : `${e.type} ${kind}: not in the contract`;
+}
+// The features an event is part of: an engine may report it only if it supports them all.
+const USES = {
+  'turn.start': () => [], 'title': () => [], 'settings': () => [], 'gone': () => [],
+  'item': (e) => [...({ user: [], text: ['item.text'], thinking: ['item.thinking'], tool: ['item.tool'] }[e.kind] || []), ...(e.parent ? ['item.subagent'] : [])],
+  'delta': (e) => [{ text: 'stream.text', thinking: 'item.thinking', output: 'item.tool' }[e.of]],
+  'turn.end': () => ['turn.end'],
+  'ask': (e) => [e.kind === 'permission' ? 'ask.permission' : 'ask.question'],
+  'ask.done': () => [],
+  'notice': (e) => ({ info: [], compacted: ['compact'] }[e.code] || ['notice']),
+  'context': () => ['context'], 'tasks': () => ['tasks'],
+  'limits': () => ['usage.limits'], 'account': () => ['account'], 'suggestion': () => ['suggest'],
+};
+export const featuresOf = (e) => USES[e.type](e);
+
+// ---- what is asked of an engine ------------------------------------------------------------------------------
+// An operation exists if and only if the engine supports one of the features in `for`. `uses`: an argument that is
+// given only to an engine with that feature. A session operation belongs to what start, resume and fork return.
+// What has no place of its own in an engine, its adapter puts where the model reads it: the system prompt in the first
+// message, the skills in the system prompt (name, description, path), the notes in the message.
+const SESSION = { sid: 'str', cwd: 'str', instructions: 'str', skills: list({ name: 'str', description: 'str', path: 'str' }), 'settings?': SETTINGS, 'env?': map('str') };
+const op = (scope, features, args, result, uses = {}) => ({ scope, for: features, args, result, uses });
+const DONE = 'any'; // (nothing is read from the result)
+const HANDLE = 'any'; // (an object with the session operations, checked by name)
+const SERVER = { name: 'str' };
+export const OPS = {
+  runtime: op('engine', ['runtime'], {}, { ok: 'bool', 'version?': 'str', 'path?': 'str', 'why?': 'str' }),
+  install: op('engine', ['runtime.install'], {}, DONE),
+  account: op('engine', ['account'], {}, ACCOUNT),
+  // One step of signing in: what to show next. `answer` is what the user put in the step before.
+  login: op('engine', ['account'], { 'method?': 'str', 'id?': 'str', 'answer?': 'str' },
+    { 'id?': 'str', 'done?': 'bool', 'methods?': list({ id: 'str', label: 'str', 'description?': 'str' }), 'open?': 'str', 'code?': 'str', 'ask?': { label: 'str', 'secret?': 'bool' } }),
+  loginCancel: op('engine', ['account'], { id: 'str' }, DONE),
+  logout: op('engine', ['account'], {}, DONE),
+  limits: op('engine', ['usage.limits'], {}, { windows: list(WINDOW) }),
+  spend: op('engine', ['usage.spend'], { from: 'num', 'to?': 'num' }, { rows: list({ day: 'str', model: 'str', tokens: TOKENS, 'cost?': 'num', 'project?': 'str' }) }),
+  // (default: what the engine's own configuration has chosen; cacheMs: how long the context stays cached after a turn)
+  models: op('engine', ['model.list'], { 'cwd?': 'str' }, { models: list({ id: 'str', label: 'str', 'description?': 'str', 'context?': 'num', 'efforts?': list({ id: 'str', label: 'str' }), 'effort?': 'str', 'cacheMs?': 'num' }), 'default?': 'str' }),
+  access: op('engine', ['access'], { 'cwd?': 'str' }, ACCESS),
+  mcp: op('engine', ['mcp.status'], { 'cwd?': 'str', 'id?': 'str' }, { servers: list({ name: 'str', state: one('connected', 'starting', 'failed', 'signin', 'off', 'unknown'), 'tools?': list('str'), 'why?': 'str', 'from?': 'str' }) }),
+  mcpSave: op('engine', ['mcp.manage'], { ...SERVER, 'cwd?': 'str', config: either({ command: 'str', 'args?': list('str'), 'env?': map('str') }, { url: 'str', 'headers?': map('str') }) }, DONE),
+  mcpRemove: op('engine', ['mcp.manage'], { ...SERVER, 'cwd?': 'str' }, DONE),
+  mcpSwitch: op('engine', ['mcp.manage'], { ...SERVER, on: 'bool', 'cwd?': 'str', 'id?': 'str' }, DONE),
+  mcpLogin: op('engine', ['mcp.manage'], { ...SERVER, 'cwd?': 'str' }, { open: 'str' }),
+  mcpReconnect: op('engine', ['mcp.manage'], { ...SERVER, 'id?': 'str' }, DONE),
+  commands: op('engine', ['input.commands'], { 'cwd?': 'str', 'id?': 'str' }, { commands: list({ name: 'str', kind: one('command', 'skill'), 'path?': 'str', 'description?': 'str', 'args?': 'str' }) }),
+  history: op('engine', ['history'], { 'cwd?': 'str', 'cursor?': 'str', 'limit?': 'num' },
+    { sessions: list({ id: 'str', title: 'str', cwd: 'str', at: 'num', 'branch?': 'str', 'inUse?': one('yes', 'no', 'unknown') }), 'cursor?': 'str' }),
+  read: op('engine', ['history'], { id: 'str', 'cwd?': 'str' }, { events: list('any') }), // (each one of EVENTS)
+  rename: op('engine', ['history'], { id: 'str', title: 'str', 'cwd?': 'str' }, DONE),
+  ownerOf: op('engine', ['tasks'], { env: map('str') }, { 'id?': 'str' }), // (the native id a process's environment names)
+  agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', tools: 'any', approve: 'any', 'system?': 'str' }, HANDLE), // (no tools: one question, one answer)
+  start: op('engine', ['session.start'], SESSION, HANDLE),
+  resume: op('engine', ['session.resume'], { ...SESSION, id: 'str' }, HANDLE),
+  fork: op('engine', ['fork'], { ...SESSION, id: 'str', 'at?': 'str' }, HANDLE), // (at: the last turn it keeps; none: all of them)
+
+  // A message is put together whole: the text, and all that goes with it.
+  send: op('session', ['turn.send'], { text: 'str', 'notes?': list('str'), 'images?': list(IMAGE), 'skills?': list({ name: 'str', path: 'str' }), 'model?': 'str', 'effort?': 'str', 'access?': ACCESS_VALUE }, { turn: 'str' },
+    { images: 'input.images', skills: 'input.commands', model: 'model.switch', effort: 'model.switch', access: 'access' }),
+  setAccess: op('session', ['access'], { access: ACCESS_VALUE }, { from: one('now', 'next') }), // (while a turn runs; next: it holds from the next message)
+  interrupt: op('session', ['turn.interrupt'], {}, DONE),
+  stop: op('session', ['session.stop'], {}, DONE),
+  // (reason: what to do instead; an engine whose answers have no room for it sends it as the next message)
+  answer: op('session', ['ask.permission', 'ask.question'], { id: 'str', 'choice?': 'str', 'answers?': map(list('str')), 'reason?': 'str' }, DONE),
+  compact: op('session', ['compact'], { 'text?': 'str' }, DONE),
+  rewind: op('session', ['rewind'], { to: 'str' }, DONE), // (to: the first turn taken back)
+  context: op('session', ['context'], {}, { used: 'num', max: 'num', parts: list({ label: 'str', tokens: 'num' }) }),
+  side: op('session', ['side'], { prompt: 'str', 'onText?': 'any' }, { text: 'str' }), // (onText: called as it is written, where the engine can)
+  stopTask: op('session', ['tasks'], { id: 'str' }, DONE),
+};

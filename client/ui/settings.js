@@ -1,11 +1,10 @@
 // The Settings panel, in three tabs. General: the page's theme colour and the engine a new session starts on
-// (kept on the server the page is on), and what holds across hosts (UI plugins, away mode's settings, kept on
+// (kept on the server the page is on), and what holds across hosts (UI plugins, the Slack app, kept on
 // this computer and sent to every server). Claude and Codex: what a new session of that engine starts with on
 // this server (model, effort, permissions), and that engine's own features. Each change is saved as soon as it
 // is made. Unset values follow the engine's own configuration, which IroWell never edits.
 import { h } from './render.js';
 import { ask } from './dialog.js';
-import { textArea } from './skills.js';
 import { codexPermissionOptions, codexPermissionValue, codexPermissionSettings, codexNativeModel, codexNativeEffort, codexAuthLabel, codexRuntimeLabel } from './codex.js';
 
 export function openSettings(ctx) {
@@ -67,9 +66,8 @@ export function openSettings(ctx) {
       group('Across hosts'),
       link('UI skills', 'The system prompt and skills that tell Claude and Codex what this web UI can show', 'Manage', ctx.openSkills),
       link('UI plugins', 'IroWell widgets and the servers they appear on', 'Manage', ctx.openPlugins));
-    // (away mode's own: none from a server that has no away mode)
-    const [away, slack] = await Promise.all([ctx.call('awayState', {}, { quiet: true }), ctx.call('awaySlack', {}, { quiet: true })]);
-    if (away && pane.isConnected) pane.append(...awaySection(away, slack, { row, link, call: ctx.call, openModal: ctx.openModal }));
+    const slack = await ctx.call('slackState', {}, { quiet: true });
+    if (slack && pane.isConnected) pane.append(...slackSection(slack, { call: ctx.call }));
   }
   async function claude(pane) {
     pane.append(note('Loading Claude models…'));
@@ -140,14 +138,13 @@ export function openSettings(ctx) {
       defaults.replaceChildren(group('New session defaults'),
         row('Model', effective(selected?.displayName || model, 'model'), select('codex-model', models.map(m => [m.value, m.displayName || m.value]), model, v => update({ model: v, effort: null }))),
         row('Effort', effective(effort, 'effort'), select('codex-effort', (selected?.supportedReasoningEfforts || []).map(e => [e.reasoningEffort, e.reasoningEffort]), effort, v => update({ effort: v }))),
-        row('Work mode', 'Execute a task, or discuss a plan first', select('codex-mode', [['default', 'Execute'], ['plan', 'Plan']], def.mode || 'default', v => update({ mode: v }))),
         row('Permissions', effective(permissionLabel, 'permissions'), select('codex-permissions', permissionOptions, permissionValue, async v => {
           if (v === ':danger-full-access' && !await ask('New Codex sessions would run without sandbox restrictions or approval prompts.', { ok: 'Enable full access' })) return false;
           return update(codexPermissionSettings(v));
         })));
     }
     paintDefaults(); pane.append(defaults, group('Native environment'));
-    const environment = details('Skills & MCP');
+    const environment = details('MCP');
     environment.append(note('Reading the native environment…'));
     environment.ontoggle = async () => {
       if (!environment.open || environment.dataset.loaded) return;
@@ -155,15 +152,7 @@ export function openSettings(ctx) {
       const result = await ctx.call('engineEnvironment', { engine: 'codex', cwd: ctx.cwd, sid: ctx.sid });
       if (!result || !environment.isConnected) { delete environment.dataset.loaded; return; }
       environment.querySelector('.set-note').remove();
-      environment.append(group('Skills'));
-      const skills = result.skills.flatMap(entry => entry.skills);
-      if (!skills.length) environment.append(note('No native skills found for this project.'));
-      for (const skill of skills) {
-        const entry = details(`${skill.name} · ${skill.scope}${skill.enabled ? '' : ' · disabled'}`);
-        entry.append(note(skill.description), h('code', 'set-path', skill.path)); environment.append(entry);
-      }
-      for (const entry of result.skills) for (const error of entry.errors || []) environment.append(note(`${error.path}: ${error.message}`));
-      environment.append(group(result.threadId ? 'MCP · current session' : 'MCP · host configuration'));
+      environment.append(group(result.threadId ? 'Current session' : 'Host configuration'));
       if (!result.threadId) environment.append(note('Open a Codex session to inspect its MCP connections for this project.'));
       if (!result.mcp.length) environment.append(note('No MCP servers found.'));
       for (const server of result.mcp) {
@@ -193,33 +182,17 @@ export function openSettings(ctx) {
   void show(ctx.engine || 'general');
 }
 
-// Away mode (server/away.mjs), the same on every server (so under Global: the client keeps it and gives it to each,
-// client/main.mjs): how long a request waits for you before it is reminded and then given up, the Slack app it reaches
-// you through (its tokens are never shown, only whether they are set), and the away agent's prompt. Its rows sit under
-// a heading of their own within the group.
-function awaySection(away, slack, { row, link, call, openModal }) {
-  const minutes = (key, value) => {
-    const el = h('input', 'set-num');
-    el.type = 'number';
-    el.min = '1';
-    el.value = String(value);
-    el.save = async (v) => !!(await call('awaySettings', { [key]: Number(v) }));
-    return el;
-  };
-  const title = (text) => { const r = h('div', 'set-row'); r.append(h('div', 'set-text set-label set-sub', text)); return r; };
-  const out = [
-    title('Away mode'),
-    row('Alignment check remind after', '', minutes('alignRemindMin', away.alignRemindMin)),
-    row('Give up alignment and continue after', '', minutes('giveUpMin', away.giveUpMin)),
-    link('Away agent prompt', 'What the away agent is told to do for you while you are away', 'Edit', () => editAgentPrompt({ call, openModal })),
-  ];
+// The Slack app forward mode goes through (server/slack.mjs), the same on every server (the client keeps it and gives
+// it to each, client/main.mjs): its tokens are never shown, only whether they are set.
+function slackSection(slack, { call }) {
+  const out = [];
   const head = h('div', 'set-row');
   const copy = h('a', null, 'Copy the app manifest');
   copy.href = '#';
   copy.className = 'set-link';
   copy.onclick = async (ev) => {
     ev.preventDefault();
-    try { await navigator.clipboard.writeText(slack?.manifest || ''); copy.textContent = 'Copied'; } catch { copy.textContent = 'Could not copy'; }
+    try { await navigator.clipboard.writeText(slack.manifest || ''); copy.textContent = 'Copied'; } catch { copy.textContent = 'Could not copy'; }
     setTimeout(() => { copy.textContent = 'Copy the app manifest'; }, 1500);
   };
   head.append(h('div', 'set-text set-label set-sub', 'Slack'), copy);
@@ -237,10 +210,10 @@ function awaySection(away, slack, { row, link, call, openModal }) {
     out.push(r);
     return inp;
   };
-  const app = field('App token', 'awayApp', 'xapp-…', slack?.appToken);
-  const bot = field('Bot token', 'awayBot', 'xoxb-…', slack?.botToken);
-  const member = field('Your member ID', 'awayMember', 'U0123ABCD', false);
-  member.value = slack?.userId || '';
+  const app = field('App token', 'slackApp', 'xapp-…', slack.appToken);
+  const bot = field('Bot token', 'slackBot', 'xoxb-…', slack.botToken);
+  const member = field('Your member ID', 'slackMember', 'U0123ABCD', false);
+  member.value = slack.userId || '';
   const foot = h('div', 'set-row set-foot');
   const saved = h('span', 'set-saved');
   const save = h('button', 'primary', 'Save');
@@ -250,11 +223,11 @@ function awaySection(away, slack, { row, link, call, openModal }) {
     const body = {};
     if (app.value.trim()) body.appToken = app.value.trim();
     if (bot.value.trim()) body.botToken = bot.value.trim();
-    if (member.value.trim() && member.value.trim() !== (slack?.userId || '')) body.userId = member.value.trim();
+    if (member.value.trim() && member.value.trim() !== (slack.userId || '')) body.userId = member.value.trim();
     // (an empty field keeps what is saved: emptied, nothing is taken off; Disconnect does that)
-    if (!Object.keys(body).length) return note(member.value.trim() || !slack?.userId ? 'Nothing to save' : 'Nothing to save: Disconnect takes it off', 3000);
+    if (!Object.keys(body).length) return note(member.value.trim() || !slack.userId ? 'Nothing to save' : 'Nothing to save: Disconnect takes it off', 3000);
     save.disabled = true;
-    const r = await call('awaySlackSet', body); // (Slack is asked first: a token it refuses is said so, and not kept)
+    const r = await call('slackSet', body); // (Slack is asked first: a token it refuses is said so, and not kept)
     save.disabled = false;
     if (!r) return;
     slack = r;
@@ -268,11 +241,11 @@ function awaySection(away, slack, { row, link, call, openModal }) {
   const disconnect = h('button', null, 'Disconnect');
   disconnect.type = 'button';
   disconnect.title = 'Take the Slack tokens and member ID off';
-  disconnect.hidden = !(slack?.appToken || slack?.botToken || slack?.userId);
+  disconnect.hidden = !(slack.appToken || slack.botToken || slack.userId);
   disconnect.onclick = async () => {
     if (!await ask(null, { ok: 'Disconnect Slack' })) return;
     disconnect.disabled = true;
-    const r = await call('awaySlackClear');
+    const r = await call('slackClear');
     disconnect.disabled = false;
     if (!r) return;
     slack = r;
@@ -285,42 +258,4 @@ function awaySection(away, slack, { row, link, call, openModal }) {
   foot.append(saved, disconnect, save);
   out.push(foot);
   return out;
-}
-
-let promptDraft = null; // { text, over }: the away agent's prompt as edited and not saved, over the prompt it was read as
-// The away agent's prompt, as the UI skills' system prompt is edited. Saved, it is what the next agent starts with
-// (one running keeps its own); saved empty, the one it comes with is back.
-async function editAgentPrompt({ call, openModal }) {
-  let p = await call('awayAgentPrompt'); // { text, own } (after a save: as saved)
-  if (!p) return;
-  const body = openModal('Away agent prompt');
-  body.parentElement.style.width = 'min(760px, 100%)';
-  // (closed with edits not saved, Esc or a click beside it: they are kept, as the UI Skills page keeps its own, and
-  // the next opening goes on from them; one made over a prompt that has changed since is dropped)
-  const draft = promptDraft?.over === p.text ? promptDraft.text : null;
-  let value = draft ?? p.text, mode = 'edit';
-  const holder = h('div');
-  const draw = () => holder.replaceChildren(textArea({ value, mode, onMode: (m) => { mode = m; draw(); },
-    onInput: (v) => { value = v; promptDraft = v === p.text ? null : { text: v, over: p.text }; }, placeholder: 'Empty: the prompt it comes with' }));
-  draw();
-  const foot = h('div', 'set-row set-foot');
-  const saved = h('span', 'set-saved');
-  if (draft != null) saved.textContent = 'Not saved yet';
-  const save = h('button', 'primary', 'Save');
-  save.type = 'button';
-  save.onclick = async () => {
-    save.disabled = true;
-    // (the prompt it comes with, saved unchanged, is sent as empty: then each server uses its own, which an update may change)
-    const r = await call('awayAgentPromptSet', { text: !p.own && value.trim() === p.text.trim() ? '' : value });
-    save.disabled = false;
-    if (!r) return;
-    p = r;
-    value = r.text;
-    promptDraft = null;
-    draw();
-    saved.textContent = 'Saved: the next away agent starts with it';
-    setTimeout(() => { saved.textContent = ''; }, 2500);
-  };
-  foot.append(saved, save);
-  body.append(holder, foot);
 }

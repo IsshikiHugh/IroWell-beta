@@ -9,7 +9,7 @@ import { spawn, execFile, execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { listSkills, savePrompt, saveSkill, newSkill, skillFile, writeAtomic } from './skills.mjs';
-import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS, AWAY_KEYS } from '../server/shared.mjs';
+import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS } from '../server/shared.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(HERE, '..', 'server');
@@ -918,7 +918,7 @@ function onLine(c, l) {
     // How the user reaches this daemon: its sessions are told (skills/remote/prompt.md), and one of them
     // can then ask for a port (portRequest below). A daemon from before this ignores it.
     // `peers`: its sessions can read sessions on the other servers we are connected to (peersAsk below); `asks`:
-    // the user is asked first (allowPeer), and away settings go one way (awayFrom).
+    // the user is asked first (allowPeer), and Slack's settings go one way (slackFrom).
     c.pipe.write(JSON.stringify({ type: 'reach', remote: !c.local, ssh: c.host || '', ports: !c.local, peers: true, asks: true }) + '\n');
     // A new daemon's whole history comes after the reset: the pages hear it is up once it is in (the daemon
     // answers in order, so a ping's answer follows the last of it), not before, or they take the history
@@ -928,7 +928,7 @@ function onLine(c, l) {
     // Whose usage it has is asked again (it may be logged in to another account now), soon.
     accountOf.delete(c.id);
     syncUsageSoon();
-    awayInTurn(() => awayTo(c)).catch((e) => console.error('away settings:', e.message));
+    slackInTurn(() => slackTo(c)).catch((e) => console.error('Slack settings:', e.message));
   } else if (m.type === 'shutdown') { // the daemon is stopping (asked to, by us or by another client)
     c.stopped = true;
     console.log(`the server on ${c.host || 'this machine'} was stopped; Start server in the UI starts it again`);
@@ -1439,78 +1439,49 @@ async function peersAsk(c, { op, server, brief }) {
   throw new Error(`${name}: ${r.error}`);
 }
 
-// ---- away mode's settings, the same on every server ----
-// Its time limits, its Slack app (tokens: only this user reads the file) and its agent's prompt are kept here, and given
-// to each daemon when it says hello. A change made on one server's page (Settings) is kept as the page gave it, once
-// that daemon took it (it checked it: Slack's tokens are tried there), and given to every other one connected: what
-// that change was about only. What a daemon says it has is never kept or passed on, at hello or with a change (not even
-// right after the page's change), or anything running as the user on one server (writing its state files, or answering
-// on its socket) could give every server its own Slack app, user and agent prompt, and so answer their requests on
-// Slack; and a client that never had them (on another computer) would take them off every server with its first
-// change. (A daemon from before this answers neither command: it keeps its own.)
-const AWAY_SETS = new Set(['awaySettings', 'awaySlackSet', 'awaySlackClear', 'awayAgentPromptSet']);
-const awayFile = () => path.join(LOCAL_DIR, 'away-shared.json');
-function readAway() { try { return JSON.parse(fs.readFileSync(awayFile(), 'utf8')); } catch { return null; } }
-function keepAway(v) {
+// ---- Slack's settings, the same on every server ----
+// The user's Slack app (its tokens: only this user reads the file) is kept here, and given to each daemon when it says
+// hello. A change made on one server's page (Settings) is kept as the page gave it, once that daemon took it (it tried
+// the tokens), and given to every other one connected. What a daemon says it has is never kept or passed on, at hello or
+// with a change (not even right after the page's change), or anything running as the user on one server (writing its
+// state files, or answering on its socket) could give every server its own Slack app and user, and so answer their
+// requests on Slack; and a client that never had them (on another computer) would take them off every server with its
+// first change. (A daemon from before this answers neither command: it keeps its own.)
+const SLACK_KEYS = ['appToken', 'botToken', 'userId'];
+const slackFile = () => path.join(LOCAL_DIR, 'away-shared.json'); // { slack: the tokens, null: taken off, at: { slack: when, ms } } (named after away mode, which had it first)
+const readSlack = () => { try { return JSON.parse(fs.readFileSync(slackFile(), 'utf8')); } catch { return null; } };
+function keepSlack(slack, at) {
   fs.mkdirSync(LOCAL_DIR, { recursive: true });
-  fs.writeFileSync(awayFile(), JSON.stringify(v), { mode: 0o600 });
-  fs.chmodSync(awayFile(), 0o600);
+  fs.writeFileSync(slackFile(), JSON.stringify({ slack, at: { slack: at } }), { mode: 0o600 });
+  fs.chmodSync(slackFile(), 0o600);
 }
-// What page command `cmd` set, as the page gave it. Slack's tokens left out of it (unchanged) come from those kept
-// here; when this client has none of them, the change stays on that server (the others keep theirs).
-function awayPart(cmd, kept) {
-  if (cmd.type === 'awaySettings') return Object.fromEntries(['alignRemindMin', 'giveUpMin'].filter((k) => cmd[k] != null).map((k) => [k, Math.round(Number(cmd[k]))]));
-  if (cmd.type === 'awayAgentPromptSet') return { agentPrompt: String(cmd.text ?? '').trim() };
-  if (cmd.type === 'awaySlackClear') return { slack: null };
-  const slack = { ...kept?.slack };
-  for (const k of ['appToken', 'botToken', 'userId']) if (cmd[k] != null) slack[k] = String(cmd[k]).trim();
-  return slack.appToken && slack.botToken && slack.userId ? { slack } : {};
-}
-// Which copy is newer goes by when each setting was changed (`at`: { <key>: ms }; this client stamps a change by
-// its clock, a daemon keeps the stamps it is given, and stamps one made on it by its own): another computer's
-// client may have changed one on a server since this one kept its copy; pushing the older copy back at the next
-// hello would undo that, so that setting is left as it is there. (A daemon from before stamps were per setting, with
-// no `at`: `changedAt`, the last change of any. A daemon of now with no stamp for a setting never had it changed. A setting kept with no stamp of its own was kept by a client from before
-// then, which took what daemons said: it goes to none until the page sets it again.)
-const stampOf = (v, k) => (v?.at ? (Number.isFinite(v.at[k]) ? v.at[k] : 0) : Number.isFinite(v?.changedAt) ? v.changedAt : 0);
-const ownStamp = (kept, k) => (Number.isFinite(kept?.at?.[k]) ? kept.at[k] : 0);
-// (Slack taken off is said as such: a daemon takes `slack: null` as "no opinion", and keeps its tokens)
-const wire = (v) => (v.slack === null ? { ...v, slack: { clear: true } } : v);
-// The settings `part` of `kept`, as a daemon is given them.
-function awaySet(kept, keys) {
-  const at = Object.fromEntries(keys.map((k) => [k, ownStamp(kept, k)]));
-  return { type: 'awayConfigSet', ...wire(Object.fromEntries(keys.map((k) => [k, kept[k]]))), at, changedAt: Math.max(...Object.values(at)) };
-}
-// Page command `cmd` just changed settings on daemon `c`: kept, and given to the others, and to `c` again with this
-// client's stamps (so that every server's stamps are by one clock: this one's).
-async function awayFrom(c, cmd) {
-  const kept = readAway() || {};
-  const part = awayPart(cmd, kept);
-  const keys = Object.keys(part);
-  if (!keys.length) return;
-  if (cmd.type === 'awaySlackSet') {
-    // (only part of it given: the rest, kept here, may be older than what that server had; then the change stays
-    // there. The daemon's answer is only compared, never taken.)
-    const r = await request(c, { type: 'awayConfig' });
-    const there = r.error == null ? r.data?.slack : null;
-    if (!['appToken', 'botToken', 'userId'].every((k) => there?.[k] === part.slack[k])) return;
+// Page command `cmd` just changed them on daemon `c`: kept, and given to the others, and to `c` again with this
+// client's stamp (so that every server's stamp is by one clock: this one's).
+async function slackFrom(c, cmd) {
+  let slack = null;
+  if (cmd.type === 'slackSet') {
+    // (tokens left out of it, unchanged, come from those kept here. With none of them, or older ones than that server had,
+    // the change stays there: the daemon's answer is only compared, never taken.)
+    slack = { ...readSlack()?.slack };
+    for (const k of SLACK_KEYS) if (cmd[k] != null) slack[k] = String(cmd[k]).trim();
+    const r = await request(c, { type: 'slackConfig' });
+    if (!SLACK_KEYS.every((k) => slack[k] && r.data?.slack?.[k] === slack[k])) return;
   }
-  const now = Date.now(), next = { ...kept, ...part, at: { ...kept.at, ...Object.fromEntries(keys.map((k) => [k, now])) } };
-  keepAway(next);
-  for (const o of conns.values()) if (o.up && o.lastHello) request(o, awaySet(next, keys));
+  const at = Date.now();
+  keepSlack(slack, at);
+  for (const o of conns.values()) if (o.up && o.lastHello) request(o, { type: 'slackConfigSet', slack, at });
 }
-// A daemon said hello: it gets each setting kept (set from a page through this client) that is newer than its own.
-async function awayTo(c) {
-  const kept = readAway();
-  if (!kept) return;
-  const r = await request(c, { type: 'awayConfig' });
-  const d = r.error == null ? r.data : null;
-  const keys = AWAY_KEYS.filter((k) => ownStamp(kept, k) && !(d && stampOf(d, k) >= ownStamp(kept, k)));
-  if (keys.length) await request(c, awaySet(kept, keys));
+// A daemon said hello: it gets what is kept here (set from a page through this client), when that is newer than its
+// own: another computer's client may have changed it on a server since, and the older copy would undo that.
+async function slackTo(c) {
+  const kept = readSlack(), at = kept?.at?.slack;
+  if (!Number.isFinite(at)) return;
+  const r = await request(c, { type: 'slackConfig' });
+  if (r.error == null && !((r.data?.at || 0) >= at)) await request(c, { type: 'slackConfigSet', slack: kept.slack ?? null, at });
 }
 // One at a time (a change and a hello each read the copy kept here, and send from it): in the order they came.
-let awayChain = Promise.resolve();
-const awayInTurn = (fn) => { const p = awayChain.then(fn); awayChain = p.catch(() => {}); return p; };
+let slackChain = Promise.resolve();
+const slackInTurn = (fn) => { const p = slackChain.then(fn); slackChain = p.catch(() => {}); return p; };
 
 // ---- plan usage, evened out between machines ----
 // Every daemon samples its account's plan usage on its own clock, and each misses slots: asleep, off, or
@@ -2063,7 +2034,7 @@ function handle(req, res) {
         return res.writeHead(400).end();
       }
       const r = await request(c, cmd);
-      if (r.error == null && AWAY_SETS.has(cmd.type)) await awayInTurn(() => awayFrom(c, cmd)).catch((e) => console.error('away settings:', e.message)); // (before the answer: the page reads them again)
+      if (r.error == null && ['slackSet', 'slackClear'].includes(cmd.type)) await slackInTurn(() => slackFrom(c, cmd)).catch((e) => console.error('Slack settings:', e.message)); // (before the answer: the page reads them again)
       json(r.error != null ? { error: r.error } : { data: r.data });
     });
     return;

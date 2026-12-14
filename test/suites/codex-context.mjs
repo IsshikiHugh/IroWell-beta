@@ -27,12 +27,8 @@ try {
     [path.join(REPO, 'skills/session-context/sessions.mjs'), 'show', cid, '--last', '1'],
     { env: cleanEnv({ IRO_DIR: daemon.dir }) });
   check(stdout.includes('context fixture') && stdout.includes('Answer: context fixture'), 'session reader fetches native Codex history through the daemon');
-  const away = await ask('awayStart', { sessions: [cid] });
-  check(away.sessions[0]?.sid === sid && away.sessions[0]?.mode === 'default', 'Away watches Codex in its current collaboration mode');
-  await ask('awayStop');
-
   const user = 'U0USER0001';
-  await ask('awaySlackSet', { appToken: 'xapp-1-A0TEST-1234567890-abcdef', botToken: 'xoxb-1234567890-abcdefghij', userId: user });
+  await ask('slackSet', { appToken: 'xapp-1-A0TEST-1234567890-abcdef', botToken: 'xoxb-1234567890-abcdefghij', userId: user });
   const forward = await ask('forwardStart', { sid });
   check(forward.sessions[0]?.cid === cid, 'Slack forwarding selects a Codex session by native ID');
   const root = slack.posts().find(p => !p.thread_ts && p.text.includes('Forwarding since'));
