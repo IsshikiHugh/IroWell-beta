@@ -20,9 +20,9 @@ const exactly = (problems, ...patterns) => problems.length === patterns.length &
   const item = (kind, own) => ({ type: 'item', id: 'i', turn: 't', kind, phase: 'end', ...own });
   const tool = (name, own) => item('tool', { tool: name, name: 'X', ...own });
   const events = [
-    { type: 'turn.start', turn: 't', by: 'user' }, item('user', { text: 'hi' }), item('text', { text: 'hello', parent: 'p' }), item('thinking', {}),
+    { type: 'session', id: 'n' }, { type: 'turn.start', turn: 't', by: 'user' }, item('user', { text: 'hi' }), item('text', { text: 'hello', parent: 'p' }), item('thinking', {}),
     tool('command', { command: 'ls', describe: 'List files', exit: 0 }), tool('read', { path: '/a' }), tool('edit', { files: [{ path: '/a', how: 'change', diff: '@@' }] }),
-    tool('search', { query: 'x' }), tool('fetch', { url: 'https://example.com' }), tool('websearch', { query: 'x' }), tool('agent', { prompt: 'x' }),
+    tool('search', { query: 'x' }), tool('fetch', { url: 'https://example.com' }), tool('websearch', { query: 'x' }), tool('agent', { prompt: 'x', agent: 'explorer' }),
     tool('mcp', { server: 's', input: { a: 1 } }), tool('skill', { skill: 's' }), tool('other', { input: 'x' }),
     ...['text', 'thinking', 'output'].map((of) => ({ type: 'delta', item: 'i', of, text: 'x' })),
     { type: 'turn.end', turn: 't', how: 'done', tokens: { input: 1, output: 2 } },
@@ -38,6 +38,10 @@ const exactly = (problems, ...patterns) => problems.length === patterns.length &
   const wrong = events.map(eventProblem).filter(Boolean);
   const unseen = [...Object.keys(EVENTS).filter((t) => !events.some((e) => e.type === t)), ...TOOLS.filter((t) => !events.some((e) => e.tool === t))];
   check(!wrong.length && !unseen.length, `a sample of every event fits${wrong.length || unseen.length ? ': ' + [...wrong, ...unseen].join('; ') : ''}`);
+
+  // (a field of its own called like one that every event or item has would overwrite it)
+  const clash = Object.entries(EVENTS.item.shapes).filter(([, s]) => s.type?.$one?.[0] !== 'item' || s.id !== 'str' || s.turn !== 'str' || !s.kind?.$one || !s.phase?.$one || ['type', 'id', 'turn', 'kind', 'phase'].some((k) => `${k}?` in s)).map(([k]) => k);
+  check(!clash.length, `no item's own field is called like one that all have${clash.length ? `: ${clash.join(', ')}` : ''}`);
 
   // Features without an interface would be promises nobody can keep, and the other way round.
   const reached = new Set([...events.flatMap(featuresOf), ...Object.values(OPS).flatMap((o) => [...o.for, ...Object.values(o.uses)])]);
@@ -74,6 +78,7 @@ const exactly = (problems, ...patterns) => problems.length === patterns.length &
   check(!declarationProblems(less({})).length && !declarationProblems(less({ fork: no('can’t'), compact: todo('later') })).length, 'a complete declaration is taken');
   check(exactly(declarationProblems(less({ fork: undefined, compact: false, side: no(''), 'turn.send': no('can’t'), telepathy: true })), /^fork: not answered/, /^compact: answer/, /^side: answer/, /^turn\.send: .*without it/, /^telepathy: no such/),
     'one left open, without a reason, without a required feature or with an unknown one is not');
+  check(exactly(declarationProblems(less({ 'item.tool': no('x') })), /^item\.subagent: not without item\.tool/), 'nor one with a feature that needs a missing one');
   check(exactly(declarationProblems({ ...less({}), vendor: '', quirks: {}, create: 1 }), /^vendor: missing/, /^quirks: not in the contract/, /^create: not a function/), 'nor one with fields of its own');
   let threw = '';
   try { defineEngine(less({ fork: undefined })); } catch (e) { threw = e.message; }

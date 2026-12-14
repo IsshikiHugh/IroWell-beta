@@ -1,0 +1,344 @@
+// An engine without a model, for the tests: in this process, no network. It supports everything, and any feature can be
+// switched off, so the page's behaviour is tested without Claude or Codex, and a missing feature by leaving it out.
+//   fakeEngine({ id, label, without: ['fork', …] or { fork: 'why' }, script, pace })
+// What it answers is a list of steps, found by the first rule that matches the message: `script` (a list of rules, or
+// the path of a module with one as its default export, read afresh each turn), then the built-in ones (RULES). A rule is
+// { match: RegExp or (text, ctx) => bool, steps: [ … ] or (match, ctx) => [ … ] }. The steps (see STEP):
+//   { text }  { thinking }             said in pieces
+//   { tool: 'command', command, output, name?, ms?, ask?, failed?, steps? }   a card; ask: needs a yes first; steps: a subagent's
+//   { question: [ … ] }  { form: { … } }   asks, and goes on with { then: (answer) => [ steps ] }
+//   { wait: ms }  { event: { … } }     a pause; any event of the contract
+//   { task: 'text', ms? }              a background task that outlives the turn, and wakes the session when it is done
+//   { fail: 'why' }  { crash: 'why' }  the turn fails; the engine's side dies
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { FEATURES, OPS, accessValueProblem, featuresOf, no } from '../contract.mjs';
+import { defineEngine, supports } from '../registry.mjs';
+
+const MODELS = [
+  { id: 'large', label: 'Large', description: 'For hard work', context: 200000, efforts: ['low', 'medium', 'high', 'max'].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) })), effort: 'medium', cacheMs: 3600000 },
+  { id: 'small', label: 'Small', description: 'Fast', context: 100000, cacheMs: 300000 },
+];
+const ACCESS = { groups: [{ id: 'mode', label: 'Permissions', options: [
+  { id: 'ask', label: 'Ask', description: 'Asks before it changes anything', tone: 'ask', cycle: true },
+  { id: 'auto', label: 'Auto', description: 'Asks only when it has to', tone: 'auto', cycle: true },
+  { id: 'open', label: 'Everything', description: 'Never asks', tone: 'open', confirm: 'Let it do everything without asking?' },
+] }], default: { mode: 'ask' } };
+const COMMANDS = [{ name: 'review', kind: 'command', description: 'Review the changes' }, { name: 'sketch', kind: 'skill', path: '/skills/sketch/SKILL.md', description: 'Draw a sketch' }];
+const CHOICES = [{ id: 'yes', label: 'Allow', tone: 'allow' }, { id: 'always', label: 'Always allow', tone: 'always', scope: 'this session' }, { id: 'no', label: 'Deny', tone: 'deny' }];
+const TOOL_NAMES = { command: 'Shell', read: 'Read', edit: 'Edit', search: 'Search', fetch: 'Fetch', websearch: 'Web search', agent: 'Agent', mcp: 'MCP', skill: 'Skill', other: 'Tool' };
+
+const RULES = [
+  { match: /^Reply with just: ([^]+)/, steps: (m) => [{ text: m[1] }] },
+  { match: /^Think, then say ([^]+)/, steps: (m) => [{ thinking: 'Let me see. Yes.' }, { text: m[1] }] },
+  { match: /^Run (?:`([^`]+)`|(.+))$/, steps: (m) => [{ tool: 'command', command: m[1] || m[2], describe: 'Run it', output: 'one\ntwo\n', exit: 0 }, { text: 'It ran.' }] },
+  { match: /^Ask before (.+)/, steps: (m) => [{ tool: 'command', command: m[1], output: 'done\n', exit: 0, ask: `Run ${m[1]}?` }, { text: 'That was all.' }] },
+  { match: /^Change (\S+)/, steps: (m) => [{ tool: 'edit', files: [{ path: m[1], how: 'change', added: 1, removed: 1, diff: '@@ -1 +1 @@\n-old\n+new\n' }] }, { text: 'Changed.' }] },
+  { match: /^Ask me/, steps: () => [{ question: [{ id: 'colour', title: 'Colour', text: 'Which colour?', own: true, options: [{ id: 'red', label: 'Red' }, { id: 'blue', label: 'Blue', description: 'Like the sea' }] }],
+    then: (a) => [{ text: a.how === 'answered' && a.answers ? `You chose ${Object.values(a.answers).flat().join(', ')}.` : 'You skipped it.' }] }] },
+  { match: /^Use an agent/, steps: () => [{ tool: 'agent', prompt: 'Look around', describe: 'Look around', agent: 'explorer', output: 'All fine.', steps: [{ text: 'Looking.' }, { tool: 'read', path: '/etc/hosts', output: 'localhost' }] }, { text: 'The agent is done.' }] },
+  { match: /^Work for (\d+)/, steps: (m) => [{ text: 'Working.' }, { wait: Number(m[1]) }, { text: 'Finished.' }] },
+  { match: /^Leave (.+) running/, steps: (m) => [{ task: m[1] }, { text: 'It runs in the background.' }] },
+  { match: /^Fail/, steps: () => [{ text: 'Trying.' }, { fail: 'the model is overloaded' }] },
+  { match: /^Crash/, steps: () => [{ text: 'Trying.' }, { crash: 'the engine’s process ended' }] },
+  { match: /^Show a notice/, steps: () => [{ event: { type: 'notice', code: 'retry', level: 'warn', text: 'Overloaded; trying again' } }, { text: 'It worked the second time.' }] },
+  // (all the engine was given, for the tests that want to know whether it arrived)
+  { match: /^What were you given/, steps: (m, ctx) => [{ text: JSON.stringify({ instructions: ctx.instructions, skills: ctx.skills, env: ctx.env, notes: ctx.message.notes, images: (ctx.message.images || []).map((i) => i.type), named: ctx.message.skills, model: ctx.model, effort: ctx.effort, access: ctx.access }) }] },
+  { match: /^How many turns/, steps: (m, ctx) => [{ text: `${ctx.turns.length} before this one` }] },
+  { match: /./s, steps: () => [{ text: 'OK' }] },
+];
+
+const tokens = (text) => Math.max(1, Math.ceil(String(text).length / 4));
+const day = (at) => new Date(at).toISOString().slice(0, 10);
+
+export function fakeEngine({ id = 'fake-a', label = 'Fake A', vendor = 'Nobody', without = [], script = [], pace = 2 } = {}) {
+  const off = Array.isArray(without) ? Object.fromEntries(without.map((f) => [f, 'switched off'])) : { ...without };
+  for (const [f, { needs = [] }] of Object.entries(FEATURES)) { const n = needs.find((x) => off[x]); if (n) off[f] ||= off[n]; } // (what needs it goes too)
+  return defineEngine({
+    id, label, vendor,
+    supports: Object.fromEntries(Object.keys(FEATURES).map((f) => [f, off[f] ? no(off[f]) : true])),
+    create(host) { return create(host, (f) => supports(this, f), { script, pace }); },
+  });
+}
+
+function create(host, can, { script, pace }) {
+  fs.mkdirSync(host.home, { recursive: true });
+  const fileOf = (id) => path.join(host.home, `${path.basename(id)}.json`);
+  const load = (id) => { try { return JSON.parse(fs.readFileSync(fileOf(id), 'utf8')); } catch { throw new Error(`no conversation ${id}`); } };
+  const save = (c) => fs.writeFileSync(fileOf(c.id), JSON.stringify(c));
+  const all = () => fs.readdirSync(host.home).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(host.home, f), 'utf8')));
+  // What it isn't able to do is not left half done: only the operations of features it has.
+  const only = (scope, api) => Object.fromEntries(Object.entries(api).filter(([n]) => OPS[n].scope === scope && OPS[n].for.some(can)));
+
+  let installed = true;
+  let who = { signedIn: true, name: 'Test', email: 'test@example.com', plan: 'Pro', method: 'browser' };
+  let signing = null;
+  const servers = new Map([['files', { state: 'connected', tools: ['list', 'open'] }], ['tickets', { state: 'signin', why: 'not signed in' }]]);
+  const server = (name) => servers.get(name) || (() => { throw new Error(`no MCP server ${name}`); })();
+  const windows = () => [{ id: '5h', label: '5 hours', used: 20, resets: Date.now() + 3600000, minutes: 300 }, { id: 'week', label: 'Week', used: 45, resets: Date.now() + 86400000, minutes: 10080 }];
+  const signedIn = (next) => { who = next; if (can('account')) host.event(null, { type: 'account', account: who }); };
+  const live = new Map(); // native id -> the session that runs it
+
+  function open(c, { sid, instructions, skills, settings = {}, env = {} }) {
+    const S = {
+      sid, instructions, skills, env, access: ACCESS.default, effort: 'medium', model: 'large', ...settings,
+      c, get turns() { return c.turns; }, get cwd() { return c.cwd; }, run: null, asks: new Map(), tasks: [], timers: new Set(), over: false, allowed: new Set(),
+    };
+    // An event goes out only if the engine has the features for it; a subagent's steps stand among the others then.
+    const emit = (e) => {
+      if (S.over) return false;
+      if (e.parent && !can('item.subagent')) { const { parent, ...flat } = e; e = flat; }
+      if (e.type === 'ask' && e.item && !can('item.tool')) { const { item, ...rest } = e; e = rest; }
+      if (!featuresOf(e).every(can)) return false;
+      host.event(sid, e);
+      // Kept as it is read again: an item where it began, as it is now.
+      if (S.run && ['turn.start', 'item', 'turn.end', 'notice', 'ask', 'ask.done'].includes(e.type)) {
+        const { log } = S.run, kept = e.type === 'item' ? { ...e, phase: 'end' } : e, at = e.type === 'item' ? log.findIndex((x) => x.type === 'item' && x.id === e.id) : -1;
+        if (at < 0) log.push(kept); else log[at] = kept;
+        if (e.type !== 'item' || e.phase === 'end') save(c);
+      }
+      return true;
+    };
+    const used = () => 20000 + c.turns.length * 1500;
+    const max = () => MODELS.find((m) => m.id === S.model)?.context || 200000;
+    const own = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !['model', 'effort'].includes(k) || can('model.list')).filter(([k]) => k !== 'access' || can('access')));
+    const say = () => emit({ type: 'settings', settings: own({ model: S.model, ...(MODELS.find((m) => m.id === S.model)?.efforts ? { effort: S.effort } : {}), access: S.access }) });
+    const pause = (ms, signal) => new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      const t = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
+      const stop = () => { clearTimeout(t); reject(signal.reason); };
+      signal?.addEventListener('abort', stop, { once: true });
+    });
+
+    // ---- one turn ----
+    async function turn(by, message, steps) {
+      const abort = new AbortController();
+      const run = S.run = { turn: randomUUID(), log: [], abort, open: new Map(), out: 0, message };
+      c.turns.push({ turn: run.turn, events: run.log });
+      c.at = Date.now();
+      const t = run.turn;
+      let how = 'done', error, dead = '';
+      const item = (phase, i) => {
+        if (phase === 'end') run.open.delete(i.id); else run.open.set(i.id, i);
+        return emit({ type: 'item', turn: t, phase, at: Date.now(), ...i });
+      };
+      // Asked and not answered when the turn ends: the request is gone.
+      const ask = (a) => new Promise((resolve, reject) => {
+        const q = { type: 'ask', id: randomUUID(), turn: t, ...a };
+        if (!emit(q)) return resolve(null);
+        const gone = () => { S.asks.delete(q.id); emit({ type: 'ask.done', id: q.id, how: 'gone' }); reject(abort.signal.reason); };
+        S.asks.set(q.id, (answer) => { S.asks.delete(q.id); abort.signal.removeEventListener('abort', gone); emit({ type: 'ask.done', id: q.id, how: 'answered', ...answer }); resolve({ how: 'answered', ...answer }); });
+        abort.signal.addEventListener('abort', gone, { once: true });
+      });
+      const pieces = async (i, of, field, text) => {
+        for (const part of String(text).match(/[^]{1,12}/g) || []) {
+          i[field] = (i[field] || '') + part;
+          if (emit({ type: 'delta', item: i.id, of, text: part }) || of === 'text') await pause(pace, abort.signal);
+        }
+      };
+      async function play(list, parent) {
+        const inside = parent ? { parent } : {};
+        for (const s of list) {
+          if (abort.signal.aborted) throw abort.signal.reason;
+          if (s.text != null) {
+            const i = { id: randomUUID(), kind: 'text', text: '', ...inside };
+            item('start', i);
+            await pieces(i, 'text', 'text', s.text);
+            run.out += tokens(s.text);
+            item('end', i);
+          } else if (s.thinking != null) {
+            const i = { id: randomUUID(), kind: 'thinking', text: '', ...inside };
+            item('start', i);
+            await pieces(i, 'thinking', 'text', s.thinking);
+            item('end', i);
+          } else if (s.tool) {
+            const { ask: wants, ms = 0, steps: within, output, exit, failed, ...shown } = s;
+            const i = { id: randomUUID(), kind: 'tool', name: TOOL_NAMES[s.tool], ...shown, ...inside };
+            item('start', i);
+            const key = `${s.tool} ${s.command || ''}`;
+            if (wants && S.access.mode === 'ask' && !S.allowed.has(key)) {
+              const a = await ask({ kind: 'permission', item: i.id, text: wants === true ? `Use ${i.name}?` : wants, choices: CHOICES });
+              if (a?.choice === 'always') S.allowed.add(key);
+              if (a && !['yes', 'always'].includes(a.choice)) { item('end', { ...i, failed: true, ...(s.tool === 'edit' || s.tool === 'websearch' ? {} : { output: `Denied${a.reason ? `: ${a.reason}` : ''}` }) }); if (a.reason) await play([{ text: `Then: ${a.reason}` }], parent); continue; }
+            }
+            if (within) await play(within, i.id);
+            if (output != null) await pieces(i, 'output', 'output', output);
+            if (ms) await pause(ms, abort.signal);
+            item('end', { ...i, ...(exit != null ? { exit } : {}), ...(failed ? { failed: true } : {}) });
+          } else if (s.question || s.form) {
+            const a = await ask(s.question ? { kind: 'question', questions: s.question } : { kind: 'form', ...s.form });
+            await play(s.then?.(a || { how: 'gone' }) || [], parent);
+          } else if (s.wait != null) await pause(s.wait, abort.signal);
+          else if (s.event) emit({ ...(s.event.type === 'notice' ? { turn: t } : {}), ...s.event });
+          else if (s.task) background(s.task, s.ms);
+          else if (s.fail) throw new Error(s.fail);
+          else if (s.crash) { dead = s.crash; throw new Error(s.crash); }
+          else throw new Error(`the fake engine has no such step: ${JSON.stringify(s)}`);
+        }
+      }
+      emit({ type: 'turn.start', turn: t, by, at: Date.now() });
+      try {
+        if (message) item('end', { id: randomUUID(), kind: 'user', text: message.text, ...(message.images ? { images: message.images } : {}) });
+        await play(await steps());
+      } catch (e) {
+        if (abort.signal.aborted) how = 'interrupted'; else { how = 'failed'; error = e.message; }
+        for (const i of [...run.open.values()].reverse()) item('end', i.kind === 'tool' ? { ...i, failed: true } : i);
+      }
+      if (message) emit({ type: 'context', used: used(), max: max() });
+      if (can('usage.limits')) host.event(null, { type: 'limits', windows: windows() });
+      emit({ type: 'turn.end', turn: t, how, ...(error ? { error } : {}), tokens: { input: used(), output: run.out, cached: used() - 1500 }, cost: 0.01, at: Date.now() });
+      save(c);
+      S.run = null;
+      if (dead) { emit({ type: 'gone', why: dead }); end(); } else if (how === 'done' && message) emit({ type: 'suggestion', text: 'And now the tests', turn: t });
+    }
+    // Starts a turn and gives its id, as soon as it has one.
+    function begin(by, message, steps) {
+      if (S.over) throw new Error('the session has ended');
+      if (S.run) throw new Error('a turn is running');
+      const done = turn(by, message, steps), { turn: t } = S.run;
+      S.running = done;
+      return { turn: t };
+    }
+
+    // ---- background tasks ----
+    function background(text, ms = 60000) {
+      const task = { id: randomUUID(), text, kind: 'command', state: 'running', since: Date.now() };
+      S.tasks.push(task);
+      emit({ type: 'tasks', tasks: S.tasks.map((x) => ({ ...x })) });
+      const t = setTimeout(async () => {
+        S.timers.delete(t);
+        while (S.run) await S.running;
+        if (S.over || !settle(task.id, 'done')) return;
+        begin('report', null, () => [{ text: `${text} is done.` }]);
+      }, ms);
+      S.timers.add(t);
+    }
+    function settle(id, state) {
+      const task = S.tasks.find((x) => x.id === id && x.state === 'running');
+      if (!task) return false;
+      task.state = state;
+      return emit({ type: 'tasks', tasks: S.tasks.map((x) => ({ ...x })) }) || true;
+    }
+    function end() { S.over = true; live.delete(c.id); for (const t of S.timers) clearTimeout(t); }
+    async function interrupt() { S.run?.abort.abort(new Error('interrupted')); await S.running; }
+
+    live.set(c.id, S);
+    save(c);
+    emit({ type: 'session', id: c.id });
+    say();
+    return only('session', {
+      async send(message) {
+        const { model, effort, access, text } = message;
+        if (access) { const why = accessValueProblem(ACCESS, access); if (why) throw new Error(why); }
+        if (model && !MODELS.some((m) => m.id === model)) throw new Error(`no model ${model}`);
+        Object.assign(S, model ? { model } : {}, effort ? { effort } : {}, access ? { access } : {});
+        if (model || effort || access) say();
+        if (!c.title) { c.title = text.split('\n')[0].slice(0, 60) || 'New session'; emit({ type: 'title', text: c.title }); }
+        const ctx = { ...S, turns: c.turns.slice(), cwd: c.cwd, message };
+        return begin('user', message, async () => {
+          const rules = typeof script === 'string' ? (await import(`${pathToFileURL(script).href}?${Date.now()}`)).default : script;
+          for (const r of [...rules, ...RULES]) {
+            const m = typeof r.match === 'function' ? r.match(text, ctx) : r.match.exec(text);
+            if (m) return typeof r.steps === 'function' ? r.steps(m, ctx) : r.steps;
+          }
+          return [{ text: 'OK' }];
+        });
+      },
+      async setAccess({ access }) {
+        const why = accessValueProblem(ACCESS, access);
+        if (why) throw new Error(why);
+        S.access = access;
+        say();
+        return { from: 'now' };
+      },
+      interrupt,
+      async stop() { await interrupt(); end(); },
+      async answer({ id, ...answer }) { const a = S.asks.get(id); if (!a) throw new Error('that request is settled already'); a(answer); },
+      async compact({ text } = {}) {
+        begin('user', null, () => [{ wait: pace }, { event: { type: 'notice', code: 'compacted', level: 'info', text: text ? `Compacted, keeping ${text}` : 'Compacted' } }]);
+        await S.running;
+      },
+      async rewind({ to }) {
+        if (S.run) throw new Error('a turn is running');
+        const at = c.turns.findIndex((x) => x.turn === to);
+        if (at < 0) throw new Error(`no turn ${to}`);
+        c.turns.splice(at);
+        save(c);
+      },
+      async context() { const n = used(); return { used: n, max: max(), parts: [{ label: 'System prompt', tokens: 5000 }, { label: 'Messages', tokens: n - 5000 }] }; },
+      async side({ prompt, onText }) { const text = `On the side: ${prompt}`; for (const p of text.match(/[^]{1,12}/g)) { await pause(pace); onText?.(p); } return { text }; },
+      async stopTask({ id }) { if (!settle(id, 'stopped')) throw new Error('that task is over'); },
+    });
+  }
+
+  const fresh = (a, from = {}) => ({ id: randomUUID(), cwd: a.cwd, title: '', at: Date.now(), turns: [], ...from });
+  return only('engine', {
+    async runtime() { return installed ? { ok: true, version: '1.0.0', path: '/usr/bin/fake' } : { ok: false, why: 'not installed' }; },
+    async install() { installed = true; },
+    async account() { return who; },
+    async login({ method, id, answer }) {
+      if (!method && !id) return { methods: [{ id: 'browser', label: 'In the browser' }, { id: 'key', label: 'API key' }] };
+      if (method === 'browser') { signing = { id: randomUUID(), method }; return { id: signing.id, open: 'https://example.com/login', code: 'ABCD-1234', ask: { label: 'Code from the page' } }; }
+      if (method === 'key') { signing = { id: randomUUID(), method }; return { id: signing.id, ask: { label: 'API key', secret: true } }; }
+      if (!signing || id !== signing.id) throw new Error('that sign-in is over');
+      if (!answer || answer === 'wrong') throw new Error('that did not work; try again');
+      signedIn({ signedIn: true, name: 'Test', email: 'test@example.com', plan: 'Pro', method: signing.method });
+      signing = null;
+      return { done: true };
+    },
+    async loginCancel({ id }) { if (signing?.id === id) signing = null; },
+    async logout() { signedIn({ signedIn: false }); },
+    async limits() { return { windows: windows() }; },
+    async spend({ from, to = Infinity }) {
+      const rows = new Map();
+      for (const c of all()) for (const t of c.turns) for (const e of t.events) {
+        if (e.type !== 'turn.end' || e.at < from || e.at > to) continue;
+        const k = `${day(e.at)} ${c.cwd}`, r = rows.get(k) || { day: day(e.at), model: 'large', project: c.cwd, tokens: { input: 0, output: 0, cached: 0 }, cost: 0 };
+        for (const n of ['input', 'output', 'cached']) r.tokens[n] += e.tokens[n];
+        r.cost += e.cost;
+        rows.set(k, r);
+      }
+      return { rows: [...rows.values()] };
+    },
+    async models() { return { models: MODELS, default: 'large' }; },
+    async access() { return ACCESS; },
+    async mcp() { return { servers: [...servers].map(([name, s]) => ({ name, ...s })) }; },
+    async mcpSave({ name }) { servers.set(name, { state: 'connected', tools: [] }); },
+    async mcpRemove({ name }) { server(name); servers.delete(name); },
+    async mcpSwitch({ name, on }) { server(name).state = on ? 'connected' : 'off'; },
+    async mcpLogin({ name }) { Object.assign(server(name), { state: 'connected', tools: ['find'], why: undefined }); return { open: 'https://example.com/mcp' }; },
+    async mcpReconnect({ name }) { server(name).state = 'connected'; },
+    async commands() { return { commands: COMMANDS }; },
+    async history({ cwd, cursor, limit = 50 }) {
+      const list = all().filter((c) => c.turns.length && (!cwd || c.cwd === cwd)).sort((a, b) => b.at - a.at), from = Number(cursor || 0);
+      return { sessions: list.slice(from, from + limit).map((c) => ({ id: c.id, title: c.title, cwd: c.cwd, at: c.at, inUse: live.has(c.id) ? 'yes' : 'no' })), ...(list.length > from + limit ? { cursor: String(from + limit) } : {}) };
+    },
+    async read({ id }) { return { events: load(id).turns.flatMap((t) => t.events) }; },
+    async rename({ id, title }) { const c = live.get(id)?.c || load(id); c.title = title; save(c); },
+    async ownerOf({ env }) { return env.FAKE_SESSION ? { id: env.FAKE_SESSION } : {}; },
+    async agent({ prompt, tools = [], approve, signal }) {
+      const said = [];
+      for (const name of tools) {
+        if (signal?.aborted) throw new Error('stopped');
+        const ok = approve ? await approve({ name, input: { prompt } }) : true;
+        said.push(ok === true ? `used ${name}` : `could not use ${name}: ${ok}`);
+      }
+      return { text: [`About “${prompt}”`, ...said].join('; ') };
+    },
+    async start(a) { return open(fresh(a), a); },
+    async resume(a) {
+      if (live.has(a.id)) throw new Error('that conversation is open already');
+      const c = load(a.id);
+      // (a turn the engine died in has no end: it gets one)
+      for (const t of c.turns) if (t.events.length && t.events.at(-1).type !== 'turn.end') t.events.push({ type: 'turn.end', turn: t.turn, how: 'interrupted', tokens: { input: 0, output: 0 }, at: Date.now() });
+      return open(c, a);
+    },
+    async fork(a) {
+      const from = load(a.id), at = a.at ? from.turns.findIndex((t) => t.turn === a.at) : from.turns.length - 1;
+      if (at < 0 && a.at) throw new Error(`no turn ${a.at}`);
+      return open(fresh(a, { title: from.title, turns: from.turns.slice(0, at + 1) }), a);
+    },
+  });
+}

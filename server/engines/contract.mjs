@@ -2,13 +2,14 @@
 // from engine to engine. A difference that is not here is not allowed. It says:
 //   FEATURES  what an engine may or may not support, and what the page does without it
 //   OPS       what IroWell asks of an engine
-//   EVENTS    what an engine reports
+//   EVENTS    what an engine reports (in what order: order.mjs)
+//   HOST      what IroWell gives an engine
 //   ACCESS    the permissions control: one field, with any number of parallel groups of options
 // An engine answers every feature (server/engines/<id>/support.mjs, checked by registry.mjs); docs/engines.md is made
 // from the answers. A feature is supported whole or not at all. What an engine may leave out without the page doing
 // anything else (a command's description, its output while it runs) is no feature but a field with a `?`: shown when it
-// is there. What IroWell can do by itself for every engine (output styles, defaults, skills) is not here. Nothing is imported here, so the
-// page can load this file too.
+// is there. What IroWell can do by itself for every engine (output styles, defaults, skills) is not here.
+// Nothing is imported here, so the page can load this file too.
 // (The daemon and the page don't read this list yet: they move over to it engine by engine.)
 
 // ---- answers -------------------------------------------------------------------------------------------------
@@ -36,7 +37,8 @@ export const AREAS = {
   helper: 'Background helpers',
 };
 const need = (shows) => ({ area: 'core', shows, required: true });
-const may = (area, shows, how, text = '') => ({ area, shows, without: { how, text } });
+// (needs: features it makes no sense without: an engine has both, or not this one)
+const may = (area, shows, how, text = '', needs = []) => ({ area, shows, without: { how, text }, needs });
 export const FEATURES = {
   'runtime': need('Whether the engine is installed, its version and path, or why it can’t run'),
   'session.start': need('Start a conversation, with IroWell’s system prompt (message format, output style) and skills'),
@@ -53,10 +55,10 @@ export const FEATURES = {
   'usage.spend': may('account', 'Tokens and cost on the Usage page', 'grey'),
 
   'model.list': may('config', 'Models and their effort levels', 'grey', 'shows the current model’s name'),
-  'model.switch': may('config', 'A message can go to another model or effort than the last one', 'grey'),
+  'model.switch': may('config', 'A message can go to another model or effort than the last one', 'grey', '', ['model.list']),
   'access': may('config', 'Permissions control and ⇧Tab', 'grey'),
   'mcp.status': may('config', 'MCP servers: state, tools, what went wrong', 'grey'),
-  'mcp.manage': may('config', 'MCP servers: add, change, remove, switch on and off, sign in, reconnect', 'grey'),
+  'mcp.manage': may('config', 'MCP servers: add, change, remove, switch on and off, sign in, reconnect', 'grey', '', ['mcp.status']),
 
   'fork': may('session', '/branch, and Branch from here', 'grey'),
   'rewind': may('session', 'Rewind to here (the conversation; files stay as they are)', 'grey'),
@@ -69,7 +71,7 @@ export const FEATURES = {
   'stream.text': may('content', 'The reply appears as it is written', 'fallback', 'it appears in one piece'),
   'item.thinking': may('content', 'Thinking steps', 'absent'),
   'item.tool': may('content', 'Tool cards, diffs of changed files, “Changed N files”', 'absent'),
-  'item.subagent': may('content', 'A subagent’s steps inside its card', 'fallback', 'in one flat list'),
+  'item.subagent': may('content', 'A subagent’s steps inside its card', 'fallback', 'in one flat list', ['item.tool']),
   'notice': may('content', 'What a hook said, the API being retried, actions refused without asking you', 'absent'),
 
   'ask.permission': may('asks', 'Approval card, with the engine’s own choices and what to do instead', 'note', '“doesn’t ask while it runs; the permissions control decides”'),
@@ -176,7 +178,7 @@ const TOOL = {
   search: { query: 'str', 'path?': 'str', 'output?': 'str' },
   fetch: { url: 'str', 'output?': 'str' },
   websearch: { query: 'str', 'links?': list({ url: 'str', 'title?': 'str' }) },
-  agent: { prompt: 'str', 'describe?': 'str', 'type?': 'str', 'model?': 'str', 'output?': 'str' },
+  agent: { prompt: 'str', 'describe?': 'str', 'agent?': 'str', 'model?': 'str', 'output?': 'str' },
   mcp: { server: 'str', 'input?': 'any', 'output?': 'str' },
   skill: { skill: 'str', 'input?': 'str', 'output?': 'str' },
   other: { 'input?': 'any', 'output?': 'str' },
@@ -209,6 +211,8 @@ const WINDOW = { id: 'str', label: 'str', used: 'num', 'resets?': 'num', 'minute
 const ACCOUNT = { signedIn: 'bool', 'name?': 'str', 'email?': 'str', 'plan?': 'str', 'method?': 'str', 'provider?': 'str' };
 const SETTINGS = { 'model?': 'str', 'effort?': 'str', 'access?': ACCESS_VALUE };
 export const EVENTS = {
+  // The engine's own id for the session, as soon as it has one: what resume, fork and read take.
+  'session': { shape: { type: one('session'), id: 'str' } },
   'turn.start': { shape: { type: one('turn.start'), turn: 'str', by: one('user', 'report', 'self'), 'at?': 'num' } },
   'item': { by: (e) => (e.kind === 'tool' ? `tool:${e.tool}` : e.kind), shapes: itemShapes },
   // Shown as it comes, never logged: the item's last event has the whole text.
@@ -224,7 +228,7 @@ export const EVENTS = {
   'settings': { shape: { type: one('settings'), settings: SETTINGS } },
   'title': { shape: { type: one('title'), text: 'str' } },
   'suggestion': { shape: { type: one('suggestion'), text: 'str', 'turn?': 'str' } },
-  'gone': { shape: { type: one('gone'), why: 'str' } }, // the engine's side of the session has ended
+  'gone': { shape: { type: one('gone'), why: 'str' } }, // the engine's side of the session has ended, unasked (not after stop)
 };
 export function eventProblem(e) {
   const def = Object.hasOwn(EVENTS, e?.type) ? EVENTS[e.type] : null;
@@ -235,7 +239,7 @@ export function eventProblem(e) {
 }
 // The features an event is part of: an engine may report it only if it supports them all.
 const USES = {
-  'turn.start': () => [], 'title': () => [], 'settings': () => [], 'gone': () => [],
+  'session': () => [], 'turn.start': () => [], 'title': () => [], 'settings': () => [], 'gone': () => [],
   'item': (e) => [...({ user: [], text: ['item.text'], thinking: ['item.thinking'], tool: ['item.tool'] }[e.kind] || []), ...(e.parent ? ['item.subagent'] : [])],
   'delta': (e) => [{ text: 'stream.text', thinking: 'item.thinking', output: 'item.tool' }[e.of]],
   'turn.end': () => ['turn.end'],
@@ -246,6 +250,17 @@ const USES = {
   'limits': () => ['usage.limits'], 'account': () => ['account'], 'suggestion': () => ['suggest'],
 };
 export const featuresOf = (e) => USES[e.type](e);
+
+// ---- what an engine is given ----------------------------------------------------------------------------------
+// The argument of `create(host)`. Events go to the session they are about, by the `sid` it was started with (none: the
+// account's own, limits and account). What one session can't do though the engine can (a conversation in an old format…)
+// is narrowed, never widened.
+export const HOST = {
+  event: '(sid, event) an event of EVENTS',
+  narrow: '(sid, feature, why) this session lacks an optional feature its engine has; why null: it has it again',
+  log: '(text) a line for the log',
+  home: 'a folder of the engine’s own, kept between runs',
+};
 
 // ---- what is asked of an engine ------------------------------------------------------------------------------
 // An operation exists if and only if the engine supports one of the features in `for`. `uses`: an argument that is
@@ -280,20 +295,21 @@ export const OPS = {
   commands: op('engine', ['input.commands'], { 'cwd?': 'str', 'id?': 'str' }, { commands: list({ name: 'str', kind: one('command', 'skill'), 'path?': 'str', 'description?': 'str', 'args?': 'str' }) }),
   history: op('engine', ['history'], { 'cwd?': 'str', 'cursor?': 'str', 'limit?': 'num' },
     { sessions: list({ id: 'str', title: 'str', cwd: 'str', at: 'num', 'branch?': 'str', 'inUse?': one('yes', 'no', 'unknown') }), 'cursor?': 'str' }),
-  read: op('engine', ['history'], { id: 'str', 'cwd?': 'str' }, { events: list('any') }), // (each one of EVENTS)
+  read: op('engine', ['history'], { id: 'str', 'cwd?': 'str' }, { events: list('any') }), // (EVENTS, in the order things began: each item once, as it ended, no deltas; a request with how it was settled)
   rename: op('engine', ['history'], { id: 'str', title: 'str', 'cwd?': 'str' }, DONE),
   ownerOf: op('engine', ['tasks'], { env: map('str') }, { 'id?': 'str' }), // (the native id a process's environment names)
-  agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', tools: 'any', approve: 'any', 'system?': 'str' }, HANDLE), // (no tools: one question, one answer)
+  agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', 'tools?': list('str'), 'approve?': 'any', 'system?': 'str', 'signal?': 'any' }, { text: 'str' }), // (approve: asked before each tool, ({ name, input }) → true, or why not; no tools: one question, one answer)
   start: op('engine', ['session.start'], SESSION, HANDLE),
   resume: op('engine', ['session.resume'], { ...SESSION, id: 'str' }, HANDLE),
   fork: op('engine', ['fork'], { ...SESSION, id: 'str', 'at?': 'str' }, HANDLE), // (at: the last turn it keeps; none: all of them)
 
-  // A message is put together whole: the text, and all that goes with it.
+  // A message is put together whole: the text, and all that goes with it. It is sent only while no turn runs (IroWell
+  // keeps the queue). Its turn begins with it, as the `user` item: the text alone, without the notes.
   send: op('session', ['turn.send'], { text: 'str', 'notes?': list('str'), 'images?': list(IMAGE), 'skills?': list({ name: 'str', path: 'str' }), 'model?': 'str', 'effort?': 'str', 'access?': ACCESS_VALUE }, { turn: 'str' },
     { images: 'input.images', skills: 'input.commands', model: 'model.switch', effort: 'model.switch', access: 'access' }),
   setAccess: op('session', ['access'], { access: ACCESS_VALUE }, { from: one('now', 'next') }), // (while a turn runs; next: it holds from the next message)
   interrupt: op('session', ['turn.interrupt'], {}, DONE),
-  stop: op('session', ['session.stop'], {}, DONE),
+  stop: op('session', ['session.stop'], {}, DONE), // (a running turn ends first, interrupted; nothing is reported after it)
   // (reason: what to do instead; an engine whose answers have no room for it sends it as the next message)
   answer: op('session', ['ask.permission', 'ask.question'], { id: 'str', 'choice?': 'str', 'answers?': map(list('str')), 'reason?': 'str' }, DONE),
   compact: op('session', ['compact'], { 'text?': 'str' }, DONE),
