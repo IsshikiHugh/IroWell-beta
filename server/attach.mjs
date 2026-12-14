@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const DIR = process.env.IRO_DIR || path.join(os.homedir(), '.iro-coding');
+const DIR = process.env.IRO_DIR || process.env.IRO_ROOT || path.join(os.homedir(), '.iro-coding'); // (IRO_ROOT: client/root.mjs)
 const SOCK = path.join(DIR, 'daemon.sock');
 // Only this user enters the state folder (as shared.mjs's privateDir: this file runs without the rest of server/).
 try { fs.mkdirSync(DIR, { recursive: true, mode: 0o700 }); if ((fs.statSync(DIR).mode & 0o077) !== 0) fs.chmodSync(DIR, 0o700); } catch {}
@@ -54,7 +54,7 @@ function connect(triesLeft, started) {
       process.exit(1);
     }
     if (triesLeft <= 0) {
-      process.stderr.write(`attach: cannot reach daemon (${e.code}); see ~/.iro-coding/daemon.log\n`);
+      process.stderr.write(`attach: cannot reach daemon (${e.code}); see ${path.join(DIR, 'daemon.log')}\n`);
       process.exit(1);
     }
     if (!started) startDaemon();

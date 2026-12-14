@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-const IRO_DIR = process.env.IRO_DIR || path.join(os.homedir(), '.iro-coding');
+const IRO_DIR = process.env.IRO_DIR || process.env.IRO_ROOT || path.join(os.homedir(), '.iro-coding');
 const SELF = process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_THREAD_ID || '';
 
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };

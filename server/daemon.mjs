@@ -26,7 +26,8 @@ import { machine } from './machine.mjs';
 
 // Set once the daemon listens. Until then an error nobody caught ends it (see process.on('uncaughtException')).
 let startedUp = false;
-const DIR = process.env.IRO_DIR || path.join(os.homedir(), '.iro-coding');
+// IRO_ROOT: this machine's folder, when several share ~/.iro-coding (client/root.mjs finds it, and hands it on)
+const DIR = process.env.IRO_DIR || process.env.IRO_ROOT || path.join(os.homedir(), '.iro-coding');
 const SOCK = path.join(DIR, 'daemon.sock');
 const BOOT = randomUUID(); // lets clients notice a daemon restart
 // The node this daemon runs on is on PATH, for the npm it asks (checkSdk) and for what sessions run
@@ -3075,8 +3076,10 @@ const usageOf = (engine = 'claude') => usages.get(engine) || (() => { throw new 
 // What every engine but Claude gives client.mjs in a dump, by engine.
 const others = async (give) => Object.fromEntries(await Promise.all([...usages].filter(([id]) => id !== 'claude').map(async ([id, u]) => [id, await give(u)])));
 // client.mjs collects these totals from every machine it connects to and keeps them all on the computer
-// it runs on (costDump), under each machine's id: a daemon only ever counts its own machine.
-const MACHINE_FILE = path.join(DIR, 'machine');
+// it runs on (costDump), under each machine's id: a daemon only ever counts its own machine. Machines that share
+// a home (client/root.mjs) read the same transcripts, so they give one id, or their work would count once for each.
+const SHARED_DIR = path.join(DIR, '..', '..');
+const MACHINE_FILE = path.join(path.basename(path.dirname(DIR)) === 'hosts' && fs.existsSync(path.join(SHARED_DIR, 'host')) ? SHARED_DIR : DIR, 'machine');
 let MACHINE = '';
 try { MACHINE = fs.readFileSync(MACHINE_FILE, 'utf8').trim(); } catch {}
 if (!MACHINE) { MACHINE = randomUUID(); try { fs.writeFileSync(MACHINE_FILE, MACHINE + '\n'); } catch {} }
@@ -4712,7 +4715,7 @@ setInterval(() => {
 const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'peersCli', 'peersReply', 'sessionFetch', 'uiPrompt', 'progressCli', 'workplaceCli', 'testAsk', 'testEmit', 'slackConfig', 'slackConfigSet']);
 function serve(c) {
   if (c.destroyed) return;
-  reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), sdk: SDK, auth: AUTH, user: USER_NAME, release: RELEASE,
+  reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), dir: DIR, sdk: SDK, auth: AUTH, user: USER_NAME, release: RELEASE,
     engines: ['claude', 'codex'],
     usageSync: true, // (a client from before 2026-10-18 carries usage only to a daemon that says this)
     usageEngines: [...usages.keys()], // (whose usage it can be asked for: an older daemon answers with Claude's, whoever is asked about)

@@ -4,7 +4,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-const SOCK = path.join(process.env.IRO_DIR || path.join(os.homedir(), '.iro-coding'), 'daemon.sock');
+const SOCK = path.join(process.env.IRO_DIR || process.env.IRO_ROOT || path.join(os.homedir(), '.iro-coding'), 'daemon.sock');
 
 export const fail = (text) => { console.error(text); process.exit(1); };
 

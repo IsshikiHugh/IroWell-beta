@@ -547,10 +547,10 @@ export async function tempDaemon(env = {}, prefix = 'iro-d-', seed = null) {
 // A stand-in ssh host for `--host <name>` (test/fakebin/ssh runs its commands on this machine, as sshd would):
 // { home, dir, env }. Its home is a fresh folder of the run (keep `name` short: the sockets in <home>/.iro-coding,
 // its daemon's state `dir`, allow ~100 bytes of path); `installed`: IroWell is there (the checkout's attach.mjs).
-// Its login shell ignores -l (a login profile would rebuild PATH without the stubs) and sets `shellEnv` there only
+// (`home`: another folder than one of the run's.) Its login shell ignores -l (a login profile would rebuild PATH without the stubs) and sets `shellEnv` there only
 // ('' unsets; IRO_DIR is always unset). `env`: the client's environment for it (`bin` first on PATH, then `extra`).
-export function fakeHost(name, { installed = true, bin = [], shellEnv = {}, extra = {} } = {}) {
-  const home = path.join(outDir(), name), dir = path.join(home, '.iro-coding'), sh = path.join(outDir(), `${name}-sh`);
+export function fakeHost(name, { home = path.join(outDir(), name), installed = true, bin = [], shellEnv = {}, extra = {} } = {}) {
+  const dir = path.join(home, '.iro-coding'), sh = path.join(outDir(), `${name}-sh`);
   fs.rmSync(home, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   if (installed) fs.symlinkSync(path.join(REPO, 'server', 'attach.mjs'), path.join(dir, 'attach.mjs'));

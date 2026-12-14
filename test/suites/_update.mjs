@@ -10,8 +10,9 @@ import { REPO, PORT, browserPath, answerDialogs, onFail, outDir, check, until, f
 export const RECONNECT = 'Reconnect to update';
 
 // The rig for host `name` (short: see fakeHost); `installed`: IroWell is on it already (else the client installs
-// it by itself on the first start); `env`: more for the client.
-export async function updateRig(name, { installed = false, env: extra = {} } = {}) {
+// it by itself on the first start); `env`: more for the client; `home`: its home (fakeHost's), `sub`: where in
+// ~/.iro-coding its own folder is.
+export async function updateRig(name, { installed = false, env: extra = {}, home, sub = '' } = {}) {
   const BIN = workDir(`${name}-bin`);
   // npm: logs its arguments and lends a release the checkout's packages. Switches (files): it fails while `fail`
   // exists, fetching @latest fails while `latestFail` does, and the release it installs has a daemon that dies on
@@ -45,9 +46,9 @@ exit 0
   fs.cpSync(path.join(REPO, 'skills'), SKILLS, { recursive: true });
   const LINGER = path.join(BIN, 'ssh-linger'); // see test/fakebin/ssh
   // (IRO_SKILLS_DIR is the client's only: a release has its own skills/)
-  const host = fakeHost(name, { installed, bin: [BIN], shellEnv: { IRO_SKILLS_DIR: '' },
+  const host = fakeHost(name, { home, installed, bin: [BIN], shellEnv: { IRO_SKILLS_DIR: '' },
     extra: { IRO_SKILLS_DIR: SKILLS, IRO_AUTO_UPDATE_MS: '500', IRO_UPDATE_RETRY_MS: '2000', FAKE_SSH_LINGER: LINGER, ...extra } });
-  const RDIR = host.dir;
+  const RDIR = path.join(host.dir, sub);
 
   const daemonPat = `${RDIR}/.*daemon[.]mjs`; // every release's daemon
   const pid = () => { try { return execSync(`pgrep -f "${daemonPat}"`).toString().trim(); } catch { return ''; } };
@@ -77,7 +78,7 @@ exit 0
   const label = () => page.evaluate(() => document.getElementById('updateServer')?.textContent || '').catch(() => '');
   const reason = () => page.evaluate(() => document.getElementById('updateServer')?.title || '').catch(() => '');
 
-  const r = { RDIR, SKILLS, LINGER, flag, env: host.env, page, browser, errors, button, up, client: null,
+  const r = { RDIR, BIN, SKILLS, LINGER, flag, env: host.env, page, browser, errors, button, up, client: null,
     pid, one, args, current, newest, retiring, npmCalls, npmReset, installs, newer, note, label, reason, killDaemons };
   // The client (`extra`: more for its environment), and the page on it (not waiting for the connection).
   r.start = async (more = {}) => {

@@ -9,11 +9,12 @@ import { spawn, execFile, execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { listSkills, savePrompt, saveSkill, newSkill, skillFile, writeAtomic } from './skills.mjs';
+import { onHost, ownRoot, shq } from './root.mjs';
 import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS } from '../server/shared.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(HERE, '..', 'server');
-const REMOTE_DIR = '.iro-coding'; // relative to the remote $HOME
+const STATE_DIR = '.iro-coding'; // relative to $HOME (a machine that shares its home: see root.mjs)
 // What Claude is told about the web UI (the system prompt and the irowell skills): a release gets a copy
 // next to daemon.mjs.
 const SKILLS_DIR = process.env.IRO_SKILLS_DIR || path.join(HERE, '..', 'skills'); // (another folder: the tests)
@@ -271,15 +272,12 @@ const flag = (name, dflt) => {
 const host = flag('host') || null;
 const local = !host && argv.includes('--local');
 const port = Number(flag('port', 4777));
-// `s` as one word for a shell on the server, nothing in it expanded: as it is when nothing in it needs
-// quotes, else single-quoted ('"'"' for a quote rather than '\'': fish reads a backslash inside single quotes too).
-const shq = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'"'"'`)}'`);
 // --remote-node as a word of a command on the server: a path with spaces or quotes stays one, and a
 // leading ~/ is still the server's home.
 const remoteNode = ((n) => (n.startsWith('~/') ? `~/${shq(n.slice(2))}` : shq(n)))(flag('remote-node', 'node'));
 // The ssh command that runs attach.mjs on the host (exit NOT_INSTALLED when there is none). The part
-// for the login shell is quoted once more: the shell ssh runs it with reads it first.
-const attachCmd = (args = '') => `test -f ~/${REMOTE_DIR}/attach.mjs || exit ${NOT_INSTALLED}; exec "$SHELL" -lc ${shq(`cd ~/${REMOTE_DIR} && exec ${remoteNode} attach.mjs${args}`)}`;
+// for the login shell is quoted once more: the sh around it reads it first.
+const attachCmd = (args = '') => onHost(`test -f "$IRO_ROOT/attach.mjs" || exit ${NOT_INSTALLED}; exec "$SHELL" -lc ${shq(`cd "$IRO_ROOT" && exec ${remoteNode} attach.mjs${args}`)}`);
 // A line of a daemon's as the object it is, or null. Text a login profile prints without a newline (a
 // terminal title, a printf in .bash_profile) comes glued to the front of the daemon's first line, the
 // hello: such a line is read from its first `{"`.
@@ -319,9 +317,10 @@ if (!Number.isInteger(port) || (argv.includes('--stop') && !host && !local)) {
   process.exit(1);
 }
 
-// Local: the daemon runs from this checkout and keeps its state in ~/.iro-coding of this machine.
+// Local: the daemon runs from this checkout and keeps its state in this machine's ~/.iro-coding (see root.mjs).
 // The client talks to its socket directly (no attach.mjs in between) and starts it when none runs.
-const LOCAL_DIR = process.env.IRO_DIR || path.join(os.homedir(), REMOTE_DIR);
+const LOCAL_DIR = process.env.IRO_DIR || ownRoot(path.join(os.homedir(), STATE_DIR));
+process.env.IRO_ROOT = LOCAL_DIR; // (for the daemon it starts)
 const LOCAL_SOCK = path.join(LOCAL_DIR, 'daemon.sock');
 try { privateDir(LOCAL_DIR); } catch (e) { console.error(`could not make ${LOCAL_DIR} private: ${e.message}`); } // (see server/shared.mjs)
 // A laptop is not a server: on the first local start, config.json gets the local defaults (the daemon
@@ -438,7 +437,7 @@ function run(cmd, args, opts = {}) {
     p.on('close', (code) => (code === 0 ? resolve(out) : reject(Object.assign(new Error(`${cmd} failed (exit ${code})${out.trim() ? ': ' + whyLine(out) : ''}`), { output: out }))));
   });
 }
-// Copies the folder `from` into `dir` on a host (relative to its home; `ssh`: the ssh arguments up to the
+// Copies the folder `from` into `dir` on a host (in its IroWell folder; `ssh`: the ssh arguments up to the
 // host) as a tar stream through ssh. Not scp: its sftp breaks on a host whose login shell prints something
 // as it starts ("Received message too long"), and such a host would never get an install or an update.
 // Rejects as `run` does, with what both sides said on stderr as its output.
@@ -446,7 +445,7 @@ function run(cmd, args, opts = {}) {
 function tarTo(from, ssh, dir) {
   return new Promise((resolve, reject) => {
     const tar = spawn('tar', ['-c', '-f', '-', ...(process.platform === 'darwin' ? ['--no-xattrs'] : []), '-C', from, '.'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
-    const remote = spawn('ssh', [...ssh, `umask 077 && mkdir -p ${dir} && tar -x -f - -C ${dir}`], { stdio: ['pipe', 'ignore', 'pipe'] });
+    const remote = spawn('ssh', [...ssh, onHost(`umask 077 && mkdir -p "$IRO_ROOT/${dir}" && tar -x -f - -C "$IRO_ROOT/${dir}"`)], { stdio: ['pipe', 'ignore', 'pipe'] });
     const err = { tar: '', ssh: '' }, codes = {};
     let left = 2;
     const done = (name, code) => {
@@ -524,11 +523,11 @@ await ensurePackages(HERE);
 async function install(c) {
   const { host } = c, opts = [...SSH_OPTS, ...viaForwards(c)];
   const rel = `r${Date.now()}`;
-  const dir = `${REMOTE_DIR}/releases/${rel}`;
+  const dir = `releases/${rel}`; // (in the host's IroWell folder)
   // A full disk says so: its error is one line of many, and not always the last.
   const why = (e) => {
     const l = String(e.output || '').split('\n').find((x) => /Disk quota exceeded|No space left on device|EDQUOT|ENOSPC/.test(x));
-    return l ? new Error(`the disk is full on ${host} (${/quota|EDQUOT/i.test(l) ? 'Disk quota exceeded' : 'No space left on device'}): an update needs about 350 MB free in ~/${REMOTE_DIR}`) : e;
+    return l ? new Error(`the disk is full on ${host} (${/quota|EDQUOT/i.test(l) ? 'Disk quota exceeded' : 'No space left on device'}): an update needs about 350 MB free in ~/${STATE_DIR}`) : e;
   };
   // The release's files are put together in a scratch folder (skills/ under that name, wherever
   // SKILLS_DIR is; no editor litter) and sent as one tar stream: from the last commit, or the files as
@@ -555,14 +554,14 @@ async function install(c) {
     await checkParses(stage);
     await tarTo(stage, [...opts, host], dir);
   } catch (e) {
-    run('ssh', [...opts, host, `rm -rf ${dir}`]).catch(() => {}); // (install.sh removes it once it runs)
+    run('ssh', [...opts, host, onHost(`rm -rf "$IRO_ROOT/${dir}"`)]).catch(() => {}); // (install.sh removes it once it runs)
     throw why(e);
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
   }
   // Login shell so node/npm from the user's profile are on PATH; the script itself is plain sh.
   // IRO_NODE: the node that will run the daemon (--remote-node), which install.sh checks first.
-  const out = await run('ssh', [...opts, host, `exec "$SHELL" -lc ${shq(`IRO_NODE=${remoteNode} sh ~/${dir}/install.sh`)}`]).catch((e) => { throw why(e); });
+  const out = await run('ssh', [...opts, host, onHost(`exec "$SHELL" -lc ${shq(`IRO_NODE=${remoteNode} sh "$IRO_ROOT/${dir}/install.sh"`)}`)]).catch((e) => { throw why(e); });
   return { rel, sdkError: sdkFetchError(out) };
 }
 // install.sh goes on with the pinned Agent SDK when it can't fetch the newest one; say why.
@@ -606,13 +605,14 @@ async function switchOver(c, rel) {
   // (`early`: nothing was asked of the server yet, so the release prepared is still good for the next click)
   if (!await waitFor(() => c.up && c.lastHello, 15000)) throw Object.assign(new Error('Not connected to the server'), { early: true });
   if (rel && c.lastHello.release === rel) return; // nothing was running: attach just started this release
-  const daemon = c.local ? path.join(SERVER_DIR, 'daemon.mjs') : `${c.lastHello.home}/${REMOTE_DIR}/releases/${rel}/daemon.mjs`;
+  const there = c.lastHello.dir || `${c.lastHello.home}/${STATE_DIR}`; // (a daemon from before `dir` runs in ~/.iro-coding)
+  const daemon = c.local ? path.join(SERVER_DIR, 'daemon.mjs') : `${there}/releases/${rel}/daemon.mjs`;
   const was = c.lastHello.boot;
   step(c, 'start'); // ('connect' follows when the retiring daemon lets this connection go: setUp)
   const r = await request(c, { type: 'retire', daemon });
   if (r.error != null) throw new Error(r.error);
   if (!await waitFor(() => c.stopped || (c.up && c.lastHello?.boot !== was), Number(process.env.IRO_TEST_TAKEOVER_MS) || 60000)) {
-    throw new Error(`the new daemon did not take over (see ${c.local ? path.join(LOCAL_DIR, 'daemon.log') : `~/${REMOTE_DIR}/daemon.log on ${c.host}`}); the update is tried again shortly`);
+    throw new Error(`the new daemon did not take over (see ${c.local ? path.join(LOCAL_DIR, 'daemon.log') : `${there}/daemon.log on ${c.host}`}); the update is tried again shortly`);
   }
 }
 
@@ -654,7 +654,7 @@ async function prepare(c) {
   c.ready = { code, rel, sdkError };
   c.failures = 0; c.deployError = ''; // (from the switch that failed before)
   // (a release prepared earlier and never switched to: replaced by this one)
-  if (old && old !== c.lastHello?.release) run('ssh', [...SSH_OPTS, ...viaForwards(c), c.host, `rm -rf ${REMOTE_DIR}/releases/${old}`]).catch(() => {});
+  if (old && old !== c.lastHello?.release) run('ssh', [...SSH_OPTS, ...viaForwards(c), c.host, onHost(`rm -rf "$IRO_ROOT/releases/${old}"`)]).catch(() => {});
 }
 // An error of an update (preparing it, or the switch) is over once the server runs what an update would bring
 // (the edit that would not parse was undone, a switch that seemed to fail took over after all): no more on show.
