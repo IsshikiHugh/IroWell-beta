@@ -27,7 +27,8 @@ export const CLAUDE_BIN = (() => {
   } catch {}
   return '';
 })();
-// Who is asked about the login and logs in: that Claude Code (the tests' stand-in answers for itself).
+// Who is asked about the login, logs in, and adds, removes and signs in to MCP servers (`claude mcp`): that Claude Code
+// (the tests' stand-in answers for itself).
 export const AUTH_BIN = FAKE_CLAUDE || CLAUDE_BIN;
 // Whether that Claude Code runs: '' when it does, else what is wrong. A copy of it can come out damaged with no error
 // from cp or npm (on a host whose home is on NFS, 4 MB of one came out as zeros): it then runs as a bare Bun, which

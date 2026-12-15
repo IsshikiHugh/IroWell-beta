@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
@@ -29,6 +29,43 @@ if (argv[0] === 'auth') {
   const loggedIn = !process.env.IRO_FAKE_LOGGED_OUT;
   if (argv[1] === 'status') { console.log(JSON.stringify(loggedIn ? { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'test@example.com', orgId: 'org-test', orgName: 'Test', subscriptionType: 'max' } : { loggedIn: false })); process.exit(0); }
   console.error('the fake Claude Code does not log in'); process.exit(1);
+}
+
+// `claude mcp add-json | remove | login`: the servers of its configuration, in $CLAUDE_CONFIG_DIR/.claude.json as Claude
+// Code keeps them (the user's at the top, a folder's own under `projects`, which also has those switched off), and each
+// command written down in mcp-commands.log there. Signing in opens the page through $BROWSER, as Claude Code does, and the
+// server counts as signed in a moment later (`mcpSignedIn`, the stand-in's own).
+const MCP_FILE = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), '.claude.json');
+const readMcp = () => { try { return JSON.parse(fs.readFileSync(MCP_FILE, 'utf8')); } catch { return {}; } };
+const writeMcp = (c) => fs.writeFileSync(MCP_FILE, JSON.stringify(c, null, 2));
+if (argv[0] === 'mcp') {
+  fs.appendFileSync(path.join(path.dirname(MCP_FILE), 'mcp-commands.log'), JSON.stringify({ argv: argv.slice(1), cwd: process.cwd() }) + '\n');
+  const args = argv.slice(1), at = args.indexOf('--scope'), scope = at >= 0 ? args.splice(at, 2)[1] : undefined, [cmd, name, json] = args;
+  const c = readMcp(), own = ((c.projects ||= {})[process.cwd()] ||= {});
+  const table = (s) => (s === 'user' ? (c.mcpServers ||= {}) : (own.mcpServers ||= {}));
+  const none = () => { console.error(`No MCP server found with name: ${name}`); process.exit(1); };
+  if (cmd === 'add-json') {
+    if (table(scope || 'local')[name]) { console.error(`MCP server ${name} already exists in ${scope || 'local'} config`); process.exit(1); }
+    table(scope || 'local')[name] = JSON.parse(json);
+    writeMcp(c);
+    console.log(`Added ${name} to ${scope || 'local'} config`);
+  } else if (cmd === 'remove') {
+    const from = scope || ['local', 'user'].find((x) => table(x)[name]);
+    if (!from || !table(from)[name]) none();
+    delete table(from)[name];
+    writeMcp(c);
+    console.log(`Removed MCP server ${name} from ${from} config`);
+  } else if (cmd === 'login') {
+    if (!table('local')[name] && !table('user')[name]) none();
+    if (process.env.BROWSER) spawnSync(process.env.BROWSER, [`https://example.com/authorize?server=${encodeURIComponent(name)}&redirect_uri=${encodeURIComponent('http://localhost:45454/callback')}`]);
+    console.log('Opening your browser to sign in…');
+    await new Promise((r) => setTimeout(r, 500));
+    const now = readMcp();
+    now.mcpSignedIn = [...new Set([...(now.mcpSignedIn || []), name])];
+    writeMcp(now);
+    console.log(`Signed in to ${name}`);
+  } else { console.error(`the fake Claude Code has no mcp ${cmd}`); process.exit(1); }
+  process.exit(0);
 }
 
 const opt = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3); };
@@ -104,6 +141,18 @@ function ask(request, signal) {
   });
 }
 const reply = (request_id, response) => out({ type: 'control_response', response: { subtype: 'success', request_id, response } });
+const refuse = (request_id, error) => out({ type: 'control_response', response: { subtype: 'error', request_id, error } });
+// The MCP servers: a suite's own (`export const mcpServers`), then those of the configuration (above); off as this
+// folder has them switched off; one with an address needs signing in until `claude mcp login`.
+function mcpServers() {
+  const c = readMcp(), own = c.projects?.[S.cwd] || {}, off = new Set(own.disabledMcpServers || []);
+  const row = (name, config, scope) => {
+    const status = off.has(name) ? 'disabled' : config.url && !(c.mcpSignedIn || []).includes(name) ? 'needs-auth' : 'connected';
+    return { name, status, scope, config, ...(status === 'connected' ? { tools: [{ name: 'lookup' }] } : {}) };
+  };
+  return [...(script.mcpServers || []).map((x) => (off.has(x.name) ? { ...x, status: 'disabled' } : x)),
+    ...Object.entries(own.mcpServers || {}).map(([n, x]) => row(n, x, 'local')), ...Object.entries(c.mcpServers || {}).map(([n, x]) => row(n, x, 'user'))];
+}
 const MODELS = [
   { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
   { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5', description: 'For complex work and everyday tasks', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
@@ -152,7 +201,19 @@ function onControl(request_id, r) {
       subscription_type: 'max', rate_limits_available: true, // (as a claude.ai login reports)
       rate_limits: { five_hour: { utilization: 12, resets_at: new Date(Date.now() + 3 * 3600e3).toISOString() }, seven_day: { utilization: 34, resets_at: new Date(Date.now() + 4 * 86400e3).toISOString() } },
       session: { model_usage: { [resolved(S.model)]: { inputTokens: 1000 * S.turns, outputTokens: 200 * S.turns, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }, total_cost_usd: S.cost, total_duration_ms: 1000 * S.turns, total_lines_added: 0, total_lines_removed: 0 } });
-    case 'mcp_status': return reply(request_id, { mcpServers: script.mcpServers || [] }); // (a suite's `export const mcpServers`)
+    case 'mcp_status': return reply(request_id, { mcpServers: mcpServers() });
+    case 'mcp_toggle': {
+      if (!mcpServers().some((x) => x.name === r.serverName)) return refuse(request_id, `MCP server ${r.serverName} not found`);
+      const c = readMcp(), own = ((c.projects ||= {})[S.cwd] ||= {});
+      own.disabledMcpServers = (own.disabledMcpServers || []).filter((n) => n !== r.serverName).concat(r.enabled ? [] : [r.serverName]);
+      writeMcp(c);
+      return reply(request_id, {});
+    }
+    case 'mcp_reconnect': {
+      const x = mcpServers().find((m) => m.name === r.serverName);
+      if (!x) return refuse(request_id, `Server not found: ${r.serverName}`);
+      return x.status === 'disabled' ? refuse(request_id, `MCP server ${r.serverName} is disabled`) : reply(request_id, {});
+    }
     case 'stop_task': stopTask(r.task_id); return reply(request_id, {});
     default: return reply(request_id, {});
   }

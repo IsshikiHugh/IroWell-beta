@@ -1,6 +1,6 @@
 // What Codex supports of the contract (app-server, protocol of 0.173 and 0.174).
 import { defineEngine } from '../registry.mjs';
-import { no, todo } from '../contract.mjs';
+import { no } from '../contract.mjs';
 
 export default defineEngine({
   id: 'codex', label: 'Codex', vendor: 'OpenAI',
@@ -25,7 +25,7 @@ export default defineEngine({
     'model.switch': true,
     'access': true,
     'mcp.status': true,
-    'mcp.manage': todo('`mcpServer/oauth/login` signs in, `config/value/write` and `config/mcpServer/reload` do the rest; not tried yet'),
+    'mcp.manage': true,
 
     'fork': true,
     'rewind': true,

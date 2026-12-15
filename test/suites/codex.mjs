@@ -196,6 +196,32 @@ await modal.getByRole('button', { name: 'Sign in', exact: true }).click();
 await until(async () => wire().some((x) => x.method === 'account/login/start' && x.params.type === 'apiKey'), 5000, 'the key goes to Codex');
 await page.keyboard.press('Escape');
 
+// ---- its MCP servers: written into its configuration (mcp_servers.<name>), started again by a reload ----
+{
+  const engine = (op, args) => cmd({ type: 'engine', engine: 'codex', op, args });
+  const find = async (name) => (await engine('mcp', { cwd: work })).data?.servers.find((x) => x.name === name);
+  const wrote = () => calls('config/value/write').at(-1)?.params, reloads = () => calls('config/mcpServer/reload').length;
+  let n = reloads();
+  await engine('mcpSave', { name: 'docs', cwd: work, config: { command: 'npx', args: ['-y', 'docs'], env: { TOKEN: 'x' } } });
+  check(JSON.stringify(wrote()) === JSON.stringify({ keyPath: 'mcp_servers.docs', value: { command: 'npx', args: ['-y', 'docs'], env: { TOKEN: 'x' } }, mergeStrategy: 'replace' }) && reloads() === n + 1,
+    `a server is written as mcp_servers.docs, and the servers reloaded (${JSON.stringify(wrote())})`);
+  await engine('mcpSave', { name: 'tickets', cwd: work, config: { url: 'https://mcp.example.com/mcp', headers: { 'X-Team': 'a' } } });
+  check(JSON.stringify(wrote().value) === JSON.stringify({ url: 'https://mcp.example.com/mcp', http_headers: { 'X-Team': 'a' } }) && (await find('tickets'))?.state === 'signin', 'one at an address with its headers, and it needs signing in');
+  check(/letters, digits/.test((await engine('mcpSave', { name: 'a.b', config: { command: 'x' } })).error || ''), 'a name that can’t be a key of the table is refused');
+  n = reloads();
+  await engine('mcpSwitch', { name: 'docs', on: false, cwd: work });
+  check(JSON.stringify(wrote()) === JSON.stringify({ keyPath: 'mcp_servers.docs.enabled', value: false, mergeStrategy: 'replace' }) && reloads() === n + 1 && (await find('docs'))?.state === 'off', 'switched off by its enabled key: off');
+  await engine('mcpSwitch', { name: 'docs', on: true, cwd: work });
+  check(wrote().value === true && (await find('docs'))?.state !== 'off', 'and on again');
+  const login = await engine('mcpLogin', { name: 'tickets', cwd: work });
+  check(login.data?.open === 'https://example.invalid/mcp-authorize?server=tickets' && calls('mcpServer/oauth/login').at(-1)?.params.name === 'tickets', `signing in gives the page Codex names (${login.data?.open || login.error})`);
+  n = reloads();
+  await engine('mcpReconnect', { name: 'tickets', cwd: work });
+  check(reloads() === n + 1, 'reconnecting reloads the servers');
+  await engine('mcpRemove', { name: 'docs', cwd: work });
+  check(JSON.stringify(wrote()) === JSON.stringify({ keyPath: 'mcp_servers.docs', value: null, mergeStrategy: 'replace' }) && !(await find('docs')), 'removing takes the key out');
+}
+
 check(!pageErrors.length, `no error on the page${pageErrors.length ? `: ${pageErrors[0]}` : ''}`);
 T.req.destroy();
 await browser.close();

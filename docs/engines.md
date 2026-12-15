@@ -6,8 +6,8 @@ An engine is what runs a conversation: Claude Code, Codex. Everything that can d
 
 |  | Supported | Not finished | Not possible |
 | --- | --- | --- | --- |
-| Claude | 25 of 27 | 1 | 1 |
-| Codex | 25 of 27 | 1 | 1 |
+| Claude | 26 of 27 | 0 | 1 |
+| Codex | 26 of 27 | 0 | 1 |
 
 **What the page does without a feature**
 
@@ -38,15 +38,11 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 
 ### Claude
 
-| Feature | On the page | What is missing | Without it |
-| --- | --- | --- | --- |
-| `mcp.manage` | MCP servers: add, change, remove, switch on and off, sign in, reconnect | the SDK switches servers on and off and reconnects them, `claude mcp` adds, removes and signs in | grey |
+None.
 
 ### Codex
 
-| Feature | On the page | What is missing | Without it |
-| --- | --- | --- | --- |
-| `mcp.manage` | MCP servers: add, change, remove, switch on and off, sign in, reconnect | `mcpServer/oauth/login` signs in, `config/value/write` and `config/mcpServer/reload` do the rest; not tried yet | grey |
+None.
 
 ## Every feature
 
@@ -82,7 +78,7 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 | `model.switch` | A message can go to another model or effort than the last one | ✓ | ✓ | grey |
 | `access` | Permissions control and ⇧Tab | ✓ | ✓ | grey |
 | `mcp.status` | MCP servers: state, tools, what went wrong | ✓ | ✓ | grey |
-| `mcp.manage` | MCP servers: add, change, remove, switch on and off, sign in, reconnect | ○ | ○ | grey |
+| `mcp.manage` | MCP servers: add, change, remove, switch on and off, sign in, reconnect | ✓ | ✓ | grey |
 
 ### Sessions
 

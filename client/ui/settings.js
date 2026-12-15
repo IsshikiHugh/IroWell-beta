@@ -3,7 +3,7 @@
 // this computer and sent to every server). One per engine: what a new session of it starts with on this server
 // (model, effort, permissions), and its own features (the others' as their declarations offer them). Each change is saved as soon as it
 // is made. Unset values follow the engine's own configuration, which IroWell never edits.
-import { h } from './render.js';
+import { h, imeKey } from './render.js';
 import { ask } from './dialog.js';
 
 export function openSettings(ctx) {
@@ -100,18 +100,81 @@ export function openSettings(ctx) {
     pane.append(defaults);
     pane.append(group('Environment'));
     if (!has('mcp.status')) return void pane.append(row('MCP servers', e.supports['mcp.status']?.why || `${e.label} doesn’t say`, h('span')));
-    const mcp = details('MCP servers');
-    mcp.append(note('Loading…'));
-    mcp.ontoggle = async () => {
+    const mcp = details('MCP servers'), list = h('div');
+    mcp.append(list);
+    list.append(note('Loading…'));
+    // Each server with its controls, and a row to add one. Without mcp.manage the controls are there, greyed, with the
+    // engine's reason. After each change the list is read again; what the change said stays on its row (the add row: '').
+    const where = { cwd: ctx.cwd, ...(ctx.engine === e.id && ctx.nativeSessionId ? { id: ctx.nativeSessionId } : {}) };
+    const off = has('mcp.manage') ? '' : e.supports['mcp.manage']?.why || `${e.label} doesn’t say`;
+    const state = { connected: 'Connected', starting: 'Connecting', failed: 'Failed', signin: 'Needs sign-in', off: 'Off', unknown: 'State unknown' };
+    const said = new Map();
+    const control = (el) => { if (off) { el.disabled = true; el.title = off; } return el; };
+    const say = (info, name) => { const s = said.get(name); if (s) info.append(h('div', `set-hint${s.bad ? ' err' : ''}`, s.text)); };
+    async function act(name, opName, args, done) {
+      said.delete(name);
+      for (const el of list.querySelectorAll('button, input')) el.disabled = true; // (one change at a time: the list is drawn again after it)
+      let why;
+      const r = await ctx.call('engine', { engine: e.id, op: opName, args }, { failed: (x) => { why = x; } });
+      if (why) said.set(name, { text: why, bad: true });
+      else if (r !== undefined) { const text = done?.(r); if (text) said.set(name, { text }); }
+      await draw();
+      return !why && r !== undefined;
+    }
+    const server = (x) => {
+      const r = h('div', 'set-row'), info = h('div', 'set-text'), on = x.state !== 'off', a = { name: x.name };
+      info.append(h('div', 'set-label', x.name), h('div', 'set-hint', [state[x.state], x.why].filter(Boolean).join(' · ')));
+      say(info, x.name);
+      r.append(info);
+      if (x.state === 'signin') {
+        r.append(control(button('Sign in', () => {
+          const tab = window.open('', '_blank'); // (opened on the click, so no popup blocker stops it)
+          void act(x.name, 'mcpLogin', { ...a, cwd: where.cwd }, (got) => {
+            if (tab) { tab.opener = null; tab.location.href = got.open; }
+            return 'Sign in on the page that opened, then come back and Reconnect';
+          }).then((ok) => { if (!ok) tab?.close(); });
+        })));
+      }
+      r.append(control(button('Reconnect', () => act(x.name, 'mcpReconnect', { ...a, ...where }))),
+        control(button(on ? 'Switch off' : 'Switch on', () => act(x.name, 'mcpSwitch', { ...a, on: !on, ...where }))),
+        control(button('Remove', async () => { if (await ask(null, { ok: `Remove ${x.name}` })) await act(x.name, 'mcpRemove', { ...a, cwd: where.cwd }); })));
+      return r;
+    };
+    const typed = { name: '', line: '' }; // (what is in the add row, kept over the redraw; gone once it is added)
+    const adder = () => {
+      const r = h('div', 'set-row set-add'), info = h('div', 'set-text');
+      const field = (key, label) => {
+        const f = control(h('input', 'set-token'));
+        Object.assign(f, { placeholder: label, value: typed[key], autocomplete: 'off', spellcheck: false });
+        f.setAttribute('aria-label', label);
+        f.oninput = () => { typed[key] = f.value; };
+        f.onkeydown = (ev) => { if (ev.key === 'Enter' && !imeKey(ev)) { ev.preventDefault(); add.click(); } };
+        return f;
+      };
+      const add = control(button('Add', async () => {
+        const name = typed.name.trim(), config = serverConfig(typed.line);
+        if (!name || !config) {
+          said.set('', { text: !name ? 'Give it a name' : config === null ? 'A quote isn’t closed' : 'Give the command or URL', bad: true });
+          return void r.replaceWith(adder());
+        }
+        add.disabled = true;
+        await act('', 'mcpSave', { name, cwd: where.cwd, config }, () => { typed.name = typed.line = ''; });
+      }));
+      info.append(field('name', 'Name'), field('line', 'Command or URL'));
+      say(info, '');
+      r.append(info, add);
+      return r;
+    };
+    async function draw() {
+      const r = await op('mcp', where);
+      if (!mcp.isConnected) return;
+      if (!r) { delete mcp.dataset.loaded; list.replaceChildren(note('Could not read them: close and open to try again')); return; }
+      list.replaceChildren(...(r.servers.length ? r.servers.map(server) : [note('None')]), adder());
+    }
+    mcp.ontoggle = () => {
       if (!mcp.open || mcp.dataset.loaded) return;
       mcp.dataset.loaded = 'true';
-      const r = await op('mcp', { cwd: ctx.cwd, ...(ctx.engine === e.id && ctx.nativeSessionId ? { id: ctx.nativeSessionId } : {}) });
-      if (!mcp.isConnected) return;
-      if (!r) { delete mcp.dataset.loaded; mcp.lastChild.textContent = 'Could not read them: close and open to try again'; return; }
-      const state = { connected: 'Connected', starting: 'Connecting', failed: 'Failed', signin: 'Needs sign-in', off: 'Off', unknown: 'State unknown' };
-      mcp.lastChild.remove();
-      if (!r.servers.length) mcp.append(note('None'));
-      for (const x of r.servers) mcp.append(note([x.name, state[x.state], x.why].filter(Boolean).join(' · ')));
+      void draw();
     };
     pane.append(mcp);
   }
@@ -129,6 +192,29 @@ export function openSettings(ctx) {
     tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', `settings-${name}`); tabs.append(tab);
   }
   void show(ctx.engines.some((e) => e.id === ctx.engine) ? ctx.engine : 'general');
+}
+
+// An MCP server from the one field it is given in: an http(s) address, or a command line, split as a shell splits it
+// (quotes and backslashes; no variables or globs). undefined: nothing in it; null: a quote isn't closed.
+function serverConfig(text) {
+  const line = text.trim();
+  if (!line) return undefined;
+  if (/^https?:\/\/\S+$/i.test(line)) return { url: line };
+  const words = [];
+  let word = null, quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote === "'") { if (c === "'") quote = ''; else word += c; continue; }
+    if (c === '\\' && i + 1 < line.length && (!quote || '"\\$`'.includes(line[i + 1]))) { word = (word ?? '') + line[++i]; continue; }
+    if (quote === '"') { if (c === '"') quote = ''; else word += c; continue; }
+    if (c === '"' || c === "'") { quote = c; word ??= ''; continue; }
+    if (/\s/.test(c)) { if (word !== null) words.push(word); word = null; continue; }
+    word = (word ?? '') + c;
+  }
+  if (quote) return null;
+  if (word !== null) words.push(word);
+  const [command, ...args] = words;
+  return args.length ? { command, args } : { command };
 }
 
 // The Slack app forward mode goes through (server/slack.mjs), the same on every server (the client keeps it and gives

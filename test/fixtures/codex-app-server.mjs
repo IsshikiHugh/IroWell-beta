@@ -192,11 +192,26 @@ const account = () => (is('account') ? JSON.parse(fs.readFileSync(at('account'),
 const signIn = (a) => { fs.writeFileSync(at('account'), JSON.stringify(a)); notify('account/updated', {}); };
 const skill = (cwd, name, description, scope, file, enabled = true) => ({ name, description, scope, enabled, path: path.join(scope === 'repo' ? cwd : dir, file) });
 const page = (all, { cursor, limit }, most = limit) => { const start = Number(cursor) || 0, data = all.slice(start, start + Math.min(limit || 50, most || 50)); return { data, nextCursor: start + data.length < all.length ? String(start + data.length) : null }; };
+// What config/value/write changed (kept in its state folder, read back with the rest of config/read), and the MCP servers
+// signed in to. A server of that configuration is listed as 0.173 lists one outside a thread: no state, only its sign-in.
+const edits = () => (is('config-edits.json') ? JSON.parse(fs.readFileSync(at('config-edits.json'), 'utf8')) : {});
+const signedIn = () => (is('mcp-signed-in') ? fs.readFileSync(at('mcp-signed-in'), 'utf8').split('\n').filter(Boolean) : []);
+function edit({ keyPath, value, mergeStrategy }) {
+  const all = edits(), keys = keyPath.split('.'), last = keys.pop();
+  let o = all;
+  for (const k of keys) o = o[k] && typeof o[k] === 'object' ? o[k] : (o[k] = {});
+  if (value === null) delete o[last];
+  else o[last] = mergeStrategy === 'upsert' && o[last] && typeof o[last] === 'object' ? { ...o[last], ...value } : value;
+  fs.writeFileSync(at('config-edits.json'), JSON.stringify(all));
+  return { status: 'ok', version: 'fixture', filePath: path.join(process.env.CODEX_HOME || dir, 'config.toml') };
+}
+const configured = (p) => Object.entries(edits().mcp_servers || {}).map(([name, c]) => ({ name, tools: {}, resources: [], resourceTemplates: [],
+  authStatus: c.url ? (signedIn().includes(name) ? 'oAuth' : 'notLoggedIn') : 'unsupported', runtimeStatus: p.threadId ? (c.enabled === false ? 'disabled' : 'connected') : null }));
 const ANSWERS = {
   initialize: () => ({ userAgent: 'fixture/0.174.0' }),
   initialized() {},
   'skills/extraRoots/set'(p) { roots = p.extraRoots; fs.writeFileSync(at('extra-roots.txt'), JSON.stringify(roots)); return {}; },
-  'config/read': () => ({ config: { model: 'fixture-model', model_reasoning_effort: 'medium', sandbox_mode: 'read-only', developer_instructions: 'Keep native instructions.', ...(provider() ? CUSTOM(provider()) : {}) },
+  'config/read': () => ({ config: { model: 'fixture-model', model_reasoning_effort: 'medium', sandbox_mode: 'read-only', developer_instructions: 'Keep native instructions.', ...(provider() ? CUSTOM(provider()) : {}), ...edits() },
     origins: { model: { name: { type: 'user', file: path.join(process.env.CODEX_HOME || dir, 'config.toml') }, version: 'fixture' } } }),
   'permissionProfile/list': () => ({ data: [{ id: ':read-only', allowed: true }, { id: ':workspace', allowed: true }, { id: ':danger-full-access', allowed: false }], nextCursor: null }),
   'configRequirements/read': () => ({ requirements: is('manual-review-only') ? { allowedApprovalsReviewers: ['user'] } : null }),
@@ -206,7 +221,15 @@ const ANSWERS = {
     return { data: [{ cwd, errors: [], skills: [skill(cwd, 'fixture-skill', 'Native fixture skill', 'user', 'skills/fixture/SKILL.md'), skill(cwd, 'fixture-skill', 'Project fixture skill', 'repo', '.agents/skills/fixture/SKILL.md'),
       skill(cwd, 'disabled-skill', 'Disabled fixture skill', 'user', 'skills/disabled/SKILL.md', false)] }] };
   },
-  'mcpServerStatus/list': (p) => ({ data: [{ name: 'fixture-mcp', authStatus: 'notLoggedIn', runtimeStatus: p.threadId ? 'authenticationRequired' : null }], nextCursor: null }),
+  'mcpServerStatus/list': (p) => ({ data: [{ name: 'fixture-mcp', authStatus: 'notLoggedIn', runtimeStatus: p.threadId ? 'authenticationRequired' : null }, ...configured(p)], nextCursor: null }),
+  'config/value/write': (p) => edit(p),
+  'config/mcpServer/reload': () => ({}),
+  'mcpServer/oauth/login'(p) {
+    if (!edits().mcp_servers?.[p.name]?.url) throw Error(`No MCP server named '${p.name}' found, or it does not sign in`);
+    const loginId = randomUUID();
+    setTimeout(() => { fs.appendFileSync(at('mcp-signed-in'), `${p.name}\n`); notify('mcpServer/oauthLogin/completed', { name: p.name, success: true, loginId }); }, 100);
+    return { authorizationUrl: `https://example.invalid/mcp-authorize?server=${encodeURIComponent(p.name)}`, loginId };
+  },
   'account/login/start'(p) {
     if (p.type === 'apiKey') { signIn({ type: 'apiKey' }); return { type: 'apiKey' }; }
     return p.type === 'chatgptDeviceCode' ? { type: p.type, loginId: 'fixture-login', verificationUrl: 'https://example.invalid/login', userCode: 'TEST-CODE' } : { type: 'chatgpt', loginId: 'fixture-login', authUrl: 'https://example.invalid/login' };

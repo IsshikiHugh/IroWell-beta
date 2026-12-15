@@ -77,5 +77,44 @@ check(!!sid, 'blank session starts');
   check(sys > 500, `Claude Code's system prompt is in the context (${sys} tokens)`);
 }
 
+// ---- Claude's MCP servers: added and removed by `claude mcp`, switched and reconnected by the session of the folder or a
+// CLI started for it, signed in to by `claude mcp login` (the stand-in keeps them in .claude.json, as Claude Code does) ----
+{
+  const engine = (op, args) => cmd({ type: 'engine', engine: 'claude', op, args });
+  const said = () => fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'mcp-commands.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).argv);
+  const find = async (cwd, name) => (await engine('mcp', { cwd })).data?.servers.find((x) => x.name === name);
+  const OTHER = work('basics-mcp'); // (no session runs there: a CLI is started for each change)
+  const docs = { command: 'npx', args: ['-y', 'docs server'], env: { TOKEN: 'x' } };
+  await engine('mcpSave', { name: 'docs', cwd: OTHER, config: docs });
+  check(JSON.stringify(said().at(-1)) === JSON.stringify(['add-json', '--scope', 'user', 'docs', JSON.stringify({ type: 'stdio', ...docs })]), `a server is added to the user's configuration by claude mcp add-json (${JSON.stringify(said().at(-1))})`);
+  let x = await find(OTHER, 'docs');
+  check(x?.state === 'connected' && x.from === 'user', `and is in the list at once (${JSON.stringify(x)})`);
+  await engine('mcpSave', { name: 'docs', cwd: OTHER, config: { ...docs, args: ['docs'] } });
+  check(said().slice(-3).map((a) => a[0]).join() === 'add-json,remove,add-json' && (await find(OTHER, 'docs')) && true, 'one of that name is replaced');
+  await engine('mcpSwitch', { name: 'docs', on: false, cwd: OTHER });
+  check((await find(OTHER, 'docs'))?.state === 'off' && (await find(WORK, 'docs'))?.state === 'connected', 'switched off in a folder no session runs in, by a CLI started there: off there alone');
+  const reconnect = await engine('mcpReconnect', { name: 'docs', cwd: OTHER });
+  check(/is disabled/.test(reconnect.error || ''), `what Claude Code says to a reconnect is the error (${reconnect.error})`);
+  await engine('mcpSwitch', { name: 'docs', on: true, cwd: OTHER });
+  check((await find(OTHER, 'docs'))?.state === 'connected', 'and switched on again');
+  await engine('mcpSwitch', { name: 'docs', on: false, cwd: WORK });
+  check((await find(WORK, 'docs'))?.state === 'off', 'switched off by the session that runs in the folder');
+  await engine('mcpSwitch', { name: 'docs', on: true, cwd: WORK });
+  check(!(await engine('mcpReconnect', { name: 'docs', cwd: WORK })).error, 'and reconnected by it');
+
+  await engine('mcpSave', { name: 'tickets', cwd: OTHER, config: { url: 'https://mcp.example.com/mcp', headers: { 'X-Team': 'a' } } });
+  check(said().at(-1)[4] === JSON.stringify({ type: 'http', url: 'https://mcp.example.com/mcp', headers: { 'X-Team': 'a' } }) && (await find(OTHER, 'tickets'))?.state === 'signin', 'one at an address is added, and needs signing in');
+  const login = await engine('mcpLogin', { name: 'tickets', cwd: OTHER });
+  check(/^https:\/\/example\.com\/authorize\?server=tickets/.test(login.data?.open || '') && said().at(-1).join() === 'login,tickets', `signing in gives the page claude mcp login opens (${login.data?.open || login.error})`);
+  let signedIn = false;
+  for (let i = 0; i < 40 && !signedIn; i++) { await new Promise((r) => setTimeout(r, 100)); signedIn = (await find(OTHER, 'tickets'))?.state === 'connected'; }
+  check(signedIn, 'and once it is done the server is connected');
+  check(/No MCP server/.test((await engine('mcpLogin', { name: 'nobody', cwd: OTHER })).error || ''), 'signing in to one it doesn’t have says so');
+
+  for (const name of ['docs', 'tickets']) await engine('mcpRemove', { name, cwd: OTHER });
+  check(said().slice(-2).map((a) => a.join(' ')).join() === 'remove --scope user docs,remove --scope user tickets' && !(await find(OTHER, 'docs')) && !(await find(OTHER, 'tickets')),
+    'removed from the configuration each is in');
+}
+
 client.kill('SIGTERM');
 await finish();

@@ -660,6 +660,55 @@ function create(host, { suggests = () => false, limits: planLimits = async () =>
     answer.catch(() => probes.delete(key));
     return answer;
   }
+  // A change to the MCP servers is made where they are used: in the conversation `id` names if it runs here, else in one
+  // of this folder, else in a CLI started for it there. The list a CLI was asked for before is out of date then.
+  const serversChanged = () => { for (const k of probes.keys()) if (k.startsWith('mcp\n')) probes.delete(k); };
+  async function onServers(cwd, id, fn) {
+    const S = (id && live.get(id)) || [...all].find((x) => x.q && !x.over && (!cwd || x.cwd === cwd));
+    try { return S?.q && !S.over ? await fn(S.q) : await oneShot({ prompt: inbox(), options: { cwd: cwd || os.homedir(), persistSession: false } }, fn, 30000); } finally { serversChanged(); }
+  }
+  // `claude mcp …` in `cwd`: what adds servers to Claude Code's own configuration and takes them out. What went wrong is
+  // the last line it said.
+  const mcpCli = (args, cwd) => new Promise((resolve, reject) => execFile(AUTH_BIN, ['mcp', ...args], { cwd: cwd || os.homedir(), timeout: 30000 }, (e, out, err) => {
+    serversChanged();
+    if (!e) return resolve(out);
+    reject(new Error(plainText(`${out}\n${err}`).trim().split('\n').filter((l) => l.trim()).pop() || e.message));
+  }));
+  // Signing in to a server: `claude mcp login`, which opens the server's sign-in page through $BROWSER (which only writes
+  // the link down) and waits for that page to call back to a port on this host; given up after 10 minutes.
+  const mcpSignIns = new Map(); // server name -> its `claude mcp login`
+  async function mcpSignIn(name, cwd) {
+    mcpSignIns.get(name)?.kill();
+    const linkFile = path.join(host.home, `mcp-link-${process.pid}-${randomUUID()}`);
+    const proc = spawn(AUTH_BIN, ['mcp', 'login', name], { cwd: cwd || os.homedir(), stdio: 'pipe', env: { ...process.env, BROWSER: browserScript(), IRO_LOGIN_LINK: linkFile } });
+    mcpSignIns.set(name, proc);
+    let out = '', ended = '', link = '';
+    // (the link: the one it gave $BROWSER, else one it printed that is not this host's own callback)
+    const find = () => {
+      try { link ||= fs.readFileSync(linkFile, 'utf8').trim(); } catch {}
+      link ||= (plainText(out).match(/https?:\/\/\S+/g) || []).find((u) => { try { return !['localhost', '127.0.0.1'].includes(new URL(u).hostname); } catch { return false; } }) || '';
+      return link;
+    };
+    for (const x of [proc.stdout, proc.stderr]) { x.setEncoding('utf8'); x.on('data', (d) => { out += d; }); }
+    proc.stdin.on('error', () => {});
+    const timer = setTimeout(() => proc.kill(), 10 * 60 * 1000);
+    timer.unref?.();
+    const fin = (why) => {
+      find();
+      ended ||= why;
+      clearTimeout(timer);
+      fs.rmSync(linkFile, { force: true });
+      if (mcpSignIns.get(name) === proc) mcpSignIns.delete(name);
+      serversChanged();
+    };
+    proc.on('error', (e) => fin(e.message));
+    proc.on('exit', (code, sig) => fin(code === 0 ? 'done' : `it ended (${sig || code})`));
+    for (let t = 0; t < 200 && !find() && !ended; t++) await new Promise((r) => setTimeout(r, 100));
+    if (link) return { open: link };
+    proc.kill();
+    const said = plainText(out).trim().split('\n').filter((l) => l.trim()).pop();
+    throw new Error(said || (ended === 'done' ? `${name} gave no sign-in page` : ended ? `Claude Code’s sign-in ${ended}` : 'Claude Code gave no sign-in page'));
+  }
   // (`claude auth status` names a subscription by its id)
   const PLANS = { pro: 'Claude Pro', max: 'Claude Max', team: 'Claude Team', enterprise: 'Claude Enterprise' };
   // (the SDK's own binary: the host may have no `claude` on PATH, and both share ~/.claude)
@@ -672,6 +721,13 @@ function create(host, { suggests = () => false, limits: planLimits = async () =>
         : some({ signedIn: false, command: LOGIN_CMD }));
     }));
   }
+  // The $BROWSER a sign-in's CLI is given: it writes the link it was to open into $IRO_LOGIN_LINK.
+  function browserScript() {
+    const file = path.join(host.home, 'login-browser.sh');
+    fs.writeFileSync(file, '#!/bin/sh\nprintf \'%s\\n\' "$1" > "$IRO_LOGIN_LINK"\n');
+    fs.chmodSync(file, 0o755);
+    return file;
+  }
   // Signing in: `claude auth login`, whose link's page gives a code to paste back (from any browser). The CLI also
   // opens a link through $BROWSER whose page calls back to a port on this host: BROWSER is a script that only writes it
   // down, so no browser starts here.
@@ -680,11 +736,9 @@ function create(host, { suggests = () => false, limits: planLimits = async () =>
   async function startSigning(method) {
     stopSigning();
     if (!CLAUDE_BIN && !AUTH_BIN) throw new Error('No Claude Code on this server to sign in with');
-    const browser = path.join(host.home, 'login-browser.sh'), linkFile = path.join(host.home, `login-link-${process.pid}`);
-    fs.writeFileSync(browser, '#!/bin/sh\nprintf \'%s\\n\' "$1" > "$IRO_LOGIN_LINK"\n');
-    fs.chmodSync(browser, 0o755);
+    const linkFile = path.join(host.home, `login-link-${process.pid}`);
     fs.rmSync(linkFile, { force: true });
-    const proc = spawn(AUTH_BIN, ['auth', 'login', ...(method === 'console' ? ['--console'] : [])], { stdio: 'pipe', env: { ...process.env, BROWSER: browser, IRO_LOGIN_LINK: linkFile } });
+    const proc = spawn(AUTH_BIN, ['auth', 'login', ...(method === 'console' ? ['--console'] : [])], { stdio: 'pipe', env: { ...process.env, BROWSER: browserScript(), IRO_LOGIN_LINK: linkFile } });
     const l = signing = { id: randomUUID(), proc, out: '', ended: null };
     for (const s of [proc.stdout, proc.stderr]) { s.setEncoding('utf8'); s.on('data', (d) => { l.out += d; }); }
     proc.stdin.on('error', () => {});
@@ -761,6 +815,26 @@ function create(host, { suggests = () => false, limits: planLimits = async () =>
       const STATE = { connected: 'connected', pending: 'starting', failed: 'failed', 'needs-auth': 'signin', disabled: 'off' };
       return { servers: list.map((x) => ({ name: x.name, state: STATE[x.status] || 'unknown', ...(x.tools?.length ? { tools: x.tools.map((t) => t.name || String(t)) } : {}), ...some({ why: x.error, from: x.scope }) })) };
     },
+    // Added to the user's own configuration (as `claude mcp add --scope user`); one of that name there is replaced.
+    async mcpSave({ name, cwd, config: c }) {
+      const json = JSON.stringify(c.url ? { type: 'http', url: c.url, ...some({ headers: c.headers }) } : { type: 'stdio', command: c.command, args: c.args || [], ...some({ env: c.env }) });
+      const add = () => mcpCli(['add-json', '--scope', 'user', name, json], cwd);
+      await add().catch(async (e) => {
+        if (!/already exists/i.test(e.message)) throw e;
+        await mcpCli(['remove', '--scope', 'user', name], cwd);
+        await add();
+      });
+    },
+    // Taken out of the configuration it is in (a server of claude.ai, a plugin or the managed settings is not Claude
+    // Code's to take out).
+    async mcpRemove({ name, cwd }) {
+      const scope = (await ask('mcp', cwd, (q) => q.mcpServerStatus()).catch(() => [])).find((x) => x.name === name)?.scope;
+      if (scope && !['local', 'user', 'project'].includes(scope)) throw new Error(`${name} comes from ${scope === 'claudeai' ? 'claude.ai' : `its ${scope} configuration`}: take it out there`);
+      await mcpCli(['remove', ...(scope ? ['--scope', scope] : []), name], cwd);
+    },
+    mcpSwitch: ({ name, on, cwd, id }) => onServers(cwd, id, (q) => q.toggleMcpServer(name, on)),
+    mcpReconnect: ({ name, cwd, id }) => onServers(cwd, id, (q) => q.reconnectMcpServer(name)),
+    mcpLogin: ({ name, cwd }) => mcpSignIn(name, cwd),
     async commands({ cwd, id }) {
       const S = id && live.get(id), list = S ? await S.q.supportedCommands() : await ask('commands', cwd, (q) => q.supportedCommands());
       return { commands: list.map((c) => ({ name: c.name, kind: c.builtin ? 'command' : 'skill', ...some({ description: c.description, args: c.argumentHint }) })) };

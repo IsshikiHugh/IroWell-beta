@@ -299,7 +299,7 @@ export const OPS = {
   mcpRemove: op('engine', ['mcp.manage'], { ...SERVER, 'cwd?': 'str' }, DONE),
   mcpSwitch: op('engine', ['mcp.manage'], { ...SERVER, on: 'bool', 'cwd?': 'str', 'id?': 'str' }, DONE),
   mcpLogin: op('engine', ['mcp.manage'], { ...SERVER, 'cwd?': 'str' }, { open: 'str' }),
-  mcpReconnect: op('engine', ['mcp.manage'], { ...SERVER, 'id?': 'str' }, DONE),
+  mcpReconnect: op('engine', ['mcp.manage'], { ...SERVER, 'cwd?': 'str', 'id?': 'str' }, DONE), // (cwd: where a server of that folder's configuration is)
   commands: op('engine', ['input.commands'], { 'cwd?': 'str', 'id?': 'str' }, { commands: list({ name: 'str', kind: one('command', 'skill'), 'path?': 'str', 'description?': 'str', 'args?': 'str' }) }),
   // (all: those no person began too, as a script's `codex exec`)
   history: op('engine', ['history'], { 'cwd?': 'str', 'cursor?': 'str', 'limit?': 'num', 'all?': 'bool' },

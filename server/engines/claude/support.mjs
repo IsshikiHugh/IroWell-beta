@@ -1,6 +1,6 @@
 // What Claude Code supports of the contract (Agent SDK 0.3.346).
 import { defineEngine } from '../registry.mjs';
-import { no, todo } from '../contract.mjs';
+import { no } from '../contract.mjs';
 
 export default defineEngine({
   id: 'claude', label: 'Claude', vendor: 'Anthropic',
@@ -25,7 +25,7 @@ export default defineEngine({
     'model.switch': true,
     'access': true,
     'mcp.status': true,
-    'mcp.manage': todo('the SDK switches servers on and off and reconnects them, `claude mcp` adds, removes and signs in'),
+    'mcp.manage': true,
 
     'fork': true,
     'rewind': true,

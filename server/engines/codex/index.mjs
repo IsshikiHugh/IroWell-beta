@@ -473,6 +473,11 @@ function create(host) {
     return accessOf(profiles, own, requirements);
   }
   async function account() { const [a, own] = await Promise.all([rpc.call('account/read'), config()]); return accountOf(a, own); }
+  async function setServer(name, key, value) {
+    if (!/^[\w-]+$/.test(name)) throw new Error('Codex takes only letters, digits, _ and - in a server’s name');
+    await rpc.call('config/value/write', { keyPath: `mcp_servers.${name}${key}`, value, mergeStrategy: 'replace' });
+    await rpc.call('config/mcpServer/reload');
+  }
   let signing = null; // the sign-in under way: { id, done?, error? }, or { method: 'key' }
   // A subagent's steps, read from its own thread, follow the call that started it, inside its card, as they were told
   // (its prompt is on that card already). A thread that can't be read any more leaves the card as it is.
@@ -529,7 +534,22 @@ function create(host) {
     async spend({ from, to = Date.now(), id }) { return { prices: PRICES, rows: await rowsOf({ from, to, ids: id && [id, ...[...tree].filter(([, root]) => root === id).map(([child]) => child)] }) }; },
     models,
     access: ({ cwd }) => accessIn(cwd),
-    async mcp({ id }) { return { servers: (await all('mcpServerStatus/list', { ...(live.has(id) ? { threadId: id } : {}), limit: 100, detail: 'toolsAndAuthOnly' })).map(serverOf) }; },
+    // (outside a thread Codex says no state; one its configuration switches off is off, listed or not)
+    async mcp({ cwd, id }) {
+      const [list, own] = await Promise.all([all('mcpServerStatus/list', { ...(live.has(id) ? { threadId: id } : {}), limit: 100, detail: 'toolsAndAuthOnly' }), config(cwd)]);
+      const off = Object.entries(own.mcp_servers || {}).filter(([, c]) => c?.enabled === false).map(([name]) => name);
+      const servers = list.map(serverOf).map((x) => (off.includes(x.name) ? { name: x.name, state: 'off' } : x));
+      return { servers: [...servers, ...off.filter((name) => !servers.some((x) => x.name === name)).map((name) => ({ name, state: 'off' }))] };
+    },
+    // The servers are Codex's own configuration (config.toml, mcp_servers.<name>), changed through its app-server, which
+    // then starts them again. (A name is a key of that table: letters, digits, _ and -.)
+    async mcpSave({ name, config: c }) {
+      await setServer(name, '', c.url ? { url: c.url, ...(c.headers ? { http_headers: c.headers } : {}) } : { command: c.command, ...(c.args?.length ? { args: c.args } : {}), ...(c.env ? { env: c.env } : {}) });
+    },
+    mcpRemove: ({ name }) => setServer(name, '', null), // (null takes the key out)
+    mcpSwitch: ({ name, on }) => setServer(name, '.enabled', on),
+    async mcpLogin({ name }) { return { open: (await rpc.call('mcpServer/oauth/login', { name })).authorizationUrl }; },
+    async mcpReconnect() { await rpc.call('config/mcpServer/reload'); },
     async commands({ cwd }) {
       const { data } = await rpc.call('skills/list', { cwds: cwd ? [cwd] : [], forceReload: true });
       return { commands: data.flatMap((x) => x.skills).filter((s) => s.enabled).map((s) => ({ name: s.name, kind: 'skill', path: s.path, ...(s.description ? { description: s.description } : {}) })) };

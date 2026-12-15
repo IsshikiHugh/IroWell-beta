@@ -304,6 +304,12 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
 .set-hint { font-size: 12px; color: var(--muted); }
 .set-saved { font-size: 11px; color: var(--ok); min-width: 34px; text-align: right; }
 .set-token { width: 280px; font-family: var(--mono); font-size: 12.5px; padding: 4px 8px; }
+.set-token:disabled { opacity: .5; cursor: default; } /* (greyed as a button is) */
+/* the row that adds an MCP server: its two fields share the row, the name the narrower; what it said goes below them */
+.set-add .set-text { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.set-add .set-token { flex: 1 1 0; width: auto; min-width: 0; }
+.set-add .set-token + .set-token { flex-grow: 2.5; }
+.set-add .set-hint { flex-basis: 100%; }
 .set-link { font-size: 12px; }
 .set-sub { font-weight: 600; }
 .set-field { border-top: 0; padding: 5px 0; }

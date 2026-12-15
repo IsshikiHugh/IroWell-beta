@@ -43,15 +43,16 @@ const inMenu = (label) => async () => {
 };
 const both = (...probes) => async () => { const r = []; for (const p of probes) r.push(await p()); return r.every((x) => x === r[0]) ? r[0] : r.join(' / '); };
 
-// Installing (the fakes are installed), managing MCP servers and the helpers aren't drawn from the contract yet.
-const LATER = ['runtime.install', 'mcp.manage', 'helper.agent'];
+// Installing (the fakes are installed) and the helpers aren't drawn from the contract yet.
+const LATER = ['runtime.install', 'helper.agent'];
 // The Usage page on this engine's tab: there (a level on the tiles, bars on the card), or what the empty card says.
 const onUsage = (card, level) => async () => {
   await page.click('#usageBtn');
   await page.locator('#usageProvider button', { hasText: new RegExp(`^${engineLabel.replace('.', '\\.')}$`) }).click();
   const note = page.locator(`#usageView ${card} .chart-note`).first(), there = level ? page.locator('#usageView .stat-v', { hasText: level }).first() : page.locator(`#usageView ${card} path.k-in`).first();
-  await until(async () => await there.count() || (await note.count() && /^this fake/.test(await note.innerText())), 8000, 'the Usage page is drawn').catch(() => {});
-  const said = await there.count() ? 'on' : `grey: ${await note.innerText()}`;
+  // (with nothing on file the page waits for its loading logo's turn to end, 4 s, before it draws)
+  await until(async () => await there.count() || (await note.count() && /^this fake/.test(await note.innerText())), 20000, 'the Usage page is drawn');
+  const said = await there.count() ? 'on' : `grey: ${await note.count() ? await note.innerText() : '(nothing drawn)'}`;
   await page.click('#usageBack');
   return said;
 };
@@ -95,6 +96,14 @@ const ROWS = {
   compact: { probe: command('compact') },
   account: { probe: command('login') },
   'mcp.status': { probe: command('mcp') },
+  // (the row that adds a server, in Settings on the session's engine's tab, stands for every control of the list)
+  'mcp.manage': { probe: async () => {
+    await page.click('#settingsBtn');
+    await page.locator('.set-details summary', { hasText: 'MCP servers' }).click();
+    const said = await control(page.locator('.set-add button'));
+    await page.click('#modal .modal-head button');
+    return said;
+  } },
   'stream.text': { say: 'Reply with just: one two three four five six seven eight nine ten', want: 'in one piece', probe: async () => {
     const sid = await page.locator('.sess.active').getAttribute('data-sid');
     if (!/one two .* ten/.test(await last.locator('.assistant').innerText())) return 'nothing';
