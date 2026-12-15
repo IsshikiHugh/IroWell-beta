@@ -119,14 +119,13 @@ check(exactly(declarationProblems({ ...base(), icon: '<img src=x>' }), /^icon: n
 
 // ---- the page knows no engine by name ----
 // What the page does follows from each engine's declaration alone: its code (outside comments) names no engine there is,
-// by its id, label or vendor. (The Output style page is still Claude Code's own: IroWell's, for every engine, is to come.)
+// by its id, label or vendor.
 {
-  const UI = new URL('../../client/ui/', import.meta.url), LATER = { 'styles.js': /./, 'settings.js': /Output style/ };
+  const UI = new URL('../../client/ui/', import.meta.url);
   const names = [...new Set(ENGINES.flatMap((e) => [e.id, e.label, e.vendor]))];
   const found = [];
   for (const f of fs.readdirSync(UI).filter((f) => f.endsWith('.js'))) {
     codeOf(fs.readFileSync(new URL(f, UI), 'utf8')).split('\n').forEach((line, i) => {
-      if (LATER[f]?.test(line)) return;
       for (const n of names) if (new RegExp(`\\b${n}\\b`, 'i').test(line)) found.push(`${f}:${i + 1} ${n}`);
     });
   }

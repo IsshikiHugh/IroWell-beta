@@ -940,6 +940,7 @@ function onLine(c, l) {
     forgetAccounts(c.id);
     syncUsageSoon();
     slackInTurn(() => slackTo(c)).catch((e) => console.error('Slack settings:', e.message));
+    styleTo(c).catch((e) => console.error('Your style:', e.message));
   } else if (m.type === 'shutdown') { // the daemon is stopping (asked to, by us or by another client)
     c.stopped = true;
     console.log(`the server on ${c.host || 'this machine'} was stopped; Start server in the UI starts it again`);
@@ -1486,6 +1487,27 @@ async function slackTo(c) {
   const r = await request(c, { type: 'slackConfig' });
   if (r.error == null && !((r.data?.at || 0) >= at)) await request(c, { type: 'slackConfigSet', slack: kept.slack ?? null, at });
 }
+// ---- the user's style: the part of the system prompt that is theirs, the same on every server ----
+// Kept here (Settings → System prompt → Your style) and given to each daemon when it says hello and whenever it is
+// saved, if newer than the one it has (see the daemon's STYLE_FILE). `c.style`: whether that daemon has this copy
+// ('ok'), or is from before styles ('older').
+const styleFile = () => path.join(LOCAL_DIR, 'my-style.json'); // { text, at } (the daemon's own copy, on this machine too: style.json)
+const readStyle = () => { try { const j = JSON.parse(fs.readFileSync(styleFile(), 'utf8')); return { text: String(j.text ?? ''), at: Number(j.at) || 0 }; } catch { return { text: '', at: 0 }; } };
+const styleVersion = (text) => createHash('sha1').update(text).digest('hex').slice(0, 12);
+async function styleTo(c) {
+  const kept = readStyle();
+  if (!kept.at) return;
+  const r = await request(c, { type: 'styleSet', text: kept.text, at: kept.at });
+  c.style = r.error == null ? (r.data?.at >= kept.at ? 'ok' : 'newer') : /doesn't know "styleSet"/.test(r.error) ? 'older' : 'failed';
+}
+// Saved from the page (`version`: the text as the page read it; a copy changed since, by another page, is not written over).
+async function saveStyle({ text, version }) {
+  if (typeof text !== 'string') throw new Error('A style is text');
+  if (version !== styleVersion(readStyle().text)) throw new Error('Your style was changed since this page loaded it. Reload it (your edit stays as a draft) and save again.');
+  const kept = { text: text.replace(/\s*$/, text.trim() ? '\n' : ''), at: Date.now() };
+  writeAtomic(styleFile(), JSON.stringify(kept));
+  await Promise.all([...conns.values()].filter((c) => c.up && c.lastHello).map((c) => styleTo(c).catch(() => {})));
+}
 // One at a time (a change and a hello each read the copy kept here, and send from it): in the order they came.
 let slackChain = Promise.resolve();
 const slackInTurn = (fn) => { const p = slackChain.then(fn); slackChain = p.catch(() => {}); return p; };
@@ -2008,12 +2030,13 @@ function handle(req, res) {
         catch (e) { return json({ error: e.message, ...(e.conflict ? { conflict: e.conflict } : {}) }); }
       }
       // The UI Skills page: this checkout's skills/ (a server gets them from here), and which servers run them.
-      if (/^uiSkill/.test(cmd?.type || '')) {
+      if (/^ui(Skill|Style)/.test(cmd?.type || '')) {
         try {
           if (cmd.type === 'uiSkillFile') return json({ data: skillFile(SKILLS_DIR, cmd) });
-          if (cmd.type === 'uiSkillSave') (cmd.name == null ? savePrompt : saveSkill)(SKILLS_DIR, cmd);
+          if (cmd.type === 'uiStyleSave') await saveStyle(cmd);
+          else if (cmd.type === 'uiSkillSave') (cmd.name == null ? savePrompt : saveSkill)(SKILLS_DIR, cmd);
           else if (cmd.type === 'uiSkillNew') newSkill(SKILLS_DIR, cmd);
-          else if (cmd.type !== 'uiSkills') return res.writeHead(400).end();
+          else if (cmd.type !== 'uiSkills' && cmd.type !== 'uiStyleSave') return res.writeHead(400).end();
           // (asked again: the local daemon reads this skills/ itself, so an edit here is already its own)
           const live = [...conns.values()].filter((c) => c.lastHello);
           await Promise.all(live.filter((c) => c.up).map(async (c) => {
@@ -2021,8 +2044,9 @@ function handle(req, res) {
             if (typeof r?.data === 'string') c.lastHello.code = r.data;
           }));
           // (uncommitted: the host runs the last commit, and the files here differ from it)
-          const servers = live.map((c) => ({ id: c.id, host: c.local ? 'this machine' : c.host, current: !stale(c), uncommitted: shipCode(c) !== localCode() }));
-          return json({ data: { ...listSkills(SKILLS_DIR), servers } });
+          const servers = live.map((c) => ({ id: c.id, host: c.local ? 'this machine' : c.host, current: !stale(c), uncommitted: shipCode(c) !== localCode(), style: c.up ? c.style || 'ok' : 'away' }));
+          const st = readStyle();
+          return json({ data: { ...listSkills(SKILLS_DIR), style: { text: st.text, version: styleVersion(st.text) }, servers } });
         } catch (e) { return json({ error: e.message }); }
       }
       if (cmd?.type === 'peerAllow') { peerAllows.get(String(cmd.id))?.done(cmd.allow === true); return json({ data: null }); }

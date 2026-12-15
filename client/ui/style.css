@@ -1221,9 +1221,9 @@ table.keys td.key-act { width: 80px; padding-right: 0; text-align: right; }
 .swatch-dot { width: 12px; height: 12px; border-radius: 50%; }
 
 /* ---------- the full pages (Usage Analysis, UI Skills, Output style): each takes the whole of <main> ---------- */
-main.usage-mode > :not(#usageView), main.skills-mode > :not(#skillsView), main.styles-mode > :not(#stylesView), main.plugins-mode > :not(#pluginsView) { display: none !important; }
-:is(#usageView, #skillsView, #stylesView, #pluginsView) { flex: 1; min-height: 0; padding: 18px 48px 22px; display: flex; flex-direction: column; }
-:is(#usageView, #skillsView, #stylesView, #pluginsView)[hidden] { display: none; }
+main.usage-mode > :not(#usageView), main.skills-mode > :not(#skillsView), main.plugins-mode > :not(#pluginsView) { display: none !important; }
+:is(#usageView, #skillsView, #pluginsView) { flex: 1; min-height: 0; padding: 18px 48px 22px; display: flex; flex-direction: column; }
+:is(#usageView, #skillsView, #pluginsView)[hidden] { display: none; }
 
 /* ---------- Usage Analysis page (fills the view without scrolling) ---------- */
 #usageView { overflow-y: auto; }
@@ -1236,8 +1236,8 @@ main.usage-mode > :not(#usageView), main.skills-mode > :not(#skillsView), main.s
 #usageSync.on { opacity: 1; pointer-events: auto; transition: none; }
 #usageSync .uc-top { gap: 12px; }
 /* ← Back to the session (here, and on the UI Skills and Output style pages) */
-:is(#usageView, #skillsView, #stylesView, #pluginsView) .usage-bar > button { padding: 6px 14px; font-size: 13px; color: var(--muted); }
-:is(#usageView, #skillsView, #stylesView, #pluginsView) .usage-bar > button:hover { color: var(--fg); }
+:is(#usageView, #skillsView, #pluginsView) .usage-bar > button { padding: 6px 14px; font-size: 13px; color: var(--muted); }
+:is(#usageView, #skillsView, #pluginsView) .usage-bar > button:hover { color: var(--fg); }
 #usageBody { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* the logo turning in the middle while the page has nothing to draw yet */
 .usage-wait { flex: 1; display: grid; place-items: center; color: var(--accent); }
@@ -1297,7 +1297,6 @@ main.usage-mode > :not(#usageView), main.skills-mode > :not(#skillsView), main.s
 .sk-error { margin: 24px auto; max-width: 520px; padding: 14px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--bad); font-size: 13.5px; }
 .set-open { font-size: 13px; padding: 4px 12px; white-space: nowrap; }
 /* The Output style page (styles.js): the UI Skills page's list and editor; its checkbox is Past sessions' (.hall). */
-#stylesView .hall { align-self: flex-start; margin-top: 16px; font-size: 13px; color: var(--fg); }
 /* The Plugins page (plugins.js): the UI Skills page's list and editor, three places a widget can show, and the servers to tick (.hall). */
 #pluginsView .sk-modes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .pl-desc { font-size: 13.5px; line-height: 1.5; margin-top: 8px; }

@@ -6,7 +6,6 @@ import { openSettings } from './settings.js';
 import { portsButton } from './ports.js';
 import { leftRunningButton, gotLeftRunning } from './leftrunning.js';
 import { createSkillsPage } from './skills.js';
-import { createStylesPage } from './styles.js';
 import { createProgress } from './progress.js';
 import { createTodo } from './todo.js';
 import { createWidgets } from './widgets.js';
@@ -157,10 +156,8 @@ function switchEngine(s, engine) {
 // Each tab shows one server, named in its URL (?server=local or ?server=ssh:<host>), so tabs can show
 // different servers at once. A tab opened without one starts on the server picked last.
 let serverId = new URLSearchParams(location.search).get('server') || '';
-// The UI Skills page (Settings → UI skills): the system prompt and skills that tell Claude about this UI.
+// The UI Skills page (Settings → UI skills): the system prompt (IroWell's part and the user's style) and the skills.
 const skillsPage = createSkillsPage({ call, post, openModal, ask, serverId: () => serverId });
-// The Output style page (Settings → Output style): Claude Code's output styles on this server, to pick and edit.
-const stylesPage = createStylesPage({ call, post });
 // The Plugins page (Settings → Plugins): which servers each plugin's widget shows on.
 const pluginsPage = createPluginsPage({ call, post, openModal, onChange: () => widgets.reload() });
 let serverName = '';     // "local", or the remote host's name, for the tab's title
@@ -256,8 +253,9 @@ function onStream(d) {
     if (!d.target && !pickerOpen()?.dataset.required) pickServer(true);
     else if (d.target && pickerOpen()?.dataset.required) closePicker();
     // Only as it comes up: a status comes for every step of a deploy, a port change and more, and the
-    // progress list drawn again would drop an item being reworded or dragged.
-    if (up && !was) { engines.load(); recheckBtw(); setTimeout(loadOverview, 500); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadForward(); }
+    // progress list drawn again would drop an item being reworded or dragged. (What every session runs in the
+    // background is asked at once: the log is in, and a dot would show idle until the answer.)
+    if (up && !was) { engines.load(); recheckBtw(); loadOverview(); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadForward(); }
     // (the log replayed meanwhile: the open session is drawn now, once, from its last turns)
     if (replaying) { replaying = false; if (current && sessions[current]) opened(current); else renderFeed(); }
   } else if (d.type === 'peerAllow') allowPeer(d);
@@ -421,7 +419,6 @@ function forgetServer() {
   engines.reset();
   closeBtw();
   showPage(null);
-  stylesPage.reset();
   closeFloating(false); closeModal();
   resources.reset();
   for (const k of Object.keys(buffers)) delete buffers[k];
@@ -1917,9 +1914,9 @@ document.addEventListener('keydown', (ev) => {
   const step = matches('anchor.prev', ev) ? -1 : matches('anchor.next', ev) ? 1 : 0;
   if (step && !$('modal') && !floating && !covered() && !elsewhere) { ev.preventDefault(); stepAnchor(step); }
 }, true);
-// A page over the conversation (Usage, UI skills, Output style, Plugins): the session's keys (⇧Tab,
+// A page over the conversation (Usage, UI skills, Plugins): the session's keys (⇧Tab,
 // ⌥M, Ctrl+C…) would act on a session that doesn't show.
-const covered = () => /\b(usage|skills|styles|plugins)-mode\b/.test(document.querySelector('main').className);
+const covered = () => /\b(usage|skills|plugins)-mode\b/.test(document.querySelector('main').className);
 
 function countdown(iso, days) {
   if (!iso) return '';
@@ -3348,8 +3345,7 @@ async function openHistory(dir) {
 
 // ---------------------------------------------------------------- full pages (not tied to a session)
 
-// What shows in place of the conversation: 'usage' (plan usage), 'skills' (UI Skills), 'styles' (Output
-// style), 'plugins' (Plugins), or none of them (null: the conversation). A page closes the btw window, which is the conversation's.
+// What shows in place of the conversation: 'usage' (plan usage), 'skills' (UI Skills), 'plugins' (Plugins), or none of them (null: the conversation). A page closes the btw window, which is the conversation's.
 function showPage(name) {
   if (name) closeBtw();
   const usage = name === 'usage';
@@ -3359,10 +3355,8 @@ function showPage(name) {
   $('usageView').hidden = !usage;
   $('usageBtn').classList.toggle('on', usage);
   if (name !== 'skills') skillsPage.hide();
-  if (name !== 'styles') stylesPage.hide();
   if (name !== 'plugins') pluginsPage.hide();
   if (name === 'skills') skillsPage.show();
-  if (name === 'styles') stylesPage.show();
   if (name === 'plugins') pluginsPage.show();
 }
 
@@ -3495,7 +3489,7 @@ $('settingsBtn').onclick = async () => {
   if (!appSettings) return tell('Not connected to the server right now.');
   // (the pages open from the Settings dialog, which goes)
   openSettings({
-    openModal, call, openSkills: () => { closeModal(); showPage('skills'); }, openPlugins: () => { closeModal(); showPage('plugins'); }, openStyles: () => { closeModal(); showPage('styles'); },
+    openModal, call, openSkills: (at) => { closeModal(); skillsPage.at(at); showPage('skills'); }, openPlugins: () => { closeModal(); showPage('plugins'); },
     getSettings: () => appSettings,
     colors: Object.keys(SESSION_COLORS), setThemeColor, serverName: () => serverName,
     engine: sessions[current]?.engine, cwd: sessions[current]?.cwd || folders?.[0],

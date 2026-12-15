@@ -34,16 +34,6 @@ export function skillsCopy() {
   return dir;
 }
 
-// The Output style page edits this folder in place of ~/.claude (IRO_STYLES_HOME): a style of the user's, and their settings.
-export function stylesHome() {
-  const dir = dirOf('claude-home', {
-    'output-styles/mine.md': '---\nname: Mine\ndescription: A style of my own\ncolor: blue\n---\n\nAnswer in haiku.\n',
-    'settings.json': JSON.stringify({ model: 'opus' }, null, 2),
-  });
-  process.env.IRO_STYLES_HOME = dir;
-  return dir;
-}
-
 // Synthetic plan-usage history in the daemon's usage.jsonl: 3 days, a sample every 30 minutes, on the :00/:30
 // marks as the daemon stamps them. (IRO_NO_USAGE_RECORD: the daemon adds no real samples; a real weekly reset
 // would start a cycle the synthetic days are not in.) Returns the file and when its last 5-hour window resets.
@@ -94,7 +84,7 @@ export function costTranscripts() {
 }
 
 // Settings opened from the button below the usage card (on the open session's engine's tab); with `row`, the page
-// that row opens (UI plugins, UI skills: General; Output style: Claude), from the tab that has it.
+// that row opens (System prompt, UI skills, UI plugins: General), from the tab that has it.
 export async function openSettings(page, row) {
   await page.click('#settingsBtn');
   await page.locator('.modal .settings .set-row').first().waitFor({ timeout: 8000 });

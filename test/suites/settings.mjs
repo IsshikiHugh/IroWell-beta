@@ -1,10 +1,9 @@
 // Settings: the defaults of a new session, how General is grouped; the UI skills page; the folder's past sessions
-// dialog, the folder picker, removing a folder, Detach. On the fake engine. (The Output style page, Claude Code's own,
-// and a folder's Claude settings: test/suites/claude-sidebar.mjs. So are the theme colour and the sampling interval for
-// now: a server without Claude refuses them, see there.)
+// dialog, the folder picker, removing a folder, Detach. On the fake engine. (A folder's Claude settings:
+// test/suites/claude-sidebar.mjs.)
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, check, until, startClient, openPage, endSuite, addFolder, hold, outDir, routeCmd, workDir, onFakes, MODE } from '../lib.mjs';
+import { PORT, check, until, startClient, openPage, endSuite, addFolder, hold, outDir, routeCmd, workDir, onFakes, eventStream, MODE } from '../lib.mjs';
 import { skillsCopy, openSettings, answered, soon, drop400s, dropNotice } from './_qb.mjs';
 
 onFakes();
@@ -14,7 +13,7 @@ const REM = workDir('settings-edits', { '.fake-engine.json': JSON.stringify({ ac
 const SKILLS = skillsCopy();
 // (the folders registered before the page opens: one added in the moment the page connects can be lost to the
 // page's own first look at the list, answered after it)
-const { client, cmd: rpc } = await startClient(PORT);
+const { client, cmd: rpc, token } = await startClient(PORT);
 for (const dir of [REM, WORK]) await rpc({ type: 'addFolder', path: dir });
 const { browser, page, errors } = await openPage(PORT);
 const FOLDER = `.folder[data-dir="${WORK}"]`, REMF = `.folder[data-dir="${REM}"]`;
@@ -88,7 +87,7 @@ await page.locator('.modal-head button').click();
   await openSettings(page, 'UI skills');
   await sk('.sk-item').first().waitFor({ timeout: 5000 });
   const names = await sk('.sk-item .sk-name').allTextContents();
-  check(names[0] === 'system-prompt.md' && names.includes('mermaid') && names.includes('session-context') && await page.locator('.modal').count() === 0 && await page.locator('#content').isHidden(),
+  check(names[0] === 'IroWell UI' && names.includes('mermaid') && names.includes('session-context') && await page.locator('.modal').count() === 0 && await page.locator('#content').isHidden(),
     `Settings → UI skills opens a page over the session (${names})`);
   check(/about \d+ tokens/.test(await sk('.sk-note').first().textContent()) && (await sk('.sk-area').inputValue()) === fs.readFileSync(path.join(SKILLS, 'system-prompt.md'), 'utf8'), 'it opens on the system prompt, with its size');
   check(await sk('.sk-server.ok').count() === 1, 'this machine runs these files');
@@ -137,6 +136,28 @@ await page.locator('.modal-head button').click();
   await unroute();
   drop400s(errors);
   await sk('.usage-bar > button').click();
+}
+
+{ // Settings → System prompt: the same page, on the prompt's second part, the user's style: kept by this client, given to
+  // the server at once, and told to every engine after IroWell's part
+  const sk = (sel) => page.locator(`#skillsView ${sel}`);
+  await openSettings(page, 'System prompt');
+  await sk('.sk-item.on').waitFor({ timeout: 5000 });
+  const names = await sk('.sk-item .sk-name').allTextContents();
+  check(names.slice(0, 2).join() === 'IroWell UI,Your style' && (await sk('.sk-item.on .sk-name').textContent()) === 'Your style' && (await sk('.sk-area').inputValue()) === '',
+    `it opens on the system prompt's second part, your style, empty to begin with (${names.slice(0, 3)})`);
+  await sk('.sk-area').fill('Reply in the language I write in.');
+  await save();
+  await sk('.sk-item.dirty').waitFor({ state: 'detached', timeout: 5000 });
+  const kept = JSON.parse(fs.readFileSync(path.join(process.env.IRO_DIR, 'my-style.json'), 'utf8'));
+  check(kept.text === 'Reply in the language I write in.\n' && kept.at > 0 && await sk('.sk-server.ok').count() === 1, `Save keeps it in this client, and the server has it (${JSON.stringify(kept)})`);
+  await sk('.usage-bar > button').click();
+  const T = eventStream(PORT, token);
+  const { sid } = (await rpc({ type: 'new', cwd: WORK, text: 'What were you given' })).data;
+  const told = await soon(() => T.lastText(sid), (t) => /instructions/.test(t), 'the engine answers what it was given', 15000);
+  const at = (x) => told.indexOf(x);
+  check(at('# IroWell UI') >= 0 && at('Reply in the language I write in.') > at('# IroWell UI'), 'a new session of the engine is told it, after IroWell\'s part');
+  await rpc({ type: 'archive', sid });
 }
 
 // a draft opened later starts with the defaults from Settings too, over its folder's own mode

@@ -365,7 +365,7 @@ function create(host, can, { script, pace }) {
     async mcpSave({ name }) { servers.set(name, { state: 'connected', tools: [] }); },
     async mcpRemove({ name }) { server(name); servers.delete(name); },
     async mcpSwitch({ name, on }) { server(name).state = on ? 'connected' : 'off'; },
-    async mcpLogin({ name }) { Object.assign(server(name), { state: 'connected', tools: ['find'], why: undefined }); return { open: 'https://example.com/mcp' }; },
+    async mcpLogin({ name }) { Object.assign(server(name), { state: 'connected', tools: ['find'], why: undefined }); return { open: `https://example.com/mcp${process.env.IRO_FAKE_MCP_CALLBACK ? `?redirect_uri=${encodeURIComponent(`http://localhost:${process.env.IRO_FAKE_MCP_CALLBACK}/callback`)}` : ''}` }; }, // (IRO_FAKE_MCP_CALLBACK: the port its sign-in would come back to)
     async mcpReconnect({ name }) { server(name).state = 'connected'; },
     async commands() { return { commands: COMMANDS }; },
     async history({ cwd, cursor, limit = 50 }) {

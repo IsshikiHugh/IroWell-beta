@@ -12,7 +12,10 @@ import path from 'node:path';
 // What `ssh -G portbox` prints: one plain forward, and two that are no port of the host at localhost.
 const SSH_G = path.join(workDir('ports-ssh'), 'ssh-g');
 fs.writeFileSync(SSH_G, 'user me\nlocalforward 45991 [localhost]:45992\nlocalforward 45993 [otherhost]:80\nremoteforward 9000 [localhost]:9001\n');
-const { dir: RDIR, env } = fakeHost('portbox', { extra: { IRO_NO_USAGE_RECORD: '1', FAKE_SSH_G: SSH_G } });
+// (and a fake engine beside Claude, whose MCP sign-in comes back to port MCP_BACK of the server)
+const MCP_BACK = await freePort();
+const { dir: RDIR, env } = fakeHost('portbox', { extra: { IRO_NO_USAGE_RECORD: '1', FAKE_SSH_G: SSH_G,
+  IRO_TEST_ENGINES: path.join(REPO, 'test', 'fixtures', 'fake-engines.mjs'), IRO_FAKE_ENGINES: 'fake-a', IRO_FAKE_MCP_CALLBACK: String(MCP_BACK) } });
 
 // Something served on the "server": an HTTP server that says its name. (get: a new connection each time.)
 const serve = (name) => new Promise((resolve) => {
@@ -160,6 +163,13 @@ try {
   await until(async () => await page.locator(`.pt-row[data-port="${c}"]`).count() === 0, 5000, 'Remove takes the port off the list');
   check(await get(lc) === null && !of(c), 'and nothing listens on its local port any more');
   check(errors.length === 0, `no page errors (${errors.join(' | ')})`);
+
+  // ---- signing in to an MCP server on it: the port the sign-in comes back to is forwarded first, at the same number ----
+  {
+    check(!of(MCP_BACK), 'the sign-in\'s port is not forwarded before');
+    const r = await cmd({ type: 'engine', engine: 'fake-a', op: 'mcpLogin', args: { name: 'tickets' } });
+    check(/redirect_uri/.test(r.data?.open || '') && await until(() => of(MCP_BACK)?.local === MCP_BACK, 10000), `an MCP sign-in on a server forwards the port it comes back to, at the same number (${r.error || r.data?.open})`);
+  }
 
   // ---- the forwards ssh ends (the network dropped): its ports come back on the local ports they had ----
   execFileSync('pkill', ['-f', 'fakebin/ssh -T -M .* portbox ']);

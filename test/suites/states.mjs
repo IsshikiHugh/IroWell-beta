@@ -125,10 +125,15 @@ async function turnWhileAway({ logo = false } = {}) {
   check(d.working === 'dot st-busy' && d.away === 'dot st-busy unseen' && d.back === 'dot st-busy background',
     `a turn that ended while you were away (background shell running): green with two rings, one once you open it (${JSON.stringify(d)})`);
   check(d.turning && d.stops, `while a dot sends out two rings the sidebar's logo turns, and it stops once you have opened the session (${JSON.stringify(d)})`);
+  // (what every session runs in the background is asked as the page connects, not only in the round every 30 s)
+  const asked = [];
+  const seen = (r) => { if (r.url().endsWith('/cmd') && /^\{"type":"overview"/.test(r.postData() || '')) asked.push(Date.now()); };
+  page.on('request', seen);
   await reloadPage(page);
   await workRows.first().waitFor({ timeout: 10000 });
-  await wait(300);
-  check(!/unseen/.test(await rowDot()), `what you have looked at stays so over a reload (${await rowDot()})`);
+  check(await until(() => asked.length > 0, 5000), 'the page asks what every session runs in the background as it connects');
+  page.off('request', seen);
+  check(await until(async () => await rowDot() === 'dot st-busy background', 5000), `what you have looked at stays so over a reload, and the background shell still shows (${await rowDot()})`);
   await workRows.first().click();
   await page.click('#railtabs button[data-tab="tasks"]');
   await page.locator('#runlist .run-item .run-stop').first().waitFor({ timeout: 10000 }).catch(() => {});

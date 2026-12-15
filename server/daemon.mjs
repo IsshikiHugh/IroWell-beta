@@ -50,7 +50,11 @@ const SKILLS_DIR = process.env.IRO_SKILLS_DIR || [new URL('./skills/', import.me
 const UI_PROMPT_FILE = SKILLS_DIR && path.join(SKILLS_DIR, 'system-prompt.md');
 const readPrompt = (file) => { try { return fs.readFileSync(file, 'utf8').trim(); } catch { return ''; } };
 // (remotePrompt: what a session is told besides while the user is on another computer; see "where the user is")
-const uiPrompt = () => [readPrompt(UI_PROMPT_FILE), remotePrompt()].filter(Boolean).join('\n\n');
+// The user's style (Settings → System prompt → Your style): kept by the client on the user's computer and given to
+// every daemon it connects to (styleSet), the same on every server; it follows IroWell's own part.
+const STYLE_FILE = path.join(DIR, 'style.json'); // { text, at }
+const style = () => { try { const j = JSON.parse(fs.readFileSync(STYLE_FILE, 'utf8')); return { text: typeof j.text === 'string' ? j.text : '', at: Number(j.at) || 0 }; } catch { return { text: '', at: 0 }; } };
+const uiPrompt = () => [readPrompt(UI_PROMPT_FILE), style().text.trim(), remotePrompt()].filter(Boolean).join('\n\n');
 // Fingerprint of this release's code (CODE_FILES, beside this file) as it started and of skills/ as it is
 // now (what the next session gets): the client takes the same one of its checkout (client/main.mjs) to
 // spot an outdated server.
@@ -225,83 +229,6 @@ function skillList() {
 // The id a session's engine knows its conversation by.
 const nativeOf = (s) => s.nativeSessionId || null;
 const alive = (s) => !!s && !s.closed && s.state !== 'ended'; // its CLI runs here (not detached)
-
-// ---- output styles (Settings → Output style): Claude Code's own, shared with the terminal's `claude` ----
-// A style is a Markdown file in ~/.claude/output-styles: front matter (name, description,
-// keep-coding-instructions) and the text Claude Code sends with the first message of a session. Which one
-// is used is `outputStyle` in ~/.claude/settings.json (none: Default); a folder's own .claude settings can
-// pick another for the sessions there. Claude Code reads both as a session starts.
-// (IRO_STYLES_HOME: another folder in place of ~/.claude, for the tests)
-const STYLES_HOME = process.env.IRO_STYLES_HOME || CLAUDE_DIR;
-const STYLES_DIR = path.join(STYLES_HOME, 'output-styles');
-const STYLE_SETTINGS = path.join(STYLES_HOME, 'settings.json');
-const BUILT_IN_STYLES = [
-  { name: 'Default', setting: 'default', description: 'Claude Code\'s own: made for getting software work done.' },
-  { name: 'Explanatory', setting: 'Explanatory', description: 'Explains its choices with short "Insights" while it works.' },
-  { name: 'Learning', setting: 'Learning', description: 'Learn by doing: shares Insights, and asks you to write small pieces of code yourself.' },
-];
-const styleVersion = (text) => createHash('sha1').update(text).digest('hex').slice(0, 12);
-// { name, description, keepCoding, body, rest: front matter lines it doesn't know, kept as they are }
-function parseStyle(text, file) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
-  const out = { name: path.basename(file, '.md'), description: '', keepCoding: false, body: m ? text.slice(m[0].length) : text, rest: [] };
-  const value = (v) => { v = v.trim(); try { return /^["']/.test(v) ? (v[0] === '"' ? JSON.parse(v) : v.slice(1, -1).replaceAll("''", "'")) : v; } catch { return v; } };
-  for (const line of m ? m[1].split(/\r?\n/) : []) {
-    const kv = /^([\w-]+):(.*)$/.exec(line);
-    if (kv?.[1] === 'name' && value(kv[2])) out.name = value(kv[2]);
-    else if (kv?.[1] === 'description') out.description = value(kv[2]);
-    else if (kv?.[1] === 'keep-coding-instructions') out.keepCoding = /^true$/i.test(value(kv[2]));
-    else out.rest.push(line);
-  }
-  out.body = out.body.replace(/^\r?\n/, '');
-  return out;
-}
-const styleText = ({ name, description, keepCoding, body, rest = [] }) =>
-  ['---', `name: ${JSON.stringify(name)}`, `description: ${JSON.stringify(description)}`, `keep-coding-instructions: ${keepCoding ? 'true' : 'false'}`, ...rest, '---', '', body.trim(), ''].join('\n');
-// The user's styles, by file name: { file, name, description, keepCoding, body, version, rest }.
-function userStyles() {
-  let files = [];
-  try { files = fs.readdirSync(STYLES_DIR).filter((f) => f.endsWith('.md')).sort((a, b) => a.localeCompare(b)); } catch {}
-  return files.flatMap((file) => {
-    try {
-      const text = fs.readFileSync(path.join(STYLES_DIR, file), 'utf8');
-      return [{ file, ...parseStyle(text, file), version: styleVersion(text) }];
-    } catch { return []; }
-  });
-}
-function userStyle(file, version) {
-  const s = typeof file === 'string' && userStyles().find((x) => x.file === file);
-  if (!s) throw new Error('That style is no longer in ~/.claude/output-styles');
-  if (version != null && s.version !== version) throw new Error('That style was changed on disk since the page read it: Revert to see it as it is now');
-  return s;
-}
-// The settings file as written, and `outputStyle` in it. A file that is not JSON is never written over.
-function styleSettings() {
-  let text = '';
-  try { text = fs.readFileSync(STYLE_SETTINGS, 'utf8'); } catch { return { json: {}, active: 'default' }; }
-  let json;
-  try { json = JSON.parse(text); } catch {}
-  if (!json || typeof json !== 'object' || Array.isArray(json)) return { json: null, active: 'default' };
-  return { json, active: typeof json.outputStyle === 'string' && json.outputStyle ? json.outputStyle : 'default' };
-}
-function useStyle(setting) {
-  const { json } = styleSettings();
-  if (!json) throw new Error(`${STYLE_SETTINGS} is not JSON: it is left as it is`);
-  if (setting === 'default') delete json.outputStyle; else json.outputStyle = setting;
-  // (through a link, the file it points to is written: a settings.json kept in a dotfiles repo stays there)
-  let file = STYLE_SETTINGS;
-  try { file = fs.realpathSync(STYLE_SETTINGS); } catch { fs.mkdirSync(STYLES_HOME, { recursive: true }); }
-  writeFileAtomic(file, JSON.stringify(json, null, 2) + '\n');
-}
-// What the Output style page shows: { styles: [{ name, setting, description, builtIn } or a user's style],
-// active: the `outputStyle` setting ('default' when none), dir: where the user's styles are }
-function stylesShown() {
-  const mine = userStyles().map(({ rest, ...s }) => ({ ...s, setting: s.name }));
-  const home = os.homedir();
-  const dir = STYLES_DIR.startsWith(home + path.sep) ? `~${STYLES_DIR.slice(home.length)}` : STYLES_DIR;
-  return { styles: [...BUILT_IN_STYLES.map((s) => ({ ...s, builtIn: true })), ...mine], active: styleSettings().active, dir };
-}
-const styleNameTaken = (name) => [...BUILT_IN_STYLES, ...userStyles()].some((s) => s.name.toLowerCase() === name.toLowerCase());
 
 // What a session's CLI is started with that decides which tools it has, and so what its system prompt says.
 // The Artifact tools and forked subagents, which a headless CLI leaves out, are turned on unless the
@@ -1634,40 +1561,13 @@ const handlers = {
     return { mode: defaultMode(dir), effort: setting(dir, (j) => j?.effortLevel), modelEfforts };
   },
   getSettings() { return shownSettings(); },
-  // Settings → Output style (see "output styles"). Each command answers with the page's new list (stylesShown).
-  outputStyles() { return stylesShown(); },
-  // A new style of the user's, empty, named `name` (its file: the name, made safe for a file name).
-  outputStyleNew(c, { name }) {
-    name = typeof name === 'string' ? name.trim() : '';
-    if (!name || name.length > 80 || /[\r\n]/.test(name)) throw new Error('Give the style a name of one line');
-    if (styleNameTaken(name)) throw new Error(`There is already a style named ${name}`);
-    const base = name.replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-').replace(/^[.\s-]+|[.\s-]+$/g, '') || 'style';
-    let file = `${base}.md`;
-    for (let i = 2; fs.existsSync(path.join(STYLES_DIR, file)); i++) file = `${base}-${i}.md`;
-    fs.mkdirSync(STYLES_DIR, { recursive: true });
-    writeFileAtomic(path.join(STYLES_DIR, file), styleText({ name, description: '', keepCoding: true, body: '' }));
-    return { ...stylesShown(), file };
-  },
-  // A user's style saved (`version`: as the page read it; a file changed since is not written over).
-  outputStyleSave(c, { file, version, description, keepCoding, body }) {
-    const s = userStyle(file, version);
-    if (typeof description !== 'string' || typeof body !== 'string') throw new Error('A style is text');
-    if (body.length > 200000) throw new Error('That is too long for an output style');
-    writeFileAtomic(path.join(STYLES_DIR, s.file), styleText({ ...s, description: description.replace(/\s+/g, ' ').trim(), keepCoding: !!keepCoding, body }));
-    return stylesShown();
-  },
-  // A user's style removed; if it was the one in use, Default is used again.
-  outputStyleDelete(c, { file, version }) {
-    const s = userStyle(file, version);
-    fs.rmSync(path.join(STYLES_DIR, s.file));
-    if (styleSettings().active === s.name) useStyle('default');
-    return stylesShown();
-  },
-  // The style new sessions use (`setting`: a style's `setting`, 'default' for Default).
-  outputStyleUse(c, { setting }) {
-    if (typeof setting !== 'string' || !stylesShown().styles.some((s) => s.setting === setting)) throw new Error('No such style');
-    useStyle(setting);
-    return stylesShown();
+  // The user's style as the client keeps it (see STYLE_FILE): `at` says which is newer, so a client that has an older one
+  // (or none) never writes over what another computer's client gave.
+  styleConfig() { return { at: style().at }; },
+  styleSet(c, { text, at }) {
+    if (typeof text !== 'string' || text.length > 100000 || !Number.isFinite(at)) throw new Error('A style is text, with when it was written');
+    if (at > style().at) writeJson(STYLE_FILE, { text, at });
+    return { at: style().at };
   },
   // The fingerprint as of now: a daemon that reads a checkout's skills/ follows its edits (see code()).
   serverCode() { return code(true); },
@@ -2619,7 +2519,7 @@ setInterval(() => {
 }, 5000).unref();
 // Commands between client.mjs and daemons only: the page can't send these (client.mjs forwards the
 // page only what `hello` lists).
-const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'peersCli', 'peersReply', 'sessionFetch', 'uiPrompt', 'progressCli', 'workplaceCli', 'testAsk', 'testEmit', 'slackConfig', 'slackConfigSet']);
+const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'peersCli', 'peersReply', 'sessionFetch', 'uiPrompt', 'progressCli', 'workplaceCli', 'testAsk', 'testEmit', 'slackConfig', 'slackConfigSet', 'styleConfig', 'styleSet']);
 function serve(c) {
   if (c.destroyed) return;
   reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), dir: DIR, sdk: SDK, signins: core.signins(), user: USER_NAME, release: RELEASE,
@@ -2906,6 +2806,29 @@ for (const [type, handle] of Object.entries(core.handlers)) {
     const s = sessions.get(args.sid);
     if (s && args.engine && args.engine !== s.engine) throw new Error('The conversation engine cannot be changed');
     return handle(c, s || args.engine ? args : { ...args, engine: defaultEngine() });
+  };
+}
+
+// Signing in to an MCP server: the engine gives the page to open, whose sign-in ends by sending the browser to a port at
+// localhost on this host (`redirect_uri`, where the engine listens for it). The browser is on the user's computer: when
+// this host is another one, that port is forwarded there first, at the same number (the address is the engine's to
+// choose), through the user's IroWell client, as a session's port.mjs asks for one.
+const callbackPort = (link) => {
+  try {
+    const back = new URL(new URL(link).searchParams.get('redirect_uri') || '');
+    const port = Number(back.port || (back.protocol === 'http:' ? 80 : 443));
+    return ['localhost', '127.0.0.1', '[::1]'].includes(back.hostname) && isPort(port) ? port : 0;
+  } catch { return 0; }
+};
+{
+  const ask = handlers.engine;
+  handlers.engine = async (c, args) => {
+    const out = await ask(c, args);
+    const port = args?.op === 'mcpLogin' && reach.get(c)?.remote && callbackPort(out?.open);
+    if (!port) return out;
+    const r = await handlers.portRequest(c, { port, local: port }).catch((e) => { throw new Error(`The sign-in comes back to port ${port} of this server, which could not be forwarded to your computer: ${e.message}`); });
+    if (!r.here && r.local !== port) throw new Error(`The sign-in comes back to port ${port} of this server, and port ${port} on your computer is taken: free it, then sign in again`);
+    return out;
   };
 }
 

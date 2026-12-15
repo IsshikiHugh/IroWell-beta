@@ -1,6 +1,6 @@
 // The Settings panel, a tab each. General: the page's theme colour and the engine a new session starts on
-// (kept on the server the page is on), and what holds across hosts (UI plugins, the Slack app, kept on
-// this computer and sent to every server). One per engine: what a new session of it starts with on this server
+// (kept on the server the page is on), and what holds across hosts (the system prompt, UI skills and plugins, the
+// Slack app, kept on this computer and sent to every server). One per engine: what a new session of it starts with on this server
 // (model, effort, permissions), and its own features (the others' as their declarations offer them). Each change is saved as soon as it
 // is made. Unset values follow the engine's own configuration, which IroWell never edits.
 import { h, imeKey } from './render.js';
@@ -59,9 +59,9 @@ export function openSettings(ctx) {
       row('New session engine', engine.disabled ? 'Reconnect to update this server first' : 'Remember each project’s last choice, or start with a fixed engine', engine),
       row('Sampling interval', 'How often plan usage is recorded on this host (every engine’s), whether the page is open or not',
         select('sampling', st.intervals.map(m => [String(m), m === 60 ? 'Every hour' : `Every ${m} minutes`]), String(st.usageInterval), v => save({ usageInterval: Number(v) }))),
-      link('Output style', 'Claude Code’s output styles on this host', 'Open', ctx.openStyles),
       group('Across hosts'),
-      link('UI skills', 'The system prompt and skills that tell every engine what this web UI can show', 'Manage', ctx.openSkills),
+      link('System prompt', 'Added in every session, whatever its engine: IroWell’s part about this web UI, then your style (language, tone)', 'Edit', () => ctx.openSkills(':style')),
+      link('UI skills', 'The skills that tell every engine what this web UI can show', 'Manage', () => ctx.openSkills()),
       link('UI plugins', 'IroWell widgets and the servers they appear on', 'Manage', ctx.openPlugins));
     const slack = await ctx.call('slackState', {}, { quiet: true });
     if (slack && pane.isConnected) pane.append(...slackSection(slack, { call: ctx.call }));

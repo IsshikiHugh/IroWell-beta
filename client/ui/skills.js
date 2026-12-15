@@ -1,8 +1,9 @@
-// The UI Skills page (opened from Settings): what the agent is told about this web UI. It edits skills/ in the
-// client's checkout, which servers only ever get from the client (install, update; another host gets them
-// as last committed): the system
-// prompt (system-prompt.md) and each skill's description, how it is used and its text. An edit not saved
-// yet stays as a draft while the page is closed, until saved or reverted.
+// The UI Skills page (opened from Settings): what the agent is told in every IroWell session, whatever its engine.
+// The system prompt has two parts: IroWell's own, about this web UI (system-prompt.md), and the user's style (how
+// to write: language, tone), kept by this client on this computer and given to every server at once. The skills are
+// each skill's description, how it is used and its text. IroWell's part and the skills are skills/ in the client's
+// checkout, which servers only ever get from the client (install, update; another host gets them as last
+// committed). An edit not saved yet stays as a draft while the page is closed, until saved or reverted.
 import { h, markdown, highlight, langOf, imeKey } from './render.js';
 import { holdToRun, holding } from './hold.js';
 import { fullPage, askFor } from './page.js';
@@ -14,7 +15,7 @@ const MODES = [
   ['off', 'Off', 'Neither: the agent doesn\'t see it and it isn\'t a command'],
 ];
 const MODE_TAG = { passive: 'passive', both: 'agent + /', command: '/ only', off: 'off' };
-const PROMPT = ':prompt'; // the system prompt's key (no skill name starts with ":")
+const PROMPT = ':prompt', STYLE = ':style'; // the system prompt's two parts' keys (no skill name starts with ":")
 
 // A text being edited, or its rendering (the reply renderer: a diagram draws as it would in a reply).
 // `mode`: 'edit' or 'preview'; `onMode`: the other one was picked.
@@ -72,14 +73,14 @@ export function newItemRow(label, placeholder, create) {
 
 // `ctx`: { call, post: { data } or { error } without an alert, openModal, ask, serverId(): the tab's server }
 export function createSkillsPage(ctx) {
-  let data = null; // { prompt: { text, version }, skills: [...], servers: [...] }
+  let data = null; // { prompt: { text, version }, style: { text, version }, skills: [...], servers: [...] }
   let sel = PROMPT;
   let mode = 'edit'; // or 'preview', for the text being edited
   const drafts = new Map(); // key -> the fields as edited (only while they differ from the file)
   // A list on the left, the editor on the right, where it applies underneath.
   const page = fullPage({
     id: 'skillsView', mode: 'skills-mode', title: 'UI Skills', save,
-    sub: 'What the agent is told about this web UI: skills/ in this client\'s checkout. Servers get it from here.',
+    sub: 'What the agent is told in every session: the system prompt and the skills. Servers get them from this client.',
     build: () => {
       const wrap = h('div', 'sk-wrap');
       wrap.append(h('nav', 'sk-list'), h('div', 'sk-edit'));
@@ -89,11 +90,11 @@ export function createSkillsPage(ctx) {
   });
   let view = null; // its <section>, once shown
 
-  const item = (key) => (key === PROMPT ? data?.prompt : data?.skills.find((s) => s.name === key));
+  const item = (key) => (key === PROMPT ? data?.prompt : key === STYLE ? data?.style : data?.skills.find((s) => s.name === key));
   const fieldsOf = (key) => {
     const it = item(key);
     if (!it) return null;
-    return key === PROMPT ? { text: it.text } : { description: it.description, mode: it.mode, body: it.body };
+    return key === PROMPT || key === STYLE ? { text: it.text } : { description: it.description, mode: it.mode, body: it.body };
   };
   const current = (key) => drafts.get(key) || fieldsOf(key);
   const dirty = (key) => drafts.has(key);
@@ -129,7 +130,8 @@ export function createSkillsPage(ctx) {
     };
     nav.replaceChildren(
       h('div', 'sk-head', 'System prompt'),
-      entry(PROMPT, 'system-prompt.md', '', 'Added to the agent\'s system prompt in every IroWell session, whatever its engine'),
+      entry(PROMPT, 'IroWell UI', '', 'The first part: what the agent should know about this web UI (skills/system-prompt.md)'),
+      entry(STYLE, 'Your style', '', 'The second part: how the agent writes for you (language, tone), kept on this computer'),
       h('div', 'sk-head', 'Skills'),
       ...data.skills.map((s) => entry(s.name, s.name, MODE_TAG[s.mode] || '?', s.description)),
       newSkillRow(),
@@ -148,12 +150,17 @@ export function createSkillsPage(ctx) {
     const ed = view.querySelector('.sk-edit');
     const f = current(sel);
     const area = (value, onInput, placeholder) => textArea({ value, mode, onMode: (m) => { mode = m; drawEditor(); }, onInput, placeholder });
-    if (sel === PROMPT) {
-      const tokens = Math.ceil(f.text.length / 4);
+    if (sel === PROMPT || sel === STYLE) {
+      // (the two parts go out as one text, IroWell's first: what each is about, and the size of the whole)
+      const other = current(sel === PROMPT ? STYLE : PROMPT)?.text || '';
+      const tokens = Math.ceil((f.text.trim().length + other.trim().length) / 4);
+      const whole = `Both parts make one system prompt, added to the agent's in every IroWell session whatever its engine, so it rides along with every request (about ${tokens} tokens together).`;
       ed.replaceChildren(
-        h('div', 'sk-ed-head', 'System prompt'),
-        h('div', 'sk-note', `Added to the agent's system prompt in every IroWell session, whatever its engine, so it rides along with every request (about ${tokens} tokens). Keep it to what the agent needs in any reply; anything for one kind of task belongs in a skill.`),
-        area(f.text, (text) => edit(PROMPT, { text }), 'What the agent should know about this UI in every reply'),
+        h('div', 'sk-ed-head', sel === PROMPT ? 'System prompt · IroWell UI' : 'System prompt · Your style'),
+        h('div', 'sk-note', sel === PROMPT
+          ? `The first part: what the agent needs to know about this web UI in any reply; anything for one kind of task belongs in a skill. ${whole}`
+          : `The second part, after IroWell's: how the agent writes for you (the language to reply in, tone, length). Kept on this computer and given to every server it connects to. ${whole}`),
+        area(f.text, (text) => edit(sel, { text }), sel === PROMPT ? 'What the agent should know about this UI in every reply' : 'How the agent should write: language, tone, length…'),
       );
     } else {
       const s = item(sel);
@@ -229,8 +236,8 @@ export function createSkillsPage(ctx) {
   async function save() {
     if (!dirty(sel)) return;
     const key = sel, f = drafts.get(key), it = item(key);
-    const body = key === PROMPT ? { text: f.text, version: it.version } : { name: key, ...f, version: it.version };
-    const d = await ctx.call('uiSkillSave', body);
+    const body = key === PROMPT || key === STYLE ? { text: f.text, version: it.version } : { name: key, ...f, version: it.version };
+    const d = await ctx.call(key === STYLE ? 'uiStyleSave' : 'uiSkillSave', body);
     if (d === undefined) { // refused (the file changed on disk, an empty description…): the draft stays
       await load();
       return draw();
@@ -246,6 +253,15 @@ export function createSkillsPage(ctx) {
   // installed or updated with.
   function drawServers() {
     const box = view.querySelector('.sk-servers');
+    if (sel === STYLE) { // (given to each server as soon as it is saved, or the server connects)
+      const said = { ok: 'new sessions get it', older: 'runs an older IroWell, without styles: Reconnect to update', newer: 'has a newer one, from another computer', failed: 'could not be given it: it is given again when it connects', away: 'gets it when it connects again' };
+      const rows = (data.servers || []).map((s) => {
+        const r = h('div', 'sk-server' + (s.style === 'ok' ? ' ok' : ''));
+        r.append(h('span', 'dot'), h('b', null, s.host), h('span', null, said[s.style] || said.ok));
+        return r;
+      });
+      return box.replaceChildren(h('div', 'sk-head', 'Where it applies'), ...(rows.length ? rows : [h('div', 'muted', 'Not connected to a server.')]));
+    }
     const rows = (data.servers || []).map((s) => {
       const r = h('div', 'sk-server' + (s.current && !s.uncommitted ? ' ok' : ''));
       r.append(h('span', 'dot'), h('b', null, s.host),
@@ -277,5 +293,7 @@ export function createSkillsPage(ctx) {
     if (!view.querySelector('.sk-list')) view.querySelector('.sk-wrap').replaceChildren(h('nav', 'sk-list'), h('div', 'sk-edit'));
     draw();
   }
-  return { show, hide: page.hide };
+  // (opened on `key`: a part of the system prompt, or a skill; none: where it was left)
+  const at = (key) => { if (key) { sel = key; mode = 'edit'; } };
+  return { show, hide: page.hide, at };
 }

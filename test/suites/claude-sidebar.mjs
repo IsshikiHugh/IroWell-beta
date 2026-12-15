@@ -1,19 +1,18 @@
 // What the page's suites check on the fake engine (test/suites/sidebar.mjs, archive.mjs, settings.mjs) that is Claude's
 // own, on the fake Claude (test/fakeclaude): its sessions as an older IroWell's sidebar listed them (recent.json), the
 // permission mode a folder's Claude settings start a draft in, the models and modes on its Settings tab, its transcripts
-// read back (a reopened conversation, Past sessions), and the Output style page (Claude Code's output styles).
+// read back (a reopened conversation, Past sessions).
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { PORT, check, until, startClient, openPage, endSuite, hold, routeCmd, workDir, openFolderHistory, MODE } from '../lib.mjs';
 import { work } from './_qa.mjs';
-import { autoFolder, editsFolder, stylesHome, openSettings, answered, soon, drop400s, dropNotice } from './_qb.mjs';
+import { autoFolder, editsFolder, openSettings, answered, soon, drop400s, dropNotice } from './_qb.mjs';
 
 const IRO_DIR = process.env.IRO_DIR;
 const PLAN = work('claude-sidebar-plan'); // (its settings start Claude in plan mode)
 const AUTO = autoFolder(), EDITS = editsFolder(); // (theirs: Auto mode, Accept edits)
 const OLD = workDir('claude-sidebar-old'), PAST = workDir('claude-sidebar-past');
-const STYLES_HOME = stylesHome();
 // The Claude sessions an older IroWell's sidebar listed (recent.json): two in one folder.
 const OLD_IDS = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
 fs.writeFileSync(path.join(IRO_DIR, 'recent.json'), JSON.stringify({ [OLD]: OLD_IDS.map((id, i) => ({ id, title: `listed before ${i + 1}`, t: Date.now() - (2 - i) * 60e3 })) }));
@@ -81,77 +80,6 @@ await picker('Permissions').waitFor({ timeout: 8000 });
 
 await page.locator('.modal-head button').click();
 await rpc({ type: 'setSettings', engine: 'claude', defaults: { model: null, effort: null, access: null } });
-
-{ // Settings → Output style: Claude Code's output styles (here STYLES_HOME stands for ~/.claude), to pick, and the user's own to make, edit and delete
-  const st = (sel) => page.locator(`#stylesView ${sel}`);
-  const dir = path.join(STYLES_HOME, 'output-styles');
-  const settingsNow = () => JSON.parse(fs.readFileSync(path.join(STYLES_HOME, 'settings.json'), 'utf8'));
-  const state = () => st('.sk-state').textContent();
-  await openSettings(page, 'Output style');
-  await st('.sk-item').first().waitFor({ timeout: 5000 });
-  const names = await st('.sk-item .sk-name').allTextContents();
-  check(names.join() === 'Default,Explanatory,Learning,Mine' && await page.locator('.modal').count() === 0 && await page.locator('#content').isHidden(),
-    `Settings → Output style opens a page with the built-in styles and the user's own (${names.join(', ')})`);
-  check((await st('.sk-item.on .sk-name').textContent()) === 'Default' && (await st('.sk-item.on .sk-tag').textContent()) === 'in use' && await st('.sk-tag').count() === 1 && await st('.sk-foot button:has-text("In use")').isDisabled(),
-    'with none set, Default is in use and shown first');
-  await st('.sk-item:has-text("Explanatory")').click();
-  check(await st('.sk-area').count() === 0 && await st('.sk-foot button:has-text("Use this style")').isEnabled() && await st('.sk-foot button:has-text("Delete")').count() === 0, 'a built-in style can be picked, not edited');
-  await st('.sk-item:has-text("Mine")').click();
-  check((await st('.sk-desc').inputValue()) === 'A style of my own' && (await st('.sk-area').inputValue()).trim() === 'Answer in haiku.' && !await st('.hall input').isChecked(),
-    'a style of the user\'s shows its description, its text, and keep-coding-instructions (off when not set)');
-  await st('.sk-add').click();
-  await st('.sk-new input').fill('Quick Style');
-  await st('.sk-new input').press('Enter');
-  await st('.sk-item.on:has-text("Quick Style")').waitFor({ timeout: 5000 });
-  const made = path.join(dir, 'Quick Style.md');
-  check(fs.existsSync(made) && /^name: "Quick Style"$/m.test(fs.readFileSync(made, 'utf8')) && await st('.hall input').isChecked(), 'New style makes a file of that name, empty, keeping the coding instructions');
-  await st('.sk-desc').fill('For the quick suite');
-  await st('.sk-area').fill('QUICK-STYLE-TEXT: answer in one line.');
-  await st('.hall input').uncheck();
-  check((await state()) === 'Not saved' && await st('.sk-item.dirty').count() === 1 && !fs.readFileSync(made, 'utf8').includes('QUICK-STYLE-TEXT'), 'an edit is a draft until it is saved');
-  await st('.usage-bar > button').click();
-  check(await page.locator('#stylesView').isHidden() && await page.locator('#content').isVisible(), 'Back returns to the session');
-  await openSettings(page, 'Output style');
-  await st('.sk-area').waitFor({ timeout: 5000 });
-  check((await st('.sk-area').inputValue()) === 'QUICK-STYLE-TEXT: answer in one line.' && (await state()) === 'Not saved', 'and the draft is still there when the page is opened again');
-  await save();
-  await page.waitForFunction(() => /^Saved/.test(document.querySelector('#stylesView .sk-state')?.textContent || ''), null, { timeout: 5000 });
-  let text = fs.readFileSync(made, 'utf8');
-  check(text.includes('description: "For the quick suite"') && text.includes('keep-coding-instructions: false') && text.endsWith('---\n\nQUICK-STYLE-TEXT: answer in one line.\n'), 'Save (⌘S) writes the front matter and the text');
-  await st('.sk-foot button:has-text("Use this style")').click();
-  await soon(async () => ({ style: settingsNow().outputStyle, model: settingsNow().model, tags: await st('.sk-tag').allTextContents(), inUse: await st('.sk-foot button:has-text("In use")').isDisabled({ timeout: 500 }) }),
-    (v) => v.style === 'Quick Style' && v.model === 'opus' && v.tags.length === 1 && v.inUse,
-    'Use this style sets outputStyle in settings.json (the rest of it kept), and the list follows');
-  // (the file changed on disk meanwhile, by the terminal or an editor: not written over)
-  await st('.sk-area').fill('changed in the page');
-  fs.appendFileSync(made, 'changed on disk\n');
-  const reread = answered(page, 'outputStyles'); // (refused, the page reads the styles again and draws them)
-  await st('.sk-foot .primary').click(); // refused: the notice says so (answered by answerDialogs)
-  await reread;
-  await dropNotice(page, st('.sk-area'));
-  text = fs.readFileSync(made, 'utf8');
-  check(text.includes('changed on disk') && !text.includes('changed in the page') && (await st('.sk-area').inputValue()) === 'changed in the page', 'a style changed on disk since is not written over, and the edit stays as a draft');
-  await hold(page, st('.sk-foot button:has-text("Revert")'));
-  await soon(async () => ({ dirty: await st('.sk-item.dirty').count(), text: await st('.sk-area').inputValue() }), (v) => !v.dirty && v.text.includes('changed on disk'), 'Revert goes back to the file as it is now');
-  await hold(page, st('.sk-foot button:has-text("Delete")'));
-  await st('.sk-item.on:has-text("Default")').waitFor({ timeout: 5000 });
-  check(!fs.existsSync(made) && !('outputStyle' in settingsNow()) && (await st('.sk-item.on .sk-tag').textContent()) === 'in use', 'Delete (held) removes the file; it was in use, so Default is again');
-  await st('.sk-item:has-text("Mine")').click();
-  await st('.sk-foot button:has-text("Use this style")').click();
-  await soon(() => settingsNow().outputStyle, (v) => v === 'Mine' && fs.readFileSync(path.join(dir, 'mine.md'), 'utf8').includes('color: blue'), 'a style of the user\'s, untouched, is picked as it is');
-  await st('.sk-item:has-text("Default")').click();
-  await st('.sk-foot button:has-text("Use this style")').click();
-  await soon(() => 'outputStyle' in settingsNow(), (v) => !v, 'Default again: outputStyle is taken out of settings.json');
-  await st('.usage-bar > button').click();
-  // a server from before the page answers 400 through the client: the page says to update it
-  const unroute = await routeCmd(page, 'outputStyles', (route) => route.fulfill({ status: 400, body: '' }));
-  await openSettings(page, 'Output style');
-  await st('.sk-error').waitFor({ timeout: 5000 });
-  check(/update it \(Update server\)/.test(await st('.sk-error').textContent()) && await page.locator('.dlg, .toast.note', { hasText: /\b400\b|Command failed/ }).count() === 0, 'an older server: the page says to update it, no bare 400');
-  await unroute();
-  drop400s(errors);
-  await st('.usage-bar > button').click();
-}
 
 // ---- Claude's transcripts read back: a conversation reopened, and Past sessions ----
 {
