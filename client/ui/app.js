@@ -1822,6 +1822,51 @@ async function openModelPanel() {
 
 $('modelBtn').onclick = () => (floating?.anchor === $('modelBtn') ? closeFloating(true) : openModelPanel());
 
+// /model: the session's models in a dialog, the effort under them (the levels of the model picked). A click picks a
+// model (↑ ↓ and Enter too), ← → or the slider the effort; Apply, Enter on the picked model or a double click sets both.
+async function showModelDialog() {
+  const s = sessions[current];
+  if (!s) return;
+  const v = await engines.picker(s);
+  if (sessions[current] !== s) return;
+  const body = openModal('Model');
+  if (!v.choices.length) return void body.append(meta(v.empty));
+  let index = Math.max(0, v.choices.findIndex((m) => m.value === v.value)), effort = v.effort, slider = null;
+  const start = v.choices[index].value;
+  const apply = async () => { closeModal(); await v.apply(v.choices[index].value, effort, start); };
+  const rows = v.choices.map((m, i) => {
+    const row = h('div', 'hrow'), t = h('div', 't', m.displayName || m.value);
+    t.append(h('span', 'hrow-check'));
+    row.append(t, h('div', 'm', m.description || m.value));
+    row.onclick = () => { if (i === index && document.activeElement === row) return void apply(); index = i; mark(); drawEffort(); };
+    row.ondblclick = apply;
+    return row;
+  });
+  const effortBox = h('div'), go = h('button', 'primary', 'Apply');
+  go.type = 'button';
+  go.onclick = apply;
+  const mark = () => rows.forEach((r, i) => { r.querySelector('.hrow-check').textContent = i === index ? '✓' : ''; });
+  function drawEffort() {
+    const value = v.choices[index].value, levels = v.efforts(value);
+    if (!levels.length) { slider = null; return void effortBox.replaceChildren(); }
+    // (one the model doesn't take: the model's own default, else its first)
+    if ((effort || v.fallback) && !levels.some((e) => e[0] === effort)) {
+      const preferred = v.fallback?.(value);
+      effort = levels.some((e) => e[0] === preferred) ? preferred : levels[0][0];
+    }
+    slider = effortSlider(effort, (x) => { effort = x; }, levels);
+    effortBox.replaceChildren(h('div', 'mp-sep'), slider);
+  }
+  const actions = h('div', 'modal-actions');
+  actions.append(go);
+  body.append(...rows, effortBox, actions);
+  mark(); drawEffort();
+  body.closest('.modal').addEventListener('keydown', (ev) => {
+    const act = actionFor(ev, 'model');
+    if (slider && (act === 'effort.down' || act === 'effort.up') && !(ev.target instanceof HTMLInputElement)) { ev.preventDefault(); effort = slider.step(act === 'effort.down' ? -1 : 1); }
+  });
+}
+
 // ⇧Tab cycles the permissions through the options the engine marks for it, like the terminal (engines.js).
 const cycleMode = () => { if (sessions[current]) engines.cycle(); };
 
@@ -3791,7 +3836,7 @@ const LOCAL_COMMANDS = {
   status: { desc: 'Session, account and MCP status', run: showStatus },
   login: { desc: 'Sign in on this server (or switch accounts)', run: () => showAccount(), needs: 'account' },
   mcp: { desc: 'MCP servers and their state', run: () => showStatus('mcp'), needs: 'mcp.status' },
-  model: { desc: 'Pick the model for this session', run: openModelPanel, when: (args) => !args, needs: (s) => engines.label(s).why },
+  model: { desc: 'Pick the model and effort for this session', run: showModelDialog, when: (args) => !args, needs: (s) => engines.label(s).why },
   resume: { desc: 'Reopen a past session of this folder', run: () => openHistory(sessions[current]?.cwd), needs: 'history' },
   // (archives the session, which stops its background work)
   clear: { desc: 'Start a fresh session in the same directory', run: clearSession, queue: true, stopsWork: true },

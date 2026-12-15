@@ -1,4 +1,4 @@
-// The page's slash commands that open a dialog (/usage, /context, /status, /mcp, /help) or the model picker (/model), the
+// The page's slash commands that open a dialog (/usage, /context, /status, /mcp, /help, /model), the
 // context meter's panel, and /clear: none of them leaves a turn, not even after a reload. An engine's own command
 // (/agents, which the CLI answers) runs as a turn of its own, as with every engine.
 import { PORT, startSuite, startSession, check, expectSoon, waitResults, command, reloadPage, workDir, endSuite } from '../lib.mjs';
@@ -34,10 +34,15 @@ await dialog('the context meter', () => page.locator('#sb-ctx').click(), 'Contex
 await dialog('/help', () => command(page, '/help'), 'Commands and shortcuts', async () => await count('td.mono', '/review') === 1, 'the CLI\'s commands');
 await dialog('/status', () => command(page, '/status'), 'Status', async () => await count('td', 'test@example.com') === 1, 'the account');
 await dialog('/mcp', () => command(page, '/mcp'), 'MCP servers', async () => await count('td.mono', 'fake-docs') === 1 && await count('td.mcp-connected') === 1, 'the server and its state');
+await dialog('/model', () => command(page, '/model'), 'Model', async () => await count('.hrow', 'Sonnet 5.5') === 1 && await count('.eff-slider') === 1, 'the CLI\'s models, and the effort');
+// a model and an effort picked there are what the session runs with
 await command(page, '/model');
-await expectSoon(async () => await page.locator('.model-pop .mp-list .dd-item', { hasText: 'Sonnet 5.5' }).count() === 1, '/model opens the model picker: the CLI\'s models');
-await page.keyboard.press('Escape');
-await expectSoon(async () => await page.locator('.model-pop').count() === 0, 'Esc closes the model picker', 3000);
+await page.locator('.modal .hrow', { hasText: 'Opus 5.5' }).click();
+await page.locator('.modal .eff-ticks span').getByText('High', { exact: true }).click();
+await page.screenshot({ path: `${process.env.IRO_TEST_OUT || WORK}/model-dialog.png` });
+await page.locator('.modal button.primary', { hasText: 'Apply' }).click();
+await expectSoon(async () => await page.locator('.modal').count() === 0 && /Opus/.test(await page.locator('#modelBtn').textContent()) && /High/i.test(await page.locator('#modelBtn').textContent()),
+  `Apply sets both (${await page.locator('#modelBtn').textContent()})`);
 check(await turns() === 1 && await page.locator('#outline .ol-item').count() === 1, 'none of these commands added a turn');
 await command(page, '/agents');
 check(await waitResults(page, 2, { timeout: 15000 }) && /\(fake\) \/agents/.test(await page.locator('.turn').last().textContent()), 'the CLI\'s own /agents runs as a turn, with what the CLI answered');
