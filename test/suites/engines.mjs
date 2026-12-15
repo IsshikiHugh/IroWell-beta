@@ -7,6 +7,23 @@ import { declarationProblems, defineEngine, operationProblems, supports, whyNot 
 import { ENGINES, FILE, matrix } from '../../server/engines/matrix.mjs';
 
 const ids = Object.keys(FEATURES);
+// JavaScript with its comments blanked out (strings and regular expressions kept), line for line.
+function codeOf(src) {
+  let out = '', i = 0, prev = '';
+  while (i < src.length) {
+    const c = src[i], d = src[i + 1];
+    if (c === '/' && d === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+    if (c === '/' && d === '*') { const end = src.indexOf('*/', i + 2), to = end < 0 ? src.length : end + 2; out += src.slice(i, to).replace(/[^\n]/g, ' '); i = to; continue; }
+    if (c === '"' || c === "'" || c === '`' || (c === '/' && /[(,=:[!&|?{};+\-*%<>~^]|^$|return$/.test(prev))) {
+      let j = i + 1, cls = false;
+      while (j < src.length && (src[j] !== c || cls)) { if (src[j] === '\\') j++; else if (c === '/' && src[j] === '[') cls = true; else if (c === '/' && src[j] === ']') cls = false; else if (c !== '`' && src[j] === '\n') break; j++; }
+      out += src.slice(i, j + 1); i = j + 1; prev = 'x'; continue;
+    }
+    out += c; i++;
+    if (!/\s/.test(c)) prev = /\w/.test(c) ? (/\w/.test(prev.slice(-1)) ? prev + c : c) : c;
+  }
+  return out;
+}
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // The problems are exactly these (each a pattern), and every one is there.
 const exactly = (problems, ...patterns) => problems.length === patterns.length && patterns.every((p) => problems.some((x) => p.test(x)));
@@ -95,7 +112,25 @@ const exactly = (problems, ...patterns) => problems.length === patterns.length &
 }
 
 // ---- the engines there are ----
+const base = () => ({ id: 'x', label: 'X', vendor: 'Y', supports: Object.fromEntries(ids.map((id) => [id, true])) });
 check(same(ENGINES.map((e) => e.id), ['claude', 'codex']) && ENGINES.every((e) => !declarationProblems(e).length), 'what Claude and Codex declare fits');
 check(fs.readFileSync(FILE, 'utf8') === matrix(), 'docs/engines.md is up to date (else: node server/engines/matrix.mjs)');
+check(exactly(declarationProblems({ ...base(), icon: '<img src=x>' }), /^icon: not an SVG/) && !declarationProblems({ ...base(), icon: '<svg viewBox="0 0 24 24"></svg>' }).length, 'an icon is an SVG or nothing');
+
+// ---- the page knows no engine by name ----
+// What the page does follows from each engine's declaration alone: its code (outside comments) names no engine there is,
+// by its id, label or vendor. (The Output style page is still Claude Code's own: IroWell's, for every engine, is to come.)
+{
+  const UI = new URL('../../client/ui/', import.meta.url), LATER = { 'styles.js': /./, 'settings.js': /Output style/ };
+  const names = [...new Set(ENGINES.flatMap((e) => [e.id, e.label, e.vendor]))];
+  const found = [];
+  for (const f of fs.readdirSync(UI).filter((f) => f.endsWith('.js'))) {
+    codeOf(fs.readFileSync(new URL(f, UI), 'utf8')).split('\n').forEach((line, i) => {
+      if (LATER[f]?.test(line)) return;
+      for (const n of names) if (new RegExp(`\\b${n}\\b`, 'i').test(line)) found.push(`${f}:${i + 1} ${n}`);
+    });
+  }
+  check(!found.length, `the page's code names no engine${found.length ? ': ' + found.join(', ') : ''}`);
+}
 
 finish();

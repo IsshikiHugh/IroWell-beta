@@ -71,12 +71,9 @@ try {
   const pkg = JSON.parse(fs.readFileSync(new URL('./node_modules/@anthropic-ai/claude-agent-sdk/package.json', import.meta.url), 'utf8'));
   Object.assign(SDK, { version: pkg.version, cc: pkg.claudeCodeVersion || null });
 } catch {}
-// Whether that Claude Code is logged in here, asked of it (`claude auth status`): without a login every
-// turn ends at once with "Not logged in", so the UI says so up front, with the command that logs in.
-// `cmd` is the SDK's own binary: the host may have no `claude` on PATH (both share ~/.claude).
-const AUTH = { loggedIn: null, cmd: '' };
-// Which Claude account that login is (a fingerprint, not the address): plan usage belongs to an account, so
-// two machines only compare their usage samples when this agrees. '' while unknown.
+// Which Claude account is signed in here (a fingerprint, not the address): Claude's plan usage (below) belongs to an
+// account, so two machines only compare their usage samples when this agrees. '' while unknown. Set from Claude's
+// account as the core hears it (onAccount): its `id` is the address and the organization.
 let ACCOUNT = process.env.IRO_TEST_ACCOUNT || '';
 // `node daemon.mjs --check-cli` (install.sh): exits 0 when this release's Claude Code runs, else 1 with what
 // is wrong. Nothing else of the daemon runs.
@@ -103,37 +100,6 @@ if (process.argv[2] === '--check-engines') {
     if (engines.includes('codex')) { const rpc = new CodexRpc(installationIn(path.join(DIR, 'engines', 'codex'))); await rpc.start(); await rpc.stop(); }
     process.exit(0);
   } catch (e) { console.error(e.message); process.exit(1); }
-}
-if (CLAUDE_BIN) AUTH.cmd = `${CLAUDE_BIN.startsWith(os.homedir() + path.sep) ? '~' + CLAUDE_BIN.slice(os.homedir().length) : CLAUDE_BIN} auth login`;
-let authTimer = null, authAt = 0;
-const AUTH_POLL_MS = Number(process.env.IRO_AUTH_POLL_MS) || 15000; // (IRO_AUTH_POLL_MS: shorter in the tests)
-function checkAuth() {
-  if (!CLAUDE_BIN) return;
-  authAt = Date.now();
-  execFile(AUTH_BIN, ['auth', 'status', '--json'], { timeout: 20000 }, (e, stdout) => {
-    let loggedIn;
-    try {
-      const st = JSON.parse(stdout);
-      loggedIn = st.loggedIn === true;
-      if (!process.env.IRO_TEST_ACCOUNT) ACCOUNT = loggedIn ? accountKey(st.email, st.orgId) : '';
-    } catch { // (it couldn't tell, e.g. it timed out: keep what we had, and while logged out ask again)
-      if (AUTH.loggedIn === false) { clearTimeout(authTimer); authTimer = setTimeout(checkAuth, AUTH_POLL_MS); }
-      return;
-    }
-    // Until it is logged in, ask again every 15 s, so the notice goes away soon after you log in.
-    clearTimeout(authTimer);
-    if (!loggedIn) authTimer = setTimeout(checkAuth, AUTH_POLL_MS);
-    if (loggedIn === AUTH.loggedIn) return;
-    AUTH.loggedIn = loggedIn;
-    const l = line({ type: 'partial', sid: '', op: 'auth', auth: AUTH });
-    for (const c of clients) c.write(l); // every client, also one between its hello and its sync
-  });
-}
-// A client connecting for the UI (its sync) has it asked again, at most once a minute (it starts a ~250 MB
-// CLI): a logout from a terminal since shows when the client connects. While logged out, checkAuth asks
-// every 15 s itself. (Claude's engine telling of its login, a turn that answers "Not logged in" say, asks too: see tell.)
-function recheckAuth() {
-  if (AUTH.loggedIn !== false && Date.now() - authAt >= 60e3) checkAuth();
 }
 // Who you are on this host, for the avatar on your messages: git's user.name, else the login name.
 let USER_NAME = '';
@@ -227,8 +193,9 @@ const HOLD_MS = Number(process.env.IRO_HOLD_MS ?? 5000);
 // module with the tests' own (a list of declarations, its default export). Claude's guesses at the next message while a
 // page is open and Settings lets it, and takes the plan's windows from IroWell's own record when no session runs.
 // (Claude's login changing, as its engine tells: the notice on every page asks again whether it is logged in)
-const tell = (sid, p) => { if (p.op === 'engine' && p.engine === 'claude' && p.ev?.type === 'account') checkAuth(); partial(sid, p); };
-const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: () => remote, emit, partial: tell, log, holdMs: HOLD_MS, resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf, defaultsOf: (engine) => settings.engineDefaults?.[engine] || null,
+const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: () => remote, emit, partial, log, holdMs: HOLD_MS,
+  signinMs: Number(process.env.IRO_AUTH_POLL_MS) || 15000, // (shorter in the tests)
+  onAccount: (engine, a) => { if (engine === 'claude' && !process.env.IRO_TEST_ACCOUNT) ACCOUNT = a.signedIn ? accountKey(...(a.id || '').split('\n')) : ''; }, resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf, defaultsOf: (engine) => settings.engineDefaults?.[engine] || null,
   engines: [claudeEngine({ suggests: () => settings.suggest && subscribers.size > 0, limits: () => planWindows() }), codexEngine, ...(process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [])],
   resetEvents: (sid, seqs) => forgetEvents(seqs), workOf: (s) => workplace(s),
   instructions: () => uiPrompt(), skills: () => skillList(),
@@ -1048,7 +1015,7 @@ const USAGE_GAP = (Number(process.env.IRO_USAGE_GAP_MIN) || 5) * 60 * 1000;
 // What is kept of it and pushed is every engine's the same (./usage.mjs); how Claude's is asked is below.
 // (IRO_NO_USAGE_RECORD: a test that brings its own usage history, and asks no API.)
 const USAGE_FILES = { write: writeFileAtomic, off: () => !!retiring, idle: !!process.env.IRO_NO_USAGE_RECORD, log };
-const claudeLog = usageStore({ ...USAGE_FILES, file: path.join(DIR, 'usage.jsonl'), told: (limits) => partial('', { op: 'limits', limits }) });
+const claudeLog = usageStore({ ...USAGE_FILES, file: path.join(DIR, 'usage.jsonl'), told: (limits) => partial('', { op: 'limitsOf', engine: 'claude', account: ACCOUNT, limits }) });
 // (IRO_TEST_USAGE_API: the tests' own usage API, which needs no login and has no CLI behind it.)
 const USAGE_API = process.env.IRO_TEST_USAGE_API || 'https://api.anthropic.com/api/oauth/usage';
 let retryUntil = 0; // (a 429's Retry-After: not asked before that)
@@ -1155,7 +1122,7 @@ function askUsage(gap = USAGE_GAP) {
 let slotNow = 0, slotTurn = 0; // the slot those queries are for, and the one a message went out for
 async function sampleUsage() {
   if (retiring) return; // an update has begun: the new daemon keeps the history, one writer only
-  if (AUTH.loggedIn === false) return; // (not logged in: every way of asking fails, and each starts a CLI)
+  if (core.signins().claude?.signedIn === false) return; // (not logged in: every way of asking fails, and each starts a CLI)
   const now = new Date();
   const every = settings.usageInterval;
   const slot = new Date(now).setMinutes(now.getMinutes() - (now.getMinutes() % every), 0, 0);
@@ -1459,7 +1426,7 @@ const handlers = {
     for (const e of events) if (e.seq > since) c.write(line(e));
     core.live((m) => c.write(line(m)));
     subscribers.add(c);
-    recheckAuth(); // (the UI's connection: not a skill's script, nor a one-off command's)
+    core.checkSignins(); // (the UI's connection: not a skill's script, nor a one-off command's)
   },
   // Background work per session, for the sidebar colours.
   async overview() {
@@ -1970,6 +1937,8 @@ function fromUpstream(link, l) {
     if (m.kind === 'closed') r.closed = true;
     relayEvent(m, link);
   } else if (m.type === 'partial' && r?.link === link) {
+    // (one from before every engine was on the contract names a Claude session by claudeSessionId)
+    if (m.claudeSessionId && !m.nativeSessionId) { const { claudeSessionId, ...rest } = m; m = { ...rest, engine: 'claude', nativeSessionId: claudeSessionId }; }
     const out = line(m);
     for (const c of subscribers) c.write(out);
   } else if (m.type === 'handover' && r?.link === link) {
@@ -2651,7 +2620,7 @@ setInterval(() => {
 const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'peersCli', 'peersReply', 'sessionFetch', 'uiPrompt', 'progressCli', 'workplaceCli', 'testAsk', 'testEmit', 'slackConfig', 'slackConfigSet']);
 function serve(c) {
   if (c.destroyed) return;
-  reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), dir: DIR, sdk: SDK, auth: AUTH, user: USER_NAME, release: RELEASE,
+  reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), dir: DIR, sdk: SDK, signins: core.signins(), user: USER_NAME, release: RELEASE,
     engines: core.ids(), protocol: PROTOCOL,
     usageSync: true, // (a client from before 2026-10-18 carries usage only to a daemon that says this)
     usageEngines: [...usages.keys()], // (whose usage it can be asked for: an older daemon answers with Claude's, whoever is asked about)
@@ -2685,7 +2654,7 @@ async function checkSdk() {
   } catch {}
 }
 setTimeout(checkSdk, 3000);
-checkAuth();
+core.checkSignins(); // (each engine's sign-in, before a page asks: Claude's account is what its usage is kept by)
 setInterval(checkSdk, 6 * 3600 * 1000).unref?.();
 
 // ---- start: refuse to run twice, clean up a stale socket ----

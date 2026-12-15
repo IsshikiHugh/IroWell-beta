@@ -72,7 +72,8 @@ check(!!on && (await page.locator('#modelBtn .mb-name').textContent()) === on, `
 await page.keyboard.press('ArrowLeft');
 await page.keyboard.press('Alt+KeyM');
 check(await page.locator('.model-pop').count() === 0, '⌥M again closes the panel');
-check(await until(() => effortSet() && effortSet() !== raised, 10000) && await effortShown() === effBefore, '… and applies the change');
+// (the page draws it from the same event the stream has: either may come first)
+check(await until(async () => effortSet() && effortSet() !== raised && await effortShown() === effBefore, 10000).catch(() => false), `… and applies the change (${effortSet()}, ${await effortShown()})`);
 await page.keyboard.press('Alt+KeyM');
 await page.locator('.model-pop').waitFor({ timeout: 3000 });
 await page.keyboard.press('Escape');

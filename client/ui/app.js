@@ -62,10 +62,9 @@ let remoteHome = null;        // $HOME on the server, for ~/ paths
 // session has its own. Keyed by the session's own id (its engine's) once there is one, so it survives a reattach
 // or a daemon restart (both give the session a new sid).
 const buffers = {};           // key -> { text, attachments, skills }
-// A session's own id: what its engine calls it. (An event logged by a daemon from before every engine was on the
-// contract names a Claude session's by claudeSessionId.)
-const nativeId = s => s?.nativeSessionId || s?.claudeSessionId;
-const identity = s => (s ? `${s.engine || 'claude'}:${nativeId(s)}` : null);
+// A session's own id: what its engine calls it.
+const nativeId = s => s?.nativeSessionId;
+const identity = s => (s ? `${s.engine}:${nativeId(s)}` : null);
 const bufKey = (sid) => nativeId(sessions[sid]) ? identity(sessions[sid]) : sid;
 
 // Per-render state of the open conversation. The feed is a list of turns; each turn is
@@ -146,7 +145,7 @@ const engines = createEngines({ call, open: () => ({ s: sessions[current], sid: 
 const engineList = () => engines.list;
 // The folder remembers the draft's engine, and the draft takes that engine's defaults.
 function switchEngine(s, engine) {
-  if (!s?.draft || s.pending || (s.engine || 'claude') === engine) return;
+  if (!s?.draft || s.pending || s.engine === engine) return;
   Object.assign(s, { engine, choice: undefined });
   selectedSkills = []; hidePopup();
   localStorage.setItem(`iro-engine:${serverId}:${s.cwd}`, engine);
@@ -300,6 +299,30 @@ function updateTabTitle() {
 
 // ⏻: the same one each time (a hold on it goes on through a status that draws the line again).
 let stopBtn = null;
+// An engine that isn't signed in on the server: every turn would end at once. Said up front for the engine of the session
+// shown (none: of a new one), with Log in (its account panel) and, where the engine has one, the command that signs in
+// from a terminal there. It goes by itself once the server sees the sign-in.
+let signinOf = { host: '', signins: {} };
+const signinFor = () => { const id = sessions[current]?.engine || appSettings?.defaultEngine || engineList()[0]?.id; return signinOf.signins[id]?.signedIn === false ? id : ''; };
+function renderSignin() {
+  document.getElementById('loginNotice')?.remove();
+  const id = signinFor(), x = signinOf.signins[id];
+  if (!id) return;
+  const box = h('div', 'conn-login');
+  box.id = 'loginNotice';
+  box.dataset.engine = id;
+  const btn = h('button', 'primary', 'Log in');
+  btn.id = 'loginBtn';
+  btn.onclick = () => showAccount(id);
+  box.append(h('b', null, `${engines.of(id)?.label || x.label || id} is not logged in`), h('span', null, ` on ${signinOf.host}.`), btn);
+  if (x.command) {
+    const cmd = h('code', null, x.command);
+    cmd.title = 'Click to copy';
+    cmd.onclick = () => copyText(x.command, cmd);
+    box.append(h('span', 'muted', 'Or run this there in a terminal; this notice goes away by itself:'), cmd);
+  }
+  $('conn').append(box);
+}
 function setConn(up, text, error, t = {}) {
   const was = connected;
   connected = up;
@@ -364,7 +387,7 @@ function setConn(up, text, error, t = {}) {
     const b = h('button', 'conn-update', t.deploying ? (install ? 'Installing…' : 'Reconnecting…') : install ? 'Install server' : t.retry ? 'Try again' : 'Reconnect to update');
     b.id = 'updateServer';
     b.disabled = !!t.deploying;
-    b.title = install ? 'Install IroWell (this client’s server code and the newest Claude Code) on the host'
+    b.title = install ? 'Install IroWell (this client’s server code, with the agents it runs) on the host'
       : t.retry ? 'Try the update again. Running sessions move over as they go idle.'
       : `${t.stale || 'A new version is ready.'} Running sessions move over as they go idle.`;
     b.onclick = () => call('deploy');
@@ -378,22 +401,8 @@ function setConn(up, text, error, t = {}) {
     c.append(b);
   }
   if (error && !t.deploying) c.append(h('div', 'conn-err', error));
-  // Claude Code isn't logged in on the server: every turn would end at once with "Not logged in".
-  // Log in logs it in from here; the command (the server's own Claude Code) does it in a terminal there.
-  // This notice goes once the daemon sees the login.
-  if (t.login) {
-    const box = h('div', 'conn-login');
-    box.id = 'loginNotice';
-    const cmd = h('code', null, t.login);
-    cmd.title = 'Click to copy';
-    cmd.onclick = () => copyText(t.login, cmd);
-    const btn = h('button', 'primary', 'Log in');
-    btn.id = 'loginBtn';
-    btn.onclick = () => showAccount('claude');
-    box.append(h('b', null, 'Claude is not logged in'), h('span', null, ` on ${t.host === 'local' ? 'this machine' : t.host}.`), btn,
-      h('span', 'muted', 'Or run this there in a terminal; this notice goes away by itself:'), cmd);
-    c.append(box);
-  }
+  signinOf = { host: t.host === 'local' ? 'this machine' : t.host, signins: up ? t.signins || {} : {} };
+  renderSignin();
   renderControls();
 }
 // (a server from before Left running answers with an error, and so does one whose process scan failed: what
@@ -434,7 +443,7 @@ function forgetServer() {
 
 function apply(e) {
   if (e.kind === 'created') {
-    sessions[e.sid] = { engine: e.engine || 'claude', nativeSessionId: nativeId(e),
+    sessions[e.sid] = { engine: e.engine, nativeSessionId: nativeId(e),
       cwd: e.cwd, title: e.title, state: 'idle', choice: e.choice || {}, events: [],
       dormant: !!e.dormant, lastActive: e.lastActive || e.ts, color: e.color, keepTitle: e.keepTitle };
     if (wantNonce && e.nonce === wantNonce) {
@@ -724,9 +733,6 @@ async function loadFolders() {
 }
 const folderShown = (dir) => !folders || folders.includes(dir);
 const ICONS = {
-  // the provider a session runs on, in its row's top-right corner (the marks from Simple Icons, CC0)
-  anthropic: '<svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor"><path d="M17.304 3.541h-3.672l6.696 16.918H24Zm-10.608 0L0 20.459h3.744l1.37-3.553h7.005l1.369 3.553h3.744L10.536 3.541Zm-.371 10.223L8.616 7.82l2.291 5.945Z"/></svg>',
-  openai: '<svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor"><path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08-4.778 2.758a.795.795 0 0 0-.393.681zm1.097-2.365 2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5Z"/></svg>',
   plus: '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>',
   // the sidebar's waiting times: you (a person) and the agent (a robot)
   user: '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="5.2" r="2.7"/><path d="M2.8 14c.6-2.9 2.7-4.4 5.2-4.4s4.6 1.5 5.2 4.4"/></svg>',
@@ -866,9 +872,9 @@ function sessionRow(sid, s) {
   // (forwarded to Slack: the logo in place of the dot)
   const provider = h('span', 'sess-provider');
   const engine = engines.of(s);
-  const icon = ICONS[(engine?.vendor || 'Anthropic').toLowerCase()]; // (a vendor without one of its own: its initial)
-  if (icon) provider.innerHTML = icon; else provider.append(h('span', 'sess-vendor', engine.vendor[0]));
-  provider.title = engine ? `${engine.vendor} · ${engine.label}` : 'Anthropic · Claude';
+  if (engine?.icon) { provider.innerHTML = engine.icon; provider.firstElementChild?.setAttribute('width', '10'); provider.firstElementChild?.setAttribute('height', '10'); }
+  else if (engine) provider.append(h('span', 'sess-vendor', engine.vendor[0])); // (a vendor without a mark of its own: its initial)
+  provider.title = engine ? `${engine.vendor} · ${engine.label}` : '';
   t.append(forwarded(s) ? h('span', 'fwd-logo') : h('span', dot), title, provider);
   // Second line, symbols only (the dot already says busy / idle / detached / waiting on you):
   // the waiting times (person: you, robot: the agent) on the left, ⚙ and how many things run in the background on the right.
@@ -884,10 +890,10 @@ function sessionRow(sid, s) {
     return el;
   };
   times.append(
-    wait('wait-user', 'user', since(w.userSent), 'You: time since you last sent Claude a message'),
+    wait('wait-user', 'user', since(w.userSent), 'You: time since you last sent the agent a message'),
     wait('wait-agent', 'agent', w.working ? '…' : since(w.agentEnd), w.working
-      ? 'Agent: Claude is working on something right now'
-      : 'Agent: time since Claude\'s main process last finished a turn'));
+      ? 'Agent: it is working on something right now'
+      : 'Agent: time since its main process last finished a turn'));
   const m = h('div', 'm');
   m.append(times, bgEl);
   row.append(t, m);
@@ -1004,9 +1010,9 @@ function gotSettings(st) {
   if ((interval || 30) !== st.usageInterval && !$('usageView').hidden) showUsagePage({ quiet: true });
 }
 function newDraft(dir, from, title) {
-  const engine = from?.engine || appSettings?.defaultEngine || localStorage.getItem(`iro-engine:${serverId}:${dir}`) || 'claude';
+  const engine = from?.engine || appSettings?.defaultEngine || localStorage.getItem(`iro-engine:${serverId}:${dir}`) || engineList()[0]?.id;
   const picks = { choice: from ? { ...from.choice, ...(from.settings?.access ? { access: from.settings.access } : {}) } : undefined };
-  let sid = Object.keys(sessions).find((k) => sessions[k].draft && !sessions[k].pending && sessions[k].cwd === dir && (sessions[k].engine || 'claude') === engine);
+  let sid = Object.keys(sessions).find((k) => sessions[k].draft && !sessions[k].pending && sessions[k].cwd === dir && sessions[k].engine === engine);
   // The folder's draft (one at most) is reused, with its text. /clear carries over the session's title and settings.
   if (sid && from && sessions[sid] !== from) Object.assign(sessions[sid], picks);
   if (!sid) {
@@ -1268,7 +1274,7 @@ function renderControls() {
   title.parentElement.classList.toggle('renamable', renamable);
   title.title = s ? (s.draft ? s.cwd : `${s.cwd}\n(click to rename)`) : '';
   updateGhost();
-  document.getElementById('loginNotice')?.classList.toggle('off-engine', (s?.engine || 'claude') !== 'claude'); // (the notice is Claude's: hello's auth)
+  if ((document.getElementById('loginNotice')?.dataset.engine || '') !== signinFor()) renderSignin(); // (the notice is of the engine shown)
   engines.render();
   renderStatus();
   renderQueue();
@@ -1712,7 +1718,7 @@ async function openModelPanel() {
   const anchor = $('modelBtn');
   const s = sessions[current];
   if (!s || anchor.disabled) return;
-  const own = s.engine || 'claude', switchable = !!s.draft && !s.pending;
+  const own = s.engine, switchable = !!s.draft && !s.pending;
   const pop = h('div', 'popover model-pop');
   const tabs = h('div', 'seg mp-tabs'), body = h('div', 'mp-body'); // (the segmented control the usage page's views use)
   tabs.setAttribute('role', 'tablist');
@@ -1953,20 +1959,22 @@ function usageMeter(el, label, pct, extra, title, elapsed, level) {
 // one (a session finishing a turn, its samples). `levels`: engine -> { limits: { five, week } as ./render.js reads
 // them, at: the server's time of it, forecast: usageForecast's { week }, where the weekly level is heading }.
 const levels = new Map();
-const levelOf = (engine = 'claude') => levels.get(engine) || levels.set(engine, { limits: null, at: 0, forecast: null }).get(engine);
+const levelOf = (engine) => levels.get(engine) || levels.set(engine, { limits: null, at: 0, forecast: null }).get(engine);
 // The engine whose usage the card and the Usage page show: picked on the page, kept in this browser.
 const USAGE_ENGINE_KEY = 'iro-usage-provider';
-let usageEngine = localStorage.getItem(USAGE_ENGINE_KEY) || 'claude';
-// The engines of this server are known (or others than before): one that isn't there gives way to Claude.
+let usageEngine = localStorage.getItem(USAGE_ENGINE_KEY) || '';
+// The engines of this server are known (or others than before): one that isn't there gives way to the first of them.
 function usageEngines() {
   const tabs = $('usageProvider').childElementCount;
   if (!$('usageView').hidden) { drawUsageTabs(); if ($('usageProvider').childElementCount !== tabs) redrawUsagePage?.(); }
   if (engineList().some((e) => e.id === usageEngine)) return renderUsageCard();
-  if ($('usageView').hidden) { usageEngine = 'claude'; renderUsageCard(); loadLimits(); } else showUsagePage({ quiet: true, engine: 'claude' });
+  const first = engineList()[0]?.id;
+  if (!first) return renderUsageCard();
+  if ($('usageView').hidden) { usageEngine = first; renderUsageCard(); loadLimits(); } else showUsagePage({ quiet: true, engine: first });
 }
-const usageLabel = (id) => ({ claude: 'Claude' })[id] || engineList().find((e) => e.id === id)?.label || id;
+const usageLabel = (id) => engineList().find((e) => e.id === id)?.label || id;
 function renderUsageCard() {
-  $('usageBtn').querySelector('.uc-head > span').textContent = `${usageLabel(usageEngine)} usage`;
+  $('usageBtn').querySelector('.uc-head > span').textContent = usageEngine ? `${usageLabel(usageEngine)} usage` : 'Usage';
   const { limits, forecast } = levelOf(usageEngine);
   // (a window whose reset time has passed is over: nothing used in it yet, until a new number arrives)
   for (const [id, key] of [['sb-5h', 'five'], ['sb-7d', 'week']]) {
@@ -2077,7 +2085,7 @@ function toast(text, anchor) {
 // engine at most once per 5 minutes. (`levels`: above, at the usage card)
 let redrawUsagePage = null; // set while the plan usage page is open
 // `other`: of another account than the one shown, so it takes its place whenever it was read.
-function gotLimits(l, engine = 'claude', other = false) {
+function gotLimits(l, engine, other = false) {
   const now = levelOf(engine);
   if (!other && (!l || l.t <= now.at)) return;
   now.limits = l; now.at = l?.t || 0;
@@ -2086,6 +2094,7 @@ function gotLimits(l, engine = 'claude', other = false) {
   redrawUsagePage?.();
 }
 async function loadLimits(engine = usageEngine) {
+  if (!engine) return; // (the server's engines aren't known yet: usageEngines loads them once they are)
   call('usageForecast', { engine, cached: true }, { quiet: true }).then((f) => { if (f) { levelOf(engine).forecast = f; renderUsageCard(); } });
   gotLimits(await call('limits', { engine }, { quiet: true }), engine);
 }
@@ -2660,7 +2669,7 @@ function triggerBubble(e, small) {
   const btn = h('button', 'trig-btn');
   btn.type = 'button';
   const kind = { agent: 'Subagent', task: 'Background task', wakeup: 'Wakeup', session: n.from || 'Another session' }[n.source]
-    || n.from || (n.title ? 'Message' : 'Claude');
+    || n.from || (n.title ? 'Message' : 'Agent');
   btn.append(triggerIcon(n.source), h('span', 'trig-kind', kind));
   btn.append(h('span', 'trig-title', n.title || (n.source === 'other' && !n.from ? 'continued on its own' : '')));
   const facts = [];
@@ -3267,7 +3276,7 @@ function finishApproval(e) {
 // ---------------------------------------------------------------- new session / history
 
 async function reopen(source) {
-  const { engine = 'claude', cwd, title, color } = source;
+  const { engine, cwd, title, color } = source;
   // (one another client may have open: two writing to it at once would mix it up)
   if (source.inUse === 'unknown' && !await ask(`Stop the ${engines.of(engine)?.label || engine} client that may have this conversation open before continuing it here.`, { ok: 'It has stopped' })) return;
   wantNonce = nonce(); wantFrom = current;
@@ -4008,7 +4017,7 @@ function showContext() {
   const s = sessions[current];
   const why = engines.missing(s, 'context');
   if (why) return void tell(why);
-  const COLORS = ['claude', 'blue', 'green', 'orange', 'purple', 'cyan'];
+  const COLORS = ['accent', 'blue', 'green', 'orange', 'purple', 'cyan'];
   return panelModal('Context window', 'context', (c) => contextPanel({ totalTokens: c.used, maxTokens: c.max, percentage: (c.used / c.max) * 100, model: engines.label(s).name,
     categories: [...c.parts.map((p, i) => ({ name: p.label, tokens: p.tokens, kind: 'used', color: COLORS[i % COLORS.length] })), { name: 'Free space', tokens: Math.max(0, c.max - c.used), kind: 'free' }] }));
 }

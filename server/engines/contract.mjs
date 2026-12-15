@@ -212,7 +212,9 @@ const ASK = {
 };
 const askShapes = Object.fromEntries(Object.entries(ASK).map(([k, own]) => [k, { type: one('ask'), id: 'str', kind: one(k), 'turn?': 'str', 'item?': 'str', ...own }]));
 const WINDOW = { id: 'str', label: 'str', used: 'num', 'resets?': 'num', 'minutes?': 'num' }; // (used: 0 to 100)
-const ACCOUNT = { signedIn: 'bool', 'name?': 'str', 'email?': 'str', 'plan?': 'str', 'method?': 'str', 'provider?': 'str' };
+// (id: who the account is, for IroWell's records and never shown, as plan usage is kept by account; command: signed
+// out, what signs in from a terminal on the host, shown with the page's notice)
+const ACCOUNT = { signedIn: 'bool', 'id?': 'str', 'name?': 'str', 'email?': 'str', 'plan?': 'str', 'method?': 'str', 'provider?': 'str', 'command?': 'str' };
 const SETTINGS = { 'model?': 'str', 'effort?': 'str', 'access?': ACCESS_VALUE };
 export const EVENTS = {
   // The engine's own id for the session, as soon as it has one: what resume, fork and read take.

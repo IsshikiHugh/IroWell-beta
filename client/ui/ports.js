@@ -4,7 +4,7 @@
 // for because it started something for you to open.
 import { h } from './render.js';
 
-const BY = { config: '~/.ssh/config', claude: 'Claude', user: 'you' };
+const BY = { config: '~/.ssh/config', session: 'a session', user: 'you' };
 // Why a port's local number is not the server's (client/main.mjs, openPort): said next to it.
 const WHY = { taken: (p) => `${p.remote} taken here`, low: () => 'below 1024', chosen: () => 'chosen' };
 const WHY_TITLE = { taken: (p) => `Port ${p.remote} is in use on this computer, so the forward got a free local port.`, low: () => 'A port below 1024 can\'t be listened on here, so the forward got a free local port.', chosen: () => 'This local port was asked for.' };
@@ -58,7 +58,7 @@ function openPorts(ctx) {
   row.append(inp, h('span', 'pt-at', 'at localhost:'), loc, add);
   const probe = h('div', 'pt-probe');
   const msg = h('div', 'pt-msg');
-  body.append(h('div', 'pt-note', `Ports of ${host} at localhost on this computer, while this client stays connected to it. The local port is the server's number when that is free here; otherwise, or when you choose one, it is another. Claude adds a port when it starts something for you to open.`), list, row, probe, msg);
+  body.append(h('div', 'pt-note', `Ports of ${host} at localhost on this computer, while this client stays connected to it. The local port is the server's number when that is free here; otherwise, or when you choose one, it is another. A session adds a port when it starts something for you to open.`), list, row, probe, msg);
 
   // Whether each port is in use, asked again every few seconds while the dialog is open: { local: { port:
   // something has it here }, free: { port: a forward could take it }, remote: { port: something listens on

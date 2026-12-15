@@ -30,7 +30,7 @@ function meter(value, { label, sub, level }) {
 // weekly limit. A meter is coloured by where its limit will be at its reset (limitLevel).
 export function usagePanel(u, { forecast = null } = {}) {
   const root = h('div', 'panel');
-  if (!u.windows) return root.append(h('div', 'muted', 'Update this server to see it here.')), root; // (a daemon from before this answers in Claude's own words)
+  if (!u.windows) return root.append(h('div', 'muted', 'Update this server to see it here.')), root; // (a daemon from before the engine contract answers in another form)
   if (u.plan) root.append(h('div', 'plan-badge', `${u.plan} plan`));
   const sec = h('section', 'panel-sec'), now = Date.now();
   sec.append(h('h4', null, 'Plan limits'));
@@ -59,12 +59,11 @@ export function usagePanel(u, { forecast = null } = {}) {
   return root;
 }
 
-// The CLI names its theme colours; map them onto the page palette.
+// The colours of the context window's parts, on the page palette.
 const COLORS = {
-  claude: 'var(--accent)', warning: '#d9a441', purple: 'var(--src-agent)', green: '#4caf7d', blue: '#4a8fd9', red: '#d9534f',
-  cyan: '#3bb3c3', orange: '#e08a3c', pink: '#d96ca8', yellow: '#cdb534', inactive: '#9a958e', promptBorder: 'var(--line)',
+  accent: 'var(--accent)', purple: 'var(--src-agent)', green: '#4caf7d', blue: '#4a8fd9', cyan: '#3bb3c3', orange: '#e08a3c',
 };
-const colorOf = (name) => COLORS[(name || '').split('_')[0]] || '#9a958e';
+const colorOf = (name) => COLORS[name] || '#9a958e';
 
 // A grid of `n` rows of `cols` squares for the parts, each square a share of the window: each part fills squares of its
 // own, in order (its last one as full as what is left), then the free space.
@@ -106,8 +105,8 @@ export function contextPanel(c) {
   }
   root.append(legend);
 
-  // The same square grid the terminal draws, as real squares (an engine that draws none: made from the parts).
-  const rows = c.gridRows?.length ? c.gridRows : gridOf(shown, c.maxTokens);
+  // The window as a grid of squares, made from the parts.
+  const rows = gridOf(shown, c.maxTokens);
   if (rows.length) {
     const grid = h('div', 'ctx-grid');
     grid.style.gridTemplateColumns = `repeat(${rows[0].length}, 1fr)`;

@@ -1505,4 +1505,3 @@ details[open] > summary::before, .steps.open .steps-head .chev::before, .trig.op
 .engine-access { display: contents; }
 .engine-access .dd-btn { max-width: 150px; }
 .engine-access .dd-btn .dd-mode { min-width: 0; }
-.off-engine { display: none !important; }

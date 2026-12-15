@@ -1,4 +1,4 @@
-// The UI Skills page (opened from Settings): what Claude is told about this web UI. It edits skills/ in the
+// The UI Skills page (opened from Settings): what the agent is told about this web UI. It edits skills/ in the
 // client's checkout, which servers only ever get from the client (install, update; another host gets them
 // as last committed): the system
 // prompt (system-prompt.md) and each skill's description, how it is used and its text. An edit not saved
@@ -8,12 +8,12 @@ import { holdToRun, holding } from './hold.js';
 import { fullPage, askFor } from './page.js';
 
 const MODES = [
-  ['passive', 'Passive', 'Claude uses it on its own when it fits; not a / command'],
-  ['both', 'Claude and /', 'Claude uses it on its own, and you can run /irowell:<name>'],
-  ['command', '/ only', 'Only when you run /irowell:<name>; Claude doesn\'t see it'],
-  ['off', 'Off', 'Neither: Claude doesn\'t see it and it isn\'t a command'],
+  ['passive', 'Passive', 'The agent uses it on its own when it fits; not a / command'],
+  ['both', 'Agent and /', 'The agent uses it on its own, and you can run /irowell:<name>'],
+  ['command', '/ only', 'Only when you run /irowell:<name>; the agent doesn\'t see it'],
+  ['off', 'Off', 'Neither: the agent doesn\'t see it and it isn\'t a command'],
 ];
-const MODE_TAG = { passive: 'passive', both: 'Claude + /', command: '/ only', off: 'off' };
+const MODE_TAG = { passive: 'passive', both: 'agent + /', command: '/ only', off: 'off' };
 const PROMPT = ':prompt'; // the system prompt's key (no skill name starts with ":")
 
 // A text being edited, or its rendering (the reply renderer: a diagram draws as it would in a reply).
@@ -79,7 +79,7 @@ export function createSkillsPage(ctx) {
   // A list on the left, the editor on the right, where it applies underneath.
   const page = fullPage({
     id: 'skillsView', mode: 'skills-mode', title: 'UI Skills', save,
-    sub: 'What Claude is told about this web UI: skills/ in this client\'s checkout. Servers get it from here.',
+    sub: 'What the agent is told about this web UI: skills/ in this client\'s checkout. Servers get it from here.',
     build: () => {
       const wrap = h('div', 'sk-wrap');
       wrap.append(h('nav', 'sk-list'), h('div', 'sk-edit'));
@@ -129,7 +129,7 @@ export function createSkillsPage(ctx) {
     };
     nav.replaceChildren(
       h('div', 'sk-head', 'System prompt'),
-      entry(PROMPT, 'system-prompt.md', '', 'Appended to Claude Code\'s system prompt in every IroWell session'),
+      entry(PROMPT, 'system-prompt.md', '', 'Added to the agent\'s system prompt in every IroWell session, whatever its engine'),
       h('div', 'sk-head', 'Skills'),
       ...data.skills.map((s) => entry(s.name, s.name, MODE_TAG[s.mode] || '?', s.description)),
       newSkillRow(),
@@ -152,8 +152,8 @@ export function createSkillsPage(ctx) {
       const tokens = Math.ceil(f.text.length / 4);
       ed.replaceChildren(
         h('div', 'sk-ed-head', 'System prompt'),
-        h('div', 'sk-note', `Appended to Claude Code's system prompt in every IroWell session, so it rides along with every request (about ${tokens} tokens). Keep it to what Claude needs in any reply; anything for one kind of task belongs in a skill.`),
-        area(f.text, (text) => edit(PROMPT, { text }), 'What Claude should know about this UI in every reply'),
+        h('div', 'sk-note', `Added to the agent's system prompt in every IroWell session, whatever its engine, so it rides along with every request (about ${tokens} tokens). Keep it to what the agent needs in any reply; anything for one kind of task belongs in a skill.`),
+        area(f.text, (text) => edit(PROMPT, { text }), 'What the agent should know about this UI in every reply'),
       );
     } else {
       const s = item(sel);
@@ -176,11 +176,11 @@ export function createSkillsPage(ctx) {
       const parts = [
         h('div', 'sk-ed-head', `irowell:${s.name}`),
         h('div', 'sk-label', 'Description'),
-        h('div', 'sk-note', 'Always in Claude\'s context: it decides whether Claude loads the skill, so say when to use it, not what it is.'),
+        h('div', 'sk-note', 'Always in the agent\'s context: it decides whether the agent loads the skill, so say when to use it, not what it is.'),
         desc, count,
         h('div', 'sk-label', 'How it is used'), modes,
         h('div', 'sk-label', 'Text'),
-        h('div', 'sk-note', 'What Claude reads once it loads the skill.'),
+        h('div', 'sk-note', 'What the agent reads once it loads the skill.'),
         area(f.body, (body) => edit(sel, { body }), 'How to do it'),
       ];
       if (s.files.length) {

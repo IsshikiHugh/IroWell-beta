@@ -84,7 +84,7 @@ try {
     && new RegExp(`^${e}: localhost:${la} is not free on the user's computer`, 'm').test(named.out) && of(f)?.local === lf && !of(e),
     `<port>:<local port> names the local port; one forwarded already answers where it is; a local port that is taken is said (${named.out.trim().replace(/\n/g, ' | ')})`);
   check(await get(lb) === 'hello from B', `localhost:${lb} reaches the server's port ${b}`);
-  check(of(b)?.by === 'claude' && of(a)?.by === 'user', 'the page lists it as asked for by Claude; one the user added stays theirs');
+  check(of(b)?.by === 'session' && of(a)?.by === 'user', 'the page lists it as asked for by a session; one the user added stays theirs');
   const none = await script('nope');
   check(none.code === 2 && /usage/.test(none.out), 'the script refuses what is not a port');
 
@@ -112,7 +112,7 @@ try {
   const rows = page.locator('.modal-body.ports .pt-row');
   await rows.first().waitFor({ timeout: 5000 });
   const text = async (port) => (await page.locator(`.pt-row[data-port="${port}"]`).textContent()).replace(/\s+/g, ' ');
-  check(await rows.count() === 6 && (await text(45992)).includes('~/.ssh/config') && (await text(b)).includes('Claude') && (await text(a)).includes('you'), `its dialog lists each port and who added it (${await text(b)})`);
+  check(await rows.count() === 6 && (await text(45992)).includes('~/.ssh/config') && (await text(b)).includes('a session') && (await text(a)).includes('you'), `its dialog lists each port and who added it (${await text(b)})`);
   check((await text(a)).includes(`localhost:${la}→ portbox:${a}`) && (await text(a)).includes(`${a} taken here`) && (await text(d)).includes('chosen · you') && !/taken|chosen/.test(await text(free)),
     `a local port that is another number than the server's says why (${await text(a)} / ${await text(d)} / ${await text(free)})`);
   await page.locator(`.pt-row[data-port="${a}"][data-remote="busy"]`).waitFor({ timeout: 8000 });

@@ -5,7 +5,8 @@
 import { FEATURES, HOST, OPS, accessProblem, eventProblem, featuresOf, mismatch } from './contract.mjs';
 import { follow } from './order.mjs';
 
-const KEYS = ['id', 'label', 'vendor', 'supports', 'create'];
+// (icon: optional, the vendor's mark as an SVG of 24×24 drawn in currentColor, shown on the session's row; none: its initial)
+const KEYS = ['id', 'label', 'vendor', 'icon', 'supports', 'create'];
 
 // Everything wrong with a declaration, as one line each.
 export function declarationProblems(engine) {
@@ -13,6 +14,7 @@ export function declarationProblems(engine) {
   for (const k of Object.keys(engine)) if (!KEYS.includes(k)) out.push(`${k}: not in the contract`);
   for (const k of ['id', 'label', 'vendor']) if (!engine[k] || typeof engine[k] !== 'string') out.push(`${k}: missing`);
   if (engine.create !== undefined && typeof engine.create !== 'function') out.push('create: not a function');
+  if (engine.icon !== undefined && !(typeof engine.icon === 'string' && /^<svg[\s>]/.test(engine.icon.trim()))) out.push('icon: not an SVG');
   const supports = engine.supports || {};
   for (const f of Object.keys(supports)) if (!Object.hasOwn(FEATURES, f)) out.push(`${f}: no such feature`);
   for (const [f, { required, needs }] of Object.entries(FEATURES)) {

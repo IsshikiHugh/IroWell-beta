@@ -38,7 +38,7 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //                                                 itself —, or archived after it had ended)
 //   notesOf(text)                                 the notes of a report that IroWell sent as a message ([]: it is the user's)
 //   defaultsOf(engine)                            what its new sessions start with here (Settings): for one reopened that chose nothing
-export function createCore({ dir, hostName = '', engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, resetEvents, resolveDir, addFolder = () => {},
+export function createCore({ dir, hostName = '', engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, signinMs = 15000, onAccount = () => {}, resetEvents, resolveDir, addFolder = () => {},
   saveMedia = () => ({}), shownOf = () => undefined, workOf = () => null, instructions = () => '', skills = () => [], turnNotes = () => [], toolRan = () => '', suggests = () => false,
   procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [], defaultsOf = () => null }) {
   const declared = new Map(engines.map((e) => [e.id, e]));
@@ -111,7 +111,29 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   function narrow(s, feature, why) { if (s) { if (s.starting) s.early.push(() => narrow(s, feature, why)); else event(s, { kind: 'narrow', feature, why }); } }
   function ofAccount(id, e) {
     if (e.type === 'limits') return gotLimits?.(id, { windows: e.windows });
+    if (e.type === 'account') gotSignin(id, e.account);
     partial('', { op: 'engine', engine: id, ev: e });
+  }
+  // Whether each engine with an account is signed in here, as its account last said: the page's notice (and a command
+  // to sign in from a terminal, where the engine has one). Asked when a page connects (at most once a minute) and when
+  // the engine reports its account; while one is signed out, asked again every `signinMs`, so the notice goes soon
+  // after a sign-in elsewhere. An engine that can't answer (not installed) has no notice.
+  const signins = new Map(); // engine id -> { signedIn, command? }
+  let signinTimer = null, signinAt = 0;
+  function gotSignin(id, a) {
+    const now = { signedIn: a?.signedIn !== false, ...(a?.signedIn === false && a.command ? { command: a.command } : {}) }, was = signins.get(id);
+    signins.set(id, now);
+    onAccount(id, a || { signedIn: true });
+    if (!was || was.signedIn !== now.signedIn || was.command !== now.command) partial('', { op: 'signin', engine: id, label: declared.get(id).label, ...now });
+    clearTimeout(signinTimer);
+    if ([...signins.values()].some((x) => !x.signedIn)) signinTimer = setTimeout(() => checkSignins(true), signinMs);
+  }
+  function checkSignins(outOnly = false) {
+    if (!outOnly) { if (Date.now() - signinAt < 60e3 && ![...signins.values()].some((x) => !x.signedIn)) return; signinAt = Date.now(); }
+    for (const [id, e] of declared) {
+      if (e.supports.account !== true || (outOnly && signins.get(id)?.signedIn !== false)) continue;
+      Promise.resolve().then(() => api(id).account()).then((a) => gotSignin(id, a), () => {});
+    }
   }
   let gotLimits = null; // where the limits an engine reports by itself go (engineUsage, ../usage.mjs)
   const can = (id, feature) => !api(id).missing(feature);
@@ -439,7 +461,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   };
   const handlers = {
     // What each engine is called and what it supports, for the page (a feature: true, or { can, why }).
-    engines: () => engines.map(({ id, label, vendor, supports: has }) => ({ id, label, vendor, supports: has })),
+    engines: () => engines.map(({ id, label, vendor, icon, supports: has }) => ({ id, label, vendor, ...(icon ? { icon } : {}), supports: has })),
     // An operation of an engine itself (its models, its account…), by the contract's name.
     async engine(_c, { engine, op, args = {} }) {
       if (!ASKABLE.includes(op)) throw new Error(`no such operation: ${op}`);
@@ -636,6 +658,8 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       },
     }; }),
     onLimits(fn) { gotLimits = fn; },
+    // Each engine's sign-in, for a page's hello ({ id: { signedIn, command? } }); asked again for a page that connects.
+    signins: () => Object.fromEntries([...signins].map(([id, x]) => [id, { label: declared.get(id).label, ...x }])), checkSignins: () => checkSignins(),
     // A question on the side (/btw): { text }.
     async side(s, prompt, onText) { if (!mine(s) || s.closed) throw new Error('Reattach this conversation to ask about it'); needs(s, 'side'); return (await s.run.side({ prompt, ...(onText ? { onText } : {}) })).text; },
     // The name and folder of a conversation that was a session here, or null; whose a process is, by its environment.

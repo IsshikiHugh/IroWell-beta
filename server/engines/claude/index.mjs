@@ -662,11 +662,14 @@ function create(host, { suggests = () => false, limits: planLimits = async () =>
   }
   // (`claude auth status` names a subscription by its id)
   const PLANS = { pro: 'Claude Pro', max: 'Claude Max', team: 'Claude Team', enterprise: 'Claude Enterprise' };
+  // (the SDK's own binary: the host may have no `claude` on PATH, and both share ~/.claude)
+  const LOGIN_CMD = CLAUDE_BIN ? `${CLAUDE_BIN.startsWith(os.homedir() + path.sep) ? '~' + CLAUDE_BIN.slice(os.homedir().length) : CLAUDE_BIN} auth login` : '';
   function account() {
     return new Promise((resolve, reject) => execFile(AUTH_BIN, ['auth', 'status', '--json'], { timeout: 20000 }, (e, out) => {
       let st;
       try { st = JSON.parse(out); } catch { return reject(new Error(e?.message || 'Claude Code did not say who is signed in')); }
-      resolve(st.loggedIn === true ? some({ signedIn: true, email: st.email, name: st.orgName, plan: PLANS[st.subscriptionType] || st.subscriptionType, method: st.authMethod, provider: st.apiProvider && st.apiProvider !== 'firstParty' ? st.apiProvider : undefined }) : { signedIn: false });
+      resolve(st.loggedIn === true ? some({ signedIn: true, id: `${st.email || ''}\n${st.orgId || ''}`, email: st.email, name: st.orgName, plan: PLANS[st.subscriptionType] || st.subscriptionType, method: st.authMethod, provider: st.apiProvider && st.apiProvider !== 'firstParty' ? st.apiProvider : undefined })
+        : some({ signedIn: false, command: LOGIN_CMD }));
     }));
   }
   // Signing in: `claude auth login`, whose link's page gives a code to paste back (from any browser). The CLI also

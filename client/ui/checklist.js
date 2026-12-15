@@ -14,8 +14,7 @@ export function createChecklist({ call, sessionId, rows, add, read, write, drawn
   let held = false; // an item is being reworded or dragged: the list is redrawn when that ends
   let drag = null; // the id of the item being dragged
   const heard = new Map(); // session id -> how many lists the server has sent for it unasked
-  // (a daemon from before every engine was on the contract knows a session's list by claudeSessionId)
-  const whose = (id) => ({ nativeSessionId: id, claudeSessionId: id });
+  const whose = (id) => ({ nativeSessionId: id });
 
   // Your change: shown at once (`now(items)` makes it here; what it returns, if anything, takes the items'
   // place), then as the server has it (only that, before the list has come from the server). One the server
@@ -149,7 +148,7 @@ export function createChecklist({ call, sessionId, rows, add, read, write, drawn
       if (list !== undefined && heard.get(id) === n) got(id, list); // (a list sent meanwhile is newer)
     },
     // A list changed on the server (the session's change, or yours from another tab).
-    onPartial(d) { const id = d.nativeSessionId || d.claudeSessionId; heard.set(id, (heard.get(id) || 0) + 1); got(id, d.list); },
+    onPartial(d) { const id = d.nativeSessionId; heard.set(id, (heard.get(id) || 0) + 1); got(id, d.list); },
     reset() { lists.clear(); shown = null; held = false; draw(); },
   };
 }

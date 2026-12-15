@@ -865,8 +865,8 @@ const status = (c) => ({
   // An update that failed (preparing it, or the switch): the button stays, and a click tries it again.
   retry: !c.deploying && !c.preparing && !ready(c) && !!(c.deployError || c.prepareError) && c.installed && (stale(c) || sdkBehind(c)),
   // The button in the UI for a host without IroWell: Install (an update needs none: see `ready`).
-  // Claude Code isn't logged in there: the command that logs it in, to run on the server (empty otherwise).
-  login: c.up && c.auth?.loggedIn === false ? c.auth.cmd || 'claude auth login' : '',
+  // Whether each engine with an account is signed in there ({ id: { label, signedIn, command? } }): the page's notice.
+  signins: c.up ? c.signins || {} : {},
   deploy: c.installed ? 'update' : 'install', canDeploy: !c.installed, deploying: c.deploying, stopped: c.stopped,
   // A server reached over ssh: its ports this computer reaches as localhost (the Ports dialog).
   ports: c.local ? null : [...c.configPorts, ...[...c.ports.values()].map((p) => ({ remote: p.remote, local: p.local, why: p.why, by: p.by, error: p.error, opening: !!p.opening }))],
@@ -897,7 +897,11 @@ function setUp(c, v) {
   broadcast(c, status(c));
 }
 
-const warnLogin = (c) => { if (c.auth?.loggedIn === false) console.error(`Claude is not logged in on ${c.host || 'this machine'}: run \`${c.auth.cmd || 'claude auth login'}\` there`); };
+// (in the terminal too: each engine once as it goes signed out)
+const warnLogin = (c, only) => {
+  for (const [id, x] of Object.entries(c.signins || {})) if ((!only || id === only) && x.signedIn === false)
+    console.error(`${x.label || id} is not logged in on ${c.host || 'this machine'}${x.command ? `: run \`${x.command}\` there` : ''}`);
+};
 function onLine(c, l) {
   const m = parseLine(l);
   if (!m) return; // e.g. noise printed by a login profile
@@ -910,7 +914,7 @@ function onLine(c, l) {
     c.lastHello = m;
     c.forwarded = new Set(Array.isArray(m.commands) ? m.commands : []);
     c.sdk = m.sdk || null;
-    c.auth = m.auth || null;
+    c.signins = m.signins || {};
     warnLogin(c);
     if (stale(c) && !c.local) console.error(`warning: ${c.host} runs different daemon code (${m.code || 'old'} vs ${shipCode(c)}); the page offers Reconnect once the update is ready`);
     const fresh = m.boot !== c.boot;
@@ -942,16 +946,17 @@ function onLine(c, l) {
   } else if (m.type === 'partial' && m.op === 'sdk') {
     c.sdk = m.sdk;
     broadcast(c, status(c));
-  } else if (m.type === 'partial' && m.op === 'auth') { // logged in or out: maybe to another account
-    c.auth = m.auth;
-    warnLogin(c);
+  } else if (m.type === 'partial' && m.op === 'signin') { // an engine signed in or out: maybe to another account
+    const { type, op, sid, engine, ...now } = m;
+    c.signins = { ...c.signins, [engine]: now };
+    warnLogin(c, engine);
     broadcast(c, status(c));
     forgetAccounts(c.id); // (until the sync has asked: its levels go to its pages as the daemon has them)
     syncUsageSoon();
   } else if (m.type === 'portRequest') { // a session on the server wants one of its ports reachable here
     const me = c.pipe;
     // (an error is worded for the page, where "this computer" is the user's: the session reads it on the server)
-    openPort(c, m.port, 'claude', m.local).then((p) => ({ local: p.local, why: p.why }), (e) => ({ error: e.message.replace(/\bthis computer\b/g, 'the user\'s computer') }))
+    openPort(c, m.port, 'session', m.local).then((p) => ({ local: p.local, why: p.why }), (e) => ({ error: e.message.replace(/\bthis computer\b/g, 'the user\'s computer') }))
       .then((r) => { if (c.pipe === me) me.write(JSON.stringify({ type: 'portReply', rid: m.rid, ...r }) + '\n'); });
   } else if (m.type === 'peersAsk') { // a session on the server wants a session on another of our servers
     const me = c.pipe;
@@ -989,9 +994,13 @@ function onLine(c, l) {
     c.cache.push(m);
     broadcast(c, m);
   } else {
-    // A daemon's level goes to the pages by way of the account's (see gotLevel): its own may be the older one.
-    if (m.type === 'partial' && m.op === 'limits' && accountIn(c.id, 'claude')) return gotLevel('claude', accountIn(c.id, 'claude'), m.limits);
-    // (another engine's, which says whose it is each time; the pages are told of every engine's alike)
+    // A daemon's level goes to the pages by way of the account's (see gotLevel): its own may be the older one. Each
+    // engine's says whose it is each time; the pages are told of every engine's alike. (A daemon from before 2026-12-15
+    // sends Claude's as `limits`, with no engine or account.)
+    if (m.type === 'partial' && m.op === 'limits' && !m.engine) {
+      if (accountIn(c.id, 'claude')) return gotLevel('claude', accountIn(c.id, 'claude'), m.limits);
+      return broadcast(c, { ...m, engine: 'claude' });
+    }
     if (m.type === 'partial' && m.op === 'limitsOf') {
       const same = m.account && accountIn(c.id, m.engine) === m.account;
       knowAccount(c.id, m.engine, m.account);
@@ -1220,7 +1229,7 @@ function track(c, p) {
   broadcast(c, status(c));
   return p.opening;
 }
-// `by`: 'user' (the page) or 'claude' (a session on the server). Resolves to { remote, local, why }: the
+// `by`: 'user' (the page) or 'session' (a session on the server). Resolves to { remote, local, why }: the
 // host's port `remote` is at localhost:<local>, which need not be the same number (`why`: 'taken' or 'low',
 // see localPortFor; 'chosen': `want`, the local port asked for; 'config'). One that is already forwarded
 // (also by ~/.ssh/config) is answered as it is, and stays where it is.
@@ -1256,7 +1265,7 @@ async function openPort(c, remote, by, want) {
     if (c.ports.get(remote) === p) { c.ports.delete(remote); broadcast(c, status(c)); }
     throw new Error(msg);
   }
-  console.log(`port ${remote} of ${c.host} is at localhost:${p.local}${p.by === 'claude' ? ' (asked for by a session)' : ''}`);
+  console.log(`port ${remote} of ${c.host} is at localhost:${p.local}${p.by === 'session' ? ' (asked for by a session)' : ''}`);
   return { remote, local: p.local, why: p.why };
 }
 async function closePort(c, remote) {
@@ -1509,8 +1518,8 @@ async function localOnce(cmd, part) {
 function usageStores() {
   const stores = [...conns.values()].filter((c) => c.up && c.lastHello)
     .map((c) => ({ id: c.id, name: c.host || 'this machine', ask: async (cmd, part) => {
-      const { lastHello: hello, auth } = c;
-      return { hello, reply: await request(c, cmd, part), moved: () => c.lastHello !== hello || c.auth !== auth };
+      const { lastHello: hello, signins } = c;
+      return { hello, reply: await request(c, cmd, part), moved: () => c.lastHello !== hello || c.signins !== signins };
     } }));
   if (!stores.some((s) => s.id === 'local')) stores.push({ id: 'local', name: 'this machine', ask: localOnce });
   return stores;
