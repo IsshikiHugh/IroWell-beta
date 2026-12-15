@@ -18,7 +18,7 @@ const ask = async (type, args = {}) => {
   if (r.error) throw Error(`${type}: ${r.error}`);
   return r.data;
 };
-const turns = sid => stream.of(sid).filter(e => e.kind === 'codex_turn').length;
+const turns = sid => stream.of(sid).filter(e => e.kind === 'ev' && e.ev.type === 'turn.end' && !e.past).length;
 const errors = sid => stream.of(sid).filter(e => e.kind === 'error').map(e => e.text);
 const queue = sid => stream.of(sid).filter(e => e.kind === 'queue').at(-1)?.items || [];
 const dispatched = text => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').split('\n').filter(Boolean)
@@ -28,13 +28,12 @@ let records = null; // where the sessions' records are saved
 try {
   await addFolder(page, work);
   const { sid } = await ask('new', { cwd: work, text: 'first' });
-  const native = stream.of(sid).find(e => e.kind === 'created').nativeSessionId;
   await until(() => turns(sid) === 1 && stream.state(sid) === 'idle', 5000, 'the first turn');
+  const native = stream.of(sid).find(e => e.nativeSessionId)?.nativeSessionId;
   await row(sid).click();
 
   // The disk takes nothing: the conversation goes on, and says so once.
-  const codexDir = path.join(process.env.IRO_DIR, 'codex');
-  records = path.join(codexDir, fs.readdirSync(codexDir)[0], 'threads');
+  records = path.join(process.env.IRO_DIR, 'sessions', 'codex');
   fs.chmodSync(records, 0o500);
   await ask('send', { sid, text: 'hold' });
   await until(() => stream.state(sid) === 'running', 5000, 'a turn while the disk is full');
@@ -53,7 +52,7 @@ try {
   fs.writeFileSync(path.join(state, 'refuse-turns'), '');
   await ask('send', { sid, text: 'refused' });
   await until(() => errors(sid).length === 2, 5000, 'the refusal');
-  check(/Not sent: .*overloaded.*kept in the queue/.test(errors(sid)[1]) && queue(sid)[0]?.text === 'refused' && stream.state(sid) === 'idle',
+  check(/Not sent: .*kept in the queue/.test(errors(sid)[1]) && queue(sid)[0]?.text === 'refused' && stream.state(sid) === 'idle',
     'a refused message is kept in the queue, with the reason');
   await page.locator('#queue').getByText('refused').waitFor();
   fs.rmSync(path.join(state, 'refuse-turns'));

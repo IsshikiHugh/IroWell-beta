@@ -104,8 +104,9 @@ function promptText(content) {
   return text;
 }
 
-async function codexRead(type, args) {
-  // The standalone SSH reader still works for Claude without an IroWell daemon.
+// The sessions of the engines other than Claude, through this server's IroWell (its daemon asks each engine): their
+// transcripts are the engine's own. None when no IroWell runs here (the standalone SSH reader: Claude's only).
+async function daemonRead(type, args) {
   if (!import.meta.url.startsWith('file:') || !fs.existsSync(path.join(IRO_DIR, 'daemon.sock'))) return null;
   const { ask } = await import('../daemon.mjs');
   let page;
@@ -114,22 +115,50 @@ async function codexRead(type, args) {
   return page;
 }
 
-async function codexSessions() {
+async function otherSessions() {
   const found = [];
-  let cursor;
-  do {
-    const page = await codexRead('codexContextList', { cursor });
-    if (!page) break;
-    for (const row of page.data) found.push({ ...row, id: row.nativeSessionId, mtime: row.lastModified, codex: true });
-    cursor = page.nextCursor;
-  } while (cursor);
+  for (const e of (await daemonRead('engines', {})) || []) {
+    if (e.id === 'claude' || e.supports.history !== true) continue;
+    let cursor;
+    do {
+      const page = await daemonRead('history', { engine: e.id, all: true, ...(cursor ? { cursor } : {}) });
+      if (!page) break;
+      for (const row of page.data) found.push({ ...row, id: row.nativeSessionId, mtime: row.lastModified, engine: e.id, label: e.label });
+      cursor = page.nextCursor;
+    } while (cursor);
+  }
   return found;
+}
+
+// Its turns from the engine's events (server/engines/contract.mjs): the request, the texts and the tools of each.
+async function otherTurns(t) {
+  const events = await daemonRead('transcript', { engine: t.engine, nativeSessionId: t.id, cwd: t.cwd });
+  if (!events) die(`The ${t.label} history is unavailable for ${t.id}`);
+  const out = [];
+  let cur = null;
+  for (const { ev } of events) {
+    if (ev.type === 'turn.start') { cur = { n: out.length + 1, at: ev.at || 0, prompt: '', items: [] }; out.push(cur); continue; }
+    if (!cur) continue;
+    if (ev.type === 'notice' && ev.code === 'compacted') cur.items.push({ kind: 'note', text: '[conversation compacted here]' });
+    if (ev.type !== 'item' || ev.parent) continue;
+    if (ev.kind === 'user') cur.prompt ||= ev.text + (ev.images?.length ? ` [${ev.images.length} image${ev.images.length > 1 ? 's' : ''}]` : '');
+    else if (ev.kind === 'note') cur.prompt ||= `(report: ${ev.title})`;
+    else if (ev.kind === 'text' && ev.text.trim()) cur.items.push({ kind: 'text', text: ev.text.trim() });
+    else if (ev.kind === 'tool') {
+      const input = ev.tool === 'command' ? { command: ev.command } : ev.tool === 'edit' ? { file_path: ev.files.map((f) => f.path).join(', ') } : ev.tool === 'read' ? { file_path: ev.path }
+        : ev.tool === 'fetch' ? { url: ev.url } : ev.tool === 'websearch' || ev.tool === 'search' ? { query: ev.query } : ev.tool === 'agent' ? { prompt: ev.prompt } : ev.tool === 'skill' ? { skill: ev.skill }
+        : ev.input && typeof ev.input === 'object' ? ev.input : {};
+      cur.items.push({ kind: 'tool', name: ev.name, input, result: { text: ev.output || ev.files?.map((f) => f.diff || '').join('\n') || '', error: !!ev.failed } });
+    }
+  }
+  for (const x of out) x.prompt ||= '(no request)';
+  return out;
 }
 
 async function resolve(prefix) {
   if (!prefix) die('Give a session id (see `list`)');
   const hits = transcripts().filter(t => t.id.startsWith(prefix));
-  if (!hits.length) hits.push(...(await codexSessions()).filter(t => t.id.startsWith(prefix)));
+  if (!hits.length) hits.push(...(await otherSessions()).filter(t => t.id.startsWith(prefix)));
   if (!hits.length) die(`No session id starts with "${prefix}"`);
   if (hits.length > 1) die(`"${prefix}" matches ${hits.length} sessions: ${hits.map((t) => t.id).join(', ')}`);
   return hits[0];
@@ -138,17 +167,7 @@ async function resolve(prefix) {
 // The conversation as the session sees it: the chain of parentUuid links back from its last message
 // (a rewind or a branch leaves abandoned entries in the file), through compactions (logicalParentUuid).
 async function conversation(t) {
-  if (t.codex) {
-    const pages = [];
-    let cursor;
-    do {
-      const page = await codexRead('codexContextTurns', { nativeSessionId: t.id, cursor });
-      if (!page) die('Codex history is unavailable for ' + t.id);
-      pages.unshift(page.turns);
-      cursor = page.cursor;
-    } while (cursor);
-    return pages.flat().map((turn, i) => ({ ...turn, n: i + 1 }));
-  }
+  if (t.engine) return otherTurns(t);
   const byId = new Map();
   let last;
   for (const l of fs.readFileSync(t.file, 'utf8').split('\n')) {
@@ -246,14 +265,14 @@ if (cmd === 'list') {
   const q = (args[0] || '').toLowerCase();
   const ui = uiTitles();
   const rows = [];
-  for (const t of [...transcripts(), ...await codexSessions()].sort((a, b) => b.mtime - a.mtime)) {
+  for (const t of [...transcripts(), ...await otherSessions()].sort((a, b) => b.mtime - a.mtime)) {
     let m;
-    try { m = t.codex ? t : peekMeta(t.file, t.size); } catch { continue; } // unreadable (EACCES, EIO): skipped
+    try { m = t.engine ? t : peekMeta(t.file, t.size); } catch { continue; } // unreadable (EACCES, EIO): skipped
     if (!m.first && !m.title) continue; // nothing was ever said in it
     const title = ui.get(t.id)?.title || m.title || m.first;
     const cwd = m.cwd || ui.get(t.id)?.cwd || '?';
     if (q && ![t.id, cwd, title, m.first].some((x) => String(x || '').toLowerCase().includes(q))) continue;
-    rows.push(`${t.id}  ${ago(t.mtime).padEnd(8)} ${(t.codex ? 'Codex' : sourceOf(t.id, m.entry)).padEnd(8)} ${cwd}\n    ${oneLine(title, 110)}${t.id === SELF ? '   ← this session' : ''}`);
+    rows.push(`${t.id}  ${ago(t.mtime).padEnd(8)} ${(t.engine ? t.label : sourceOf(t.id, m.entry)).padEnd(8)} ${cwd}\n    ${oneLine(title, 110)}${t.id === SELF ? '   ← this session' : ''}`);
     if (rows.length >= limit) break;
   }
   console.log(rows.length ? rows.join('\n') : 'No sessions match.');

@@ -12,13 +12,14 @@ import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { query as sdkQuery, listSessions, getSessionMessages, getSessionInfo, renameSession } from './claude.mjs';
-import { createCodex } from './codex.mjs';
 import { createCore } from './core/index.mjs';
-import { CodexRpc, codexInstallation } from './codex-rpc.mjs';
+import codexEngine, { installationIn } from './engines/codex/index.mjs';
+import { CodexRpc } from './engines/codex/rpc.mjs';
+import { handoverOf, migrate, relay } from './core/legacy.mjs';
 // The tests' stand-in for Claude Code (test/fakeclaude/claude.mjs): started in place of the real CLI, by every query.
 const FAKE_CLAUDE = process.env.IRO_FAKE_CLAUDE || '';
 const query = FAKE_CLAUDE ? (args) => sdkQuery({ ...args, options: { ...args.options, pathToClaudeCodeExecutable: FAKE_CLAUDE } }) : sdkQuery;
-import { CODE_FILES, COLD_MS, COLD_TOKENS, conversationEvent, fingerprint, lines, queuedSessionCommand, privateDir, PEER_ALLOW_MS, realOrNearest, within as inside, noMentions, toolPaths } from './shared.mjs';
+import { PROTOCOL, CODE_FILES, COLD_MS, COLD_TOKENS, conversation, fingerprint, lines, queuedSessionCommand, privateDir, PEER_ALLOW_MS, realOrNearest, within as inside, noMentions, toolPaths } from './shared.mjs';
 import { KEEP_DAYS, accountKey, engineUsage, tally, usageStore } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
 import { createForward } from './forward.mjs';
@@ -111,9 +112,9 @@ if (process.argv[2] === '--check-cli') {
 }
 if (process.argv[2] === '--prepare-codex') {
   try {
-    const root = path.join(DIR, 'runtimes');
-    if (fs.existsSync(root) && fs.readdirSync(root).some(n => n.startsWith('codex-'))) {
-      const runtime = codexInstallation(DIR);
+    const home = path.join(DIR, 'engines', 'codex'), had = [path.join(home, 'runtimes'), path.join(DIR, 'runtimes')];
+    if (had.some((root) => fs.existsSync(root) && fs.readdirSync(root).some(n => n.startsWith('codex-')))) {
+      const runtime = installationIn(home);
       if (runtime.status().source !== 'pinned') await runtime.install(); // (an earlier pinned one: the new version too)
       await runtime.check();
     }
@@ -124,7 +125,7 @@ if (process.argv[2] === '--check-engines') {
   try {
     const engines = (process.argv[3] || '').split(',');
     if (engines.includes('claude')) { const why = await checkCli(); if (why) throw new Error(why); }
-    if (engines.includes('codex')) { const rpc = new CodexRpc(codexInstallation(DIR)); await rpc.start(); await rpc.stop(); }
+    if (engines.includes('codex')) { const rpc = new CodexRpc(installationIn(path.join(DIR, 'engines', 'codex'))); await rpc.start(); await rpc.stop(); }
     process.exit(0);
   } catch (e) { console.error(e.message); process.exit(1); }
 }
@@ -478,6 +479,7 @@ const subscribers = new Set(); // clients that have synced and get live events
 const taps = []; // what else reads every event as it is logged (forward mode)
 // (`replay`: an event of the past logged again — a transcript's history, the previous daemon's log in an update —
 // not something happening now: it is read, never acted on)
+const conversationEvent = conversation();
 const tap = (raw, replay = false) => { const e = conversationEvent(raw); if (!e) return; for (const t of taps) try { t(e, replay); } catch (err) { log('event tap', err); } };
 
 const line = (obj) => JSON.stringify(obj) + '\n';
@@ -504,34 +506,16 @@ function emit(sid, ev, replay = false) {
 // ---- sessions ----
 const sessions = new Map();
 const HOLD_MS = Number(process.env.IRO_HOLD_MS ?? 5000);
-const codex = createCodex({ dir: DIR, sessions, remote: () => remote, emit, partial, resolveDir, addFolder: dir => addFolder(dir),
-  holdMs: HOLD_MS, saveMedia, shownOf,
-  uiPrompt: () => uiPrompt(), skillsDir: SKILLS_DIR ? path.resolve(SKILLS_DIR) : null, workOf: (s) => workplace(s),
-  // (what a Claude session's hooks say, see run(): the same texts)
-  turnNotes: (s) => ({ 'irowell:progress': progressNews(s.nativeSessionId).hookSpecificOutput?.additionalContext }),
-  toolRan: (s, input) => workplaceCheck(s, input).hookSpecificOutput?.additionalContext || '',
-  suggests: () => settings.suggest && subscribers.size > 0, // (as predictNext: not while no page is open)
-  procsOf: (s) => procsOf(s), commandRan: (s, item, ended) => noteCommand(s, item, ended), ended: (s) => stopLeftovers(s),
-  notesOf: (text) => (text.trimStart().startsWith('<task-notification>') ? parseNotifications(text) : []),
-  closeShells(sid) { for (const t of shellsOf(sid)) closeShell(t); },
-  resetEvents(sid) {
-    const removed = events.filter(e => e.sid === sid && !['created', 'init'].includes(e.kind)).map(e => e.seq);
-    const gone = new Set(removed);
-    const keep = events.filter(e => !gone.has(e.seq));
-    events.length = 0; events.push(...keep);
-    for (const c of subscribers) c.write(line({ type: 'compact', removed }));
-  },
-});
-// The sessions of engines that follow the contract (server/engines), run by the core. Claude's and Codex's don't yet;
-// IRO_TEST_ENGINES names a module with the tests' own (a list of declarations, its default export).
-const core = createCore({ dir: DIR, sessions, remote: () => remote, emit, partial, log, holdMs: HOLD_MS, resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf,
-  engines: process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [],
+// The sessions of engines that follow the contract (server/engines), run by the core: Codex's (Claude's don't yet),
+// and those IRO_TEST_ENGINES names, a module with the tests' own (a list of declarations, its default export).
+const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: () => remote, emit, partial, log, holdMs: HOLD_MS, resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf,
+  engines: [codexEngine, ...(process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [])],
   closeShells(sid) { for (const t of shellsOf(sid)) closeShell(t); }, resetEvents: (sid, seqs) => forgetEvents(seqs), workOf: (s) => workplace(s),
   instructions: () => uiPrompt(), skills: () => skillList(),
   turnNotes: (s) => [progressNews(s.nativeSessionId).hookSpecificOutput?.additionalContext].filter(Boolean),
   toolRan: (s, e) => (e.tool === 'command' ? [{ tool_name: 'Bash', cwd: e.cwd || s.cwd, tool_input: { command: e.command } }] : e.tool === 'edit' ? e.files.map((f) => ({ tool_name: 'Write', cwd: s.cwd, tool_input: { file_path: f.path } })) : [])
     .map((x) => workplaceCheck(s, { ...x, ...(e.parent ? { agent_id: e.parent } : {}) }).hookSpecificOutput?.additionalContext).filter(Boolean).join('\n\n'),
-  suggests: () => settings.suggest && subscribers.size > 0, procsOf: (s) => procsOf(s), ended: (s) => stopLeftovers(s),
+  suggests: () => settings.suggest && subscribers.size > 0, procsOf: (s) => procsOf(s), commandRan: (s, e, ended) => noteCommand(s, e, ended), ended: (s) => stopLeftovers(s),
   notesOf: (text) => (text.trimStart().startsWith('<task-notification>') ? parseNotifications(text) : []) });
 // Events taken out of the log, here and in the copies of those that have them.
 function forgetEvents(seqs) {
@@ -550,7 +534,7 @@ function skillList() {
   });
 }
 // What runs a session: the part for its engine, or null (Claude's: this file). And the id its engine knows it by.
-const runnerOf = (s) => (s.engine === 'codex' ? codex : core.has(s.engine) ? core : null);
+const runnerOf = (s) => (core.has(s.engine) ? core : null);
 const nativeOf = (s) => (s.engine && s.engine !== 'claude' ? s.nativeSessionId : s.claudeSessionId) || null;
 const alive = (s) => !!s && !s.closed && s.state !== 'ended'; // its CLI runs here (not detached)
 const REWINDING = 'This session is rewinding: try again in a moment';
@@ -1046,8 +1030,8 @@ function sendTasks(s) {
 // CLAUDE_PID) in its environment, and keeps them when it is left running on its own (nohup/setsid/`&`).
 // From that: what a live session runs beside its CLI (its Tasks tab), what a session that ends leaves
 // running (stopped with it), and what sessions that have ended left behind all the same (Left running).
-// A Codex session's carry its thread's CODEX_THREAD_ID the same way (a subagent's its own thread's: it counts as
-// its session's, codex.rootOf), but nothing that names the Codex they came from.
+// Another engine's say whose they are as that engine knows (its ownerOf: Codex's carry their thread's CODEX_THREAD_ID,
+// a subagent's its own thread's, which counts as its session's), but nothing that names the runtime they came from.
 // Linux reads /proc; a Mac asks `ps -E`, which shows the environment of the user's own processes, except
 // for the system's own programs (/bin/sleep, say: those go unseen). An app a session opened on a Mac (`open
 // deck.pptx` starting PowerPoint) is the user's from then on: it is none of the session's processes.
@@ -1063,19 +1047,24 @@ function procStat(pid) {
   } catch { return null; }
 }
 const SID_VAR = /(?:^|[\0 ])CLAUDE_CODE_SESSION_ID=([0-9a-f-]{36})/, CLI_VAR = /(?:^|[\0 ])CLAUDE_PID=(\d+)/;
-const THREAD_VAR = /(?:^|[\0 ])CODEX_THREAD_ID=([0-9a-f-]{36})/;
-// Whose a process is, by its environment: { cid, cli, codex }, or null. With both ids it is the Claude session's,
-// unless that one is only what this daemon was started with (its Codex inherits it).
+const ENV_VAR = /(?:^|[\0 ])([A-Za-z_][A-Za-z0-9_]*)=([^\0 ]*)/g;
+const envMap = (env) => Object.fromEntries([...env.matchAll(ENV_VAR)].map((m) => [m[1], m[2]]));
+// Whose a process is, by its environment: { cid, cli, engine, env }, or null (`engine`: none for Claude; `env`: what
+// that engine is asked again about it, see attached). With a Claude id and another engine's it is the Claude session's,
+// unless that one is only what this daemon was started with (the engines it runs inherit it).
 function ownerIn(env) {
-  const cid = SID_VAR.exec(env)?.[1], thread = THREAD_VAR.exec(env)?.[1];
-  if (cid && !(thread && cid === process.env.CLAUDE_CODE_SESSION_ID)) return { cid, cli: Number(CLI_VAR.exec(env)?.[1] || 0), codex: false };
-  return thread ? { cid: thread, cli: 0, codex: true } : null;
+  const cid = SID_VAR.exec(env)?.[1], mine = cid && cid !== process.env.CLAUDE_CODE_SESSION_ID;
+  if (mine) return { cid, cli: Number(CLI_VAR.exec(env)?.[1] || 0), engine: null };
+  const vars = envMap(env), other = core.ownerOf(vars);
+  if (other) return { cid: other.id, cli: 0, engine: other.engine, env: vars };
+  return cid ? { cid, cli: Number(CLI_VAR.exec(env)?.[1] || 0), engine: null } : null;
 }
-const sessionOf = (o) => (o.codex ? codex.rootOf(o.cid) : o.cid);
+const sessionOf = (o) => o.cid;
 // The id a session's processes are known by: its Claude session's, or its Codex thread's.
 const cidOf = nativeOf;
 // The session that started this daemon is none of ours: its processes are left alone.
-const startedUs = (cid) => !!cid && (cid === process.env.CLAUDE_CODE_SESSION_ID || cid === process.env.CODEX_THREAD_ID);
+let ourOwner;
+const startedUs = (cid) => !!cid && (cid === process.env.CLAUDE_CODE_SESSION_ID || cid === (ourOwner ??= core.ownerOf(envMap(Object.entries(process.env).map(([k, v]) => `${k}=${v}`).join('\0')))?.id || ''));
 // Every process of a session: { list: [{ pid, ppid, start (ms), cid, cli, codex, cmd }], info(pid): { ppid,
 // start } of any process, or null, cmd(pid): its command }. Null when the scan failed (`ps` timed out on a busy Mac, say): what
 // runs is not known, which is not "nothing".
@@ -1131,17 +1120,18 @@ function descendsFrom(pid, ancestor, info) {
   }
   return false;
 }
-// Still under what runs its session, as a tool call or an MCP server is: its CLI; for a Codex thread this daemon
-// (its app server, a skill's script run for it) or any other Codex (the thread is open in a terminal or the desktop
-// app too), but not one the session itself started (`nohup codex exec …`).
+// Still under what runs its session, as a tool call or an MCP server is: its CLI; for another engine's this daemon (its
+// runtime, a skill's script run for it), or what that engine says is its own (a client of its own that has the
+// conversation open too, say).
 function attached(p, scan) {
-  if (!p.codex) return !!p.cli && descendsFrom(p.pid, p.cli, scan.info);
+  if (!p.engine) return !!p.cli && descendsFrom(p.pid, p.cli, scan.info);
+  const ancestors = [];
   for (let at = p.ppid, i = 0; at > 1 && i < 64; i++) {
     if (at === process.pid) return true;
-    if (/(?:^|\/)codex(?: |$)/.test(scan.cmd(at)) && !scan.list.some((x) => x.pid === at && x.cid === p.cid)) return true;
+    ancestors.push({ cmd: scan.cmd(at), own: scan.list.some((x) => x.pid === at && x.cid === p.cid) });
     at = scan.info(at)?.ppid ?? 0;
   }
-  return false;
+  return !!core.ownerOf(p.env, ancestors, p.engine)?.attached;
 }
 // A process's start (ms), asked for by itself (when a whole scan failed), or 0.
 function startOf(pid) {
@@ -1242,8 +1232,8 @@ function stopLeftovers(s) {
   if (!cid || startedUs(cid)) return;
   const scan = scanProcs();
   if (!scan) return log(`[${s.id}] what it left running could not be looked up (the process scan failed): it shows in Left running`);
-  // (a Codex session's runtime goes on, and looks after what is still under it)
-  const procs = scan.list.filter((p) => p.cid === cid && p.pid !== process.pid && !(p.codex && attached(p, scan)));
+  // (another engine's runtime goes on, and looks after what is still under it)
+  const procs = scan.list.filter((p) => p.cid === cid && p.pid !== process.pid && !(p.engine && attached(p, scan)));
   if (!procs.length) return;
   log(`[${s.id}] stopping what it left running: ${jobs(procs).map((p) => `${p.pid} ${p.cmd.slice(0, 80)}`).join(' | ')}`);
   stopProcs(procs);
@@ -1251,8 +1241,8 @@ function stopLeftovers(s) {
 
 // ---- Left running: what sessions that have ended left behind all the same ----
 // (this daemon killed, say, or a session that ran in a terminal) A process whose session runs nowhere here
-// and whose CLI has exited. Not this daemon's own processes, nor those of the session that started it. Of Codex
-// threads, only the ones that were sessions here: whether another client still has its thread open can't be told.
+// and whose CLI has exited. Not this daemon's own processes, nor those of the session that started it. Of another
+// engine's conversations, only the ones that were sessions here: whether another client still has one open can't be told.
 function liveCids() {
   const ids = new Set(resuming.keys());
   for (const s of sessions.values()) if (cidOf(s) && (alive(s) || moving.has(s.id) || s.rewinding)) ids.add(cidOf(s));
@@ -1262,7 +1252,7 @@ function liveCids() {
 function leftBehind(scan) {
   const live = liveCids();
   const left = scan.list.filter((p) => !startedUs(p.cid) && !live.has(p.cid) && !cliRuns(p, scan.info) && !descendsFrom(p.pid, process.pid, scan.info)
-    && (!p.codex || (codex.labelOf(p.cid) && !attached(p, scan))));
+    && (!p.engine || (core.labelOf(p.cid) && !attached(p, scan))));
   const by = new Map();
   for (const p of left) (by.get(p.cid) || by.set(p.cid, []).get(p.cid)).push(p);
   return by; // cid -> its processes
@@ -1272,8 +1262,8 @@ const transcriptLabels = new Map();
 async function sessionLabel(cid) {
   const s = [...sessions.values()].filter((x) => cidOf(x) === cid).pop();
   if (s) return { title: s.title, cwd: s.cwd };
-  const thread = codex.labelOf(cid);
-  if (thread) return thread;
+  const other = core.labelOf(cid);
+  if (other) return other;
   for (const [dir, list] of Object.entries(recent)) {
     const x = listOf(list).find((e) => e?.id === cid);
     if (x) return { title: x.title || '', cwd: dir };
@@ -1907,7 +1897,7 @@ function deliver(s, msg) {
 // ---- a conversation gone cold ----
 // The API keeps a conversation cached for an hour after its last answer. The next message then has all of it written
 // to the cache again, at twenty times what reading it costs: with a long context, the page asks first, and offers to
-// compact it before. { idle: ms since the last answer, tokens }, or null: nothing to ask. (A Codex session: codex.mjs.)
+// compact it before. { idle: ms since the last answer, tokens }, or null: nothing to ask. (Another engine's session: core/index.mjs.)
 const NO_TURN = /^\s*\/(compact|context|cost|usage|model|effort|config|mcp|status|agents|help)(\s|$)/; // (commands that don't send the conversation, or make it short)
 function coldContext(s, text) {
   if (NO_TURN.test(text)) return null;
@@ -2472,12 +2462,12 @@ const SETTINGS_FILE = path.join(DIR, 'settings.json');
 // settings). `usageInterval`: minutes between plan-usage samples (a divisor of 60, so samples sit on the clock).
 // `color`: the page's theme colour while it is on this machine (none: the built-in one).
 const USAGE_INTERVALS = [5, 10, 15, 20, 30, 60];
-const settings = { suggest: true, usageInterval: 30, defaults: {}, codexDefaults: {}, ...readJson(SETTINGS_FILE, {}) };
+const settings = { suggest: true, usageInterval: 30, defaults: {}, ...readJson(SETTINGS_FILE, {}) };
 if (!USAGE_INTERVALS.includes(settings.usageInterval)) settings.usageInterval = 30;
 if (jsonKind(settings.defaults) !== 'object' || !settings.defaults) settings.defaults = {};
 if (settings.defaults.mode === 'plan') delete settings.defaults.mode; // (no longer offered)
-delete settings.codexDefaults?.mode;
-const shownSettings = () => ({ suggest: settings.suggest, usageInterval: settings.usageInterval, defaults: settings.defaults, codexDefaults: settings.codexDefaults, engineDefaults: settings.engineDefaults || {},
+migrate.settings(settings); // (Codex's defaults of before, codexDefaults, as the contract's)
+const shownSettings = () => ({ suggest: settings.suggest, usageInterval: settings.usageInterval, defaults: settings.defaults, engineDefaults: settings.engineDefaults || {},
   defaultEngine: settings.defaultEngine || null, intervals: USAGE_INTERVALS, color: settings.color || null });
 
 // Each guess is a CLI process of its own (hundreds of MB): at most MAX_GUESSES at once (when many sessions
@@ -2563,11 +2553,11 @@ function btwAsk(t, text) {
   const recap = earlier.length
     ? 'Earlier in this side discussion:\n' + earlier.map((m) => `${m.role === 'user' ? 'Q' : 'A'}: ${m.text}`).join('\n') + '\n\nNext question: '
     : '';
-  // Another engine's: it answers from the conversation as it is (codex.sample, core.side), a question at a time,
+  // Another engine's: it answers from the conversation as it is (core.side), a question at a time,
   // each with the thread's earlier ones (as a Claude thread whose process has gone).
   if (t.engine) {
     const s = sessions.get(t.sid), mine = s?.engine === t.engine && same(s) ? s : null;
-    (t.engine === 'codex' ? codex.sample(mine, PREFIX + recap + text) : core.side(mine, PREFIX + recap + text, (x) => out({ op: 'btw', text: x }))).then((answer) => {
+    core.side(mine, PREFIX + recap + text, (x) => out({ op: 'btw', text: x })).then((answer) => {
       t.messages.push({ role: 'assistant', text: answer, at: Date.now() });
       t.busy = false;
       saveBtw(t);
@@ -3069,8 +3059,7 @@ const claudeSpend = tally({ days: KEEP_DAYS, log, read: readCost, files: () => [
 // The usage of each engine here: Claude's, and the others' (engineUsage, ./usage.mjs).
 const told = (engine) => (account, limits) => partial('', { op: 'limitsOf', engine, account, limits }); // (a client from before this takes no notice; client.mjs passes it on as `limits`)
 const usages = new Map([['claude', { store: claudeLog, ask: askUsage, get account() { return ACCOUNT; }, spend: claudeSpend, prices: PRICES_VERSION }]]);
-for (const u of [codex.usage, ...core.usages()]) usages.set(u.id, engineUsage({ ...USAGE_FILES, ...u, dir: DIR, gap: USAGE_GAP, told: told(u.id) }));
-codex.onLimits((r) => usages.get('codex').got(r));
+for (const u of core.usages()) usages.set(u.id, engineUsage({ ...USAGE_FILES, ...u, dir: DIR, gap: USAGE_GAP, told: told(u.id) }));
 core.onLimits((id, r) => usages.get(id).got(r));
 const usageOf = (engine = 'claude') => usages.get(engine) || (() => { throw new Error('Unknown engine'); })();
 // What every engine but Claude gives client.mjs in a dump, by engine.
@@ -3489,7 +3478,7 @@ const handlers = {
   usageCost(c, { engine } = {}) { return usageOf(engine).spend(); },
   // (`prices`: which table priced them; when it changes the client takes the totals as they are, lower ones too.)
   async costDump() {
-    const [slots, engines] = await Promise.all([claudeSpend(), others(async (u) => ({ prices: u.prices, slots: await u.spend().catch(() => []) }))]);
+    const [slots, engines] = await Promise.all([claudeSpend(), others(async (u) => { const spent = await u.spend().catch(() => []); return { prices: u.prices, slots: spent }; })]); // (prices: of that spend)
     return { account: ACCOUNT, machine: MACHINE, prices: PRICES_VERSION, slots, engines };
   },
   // For client.mjs, which evens out the usage history of the machines it is connected to: the samples on
@@ -3697,27 +3686,25 @@ const handlers = {
   // The defaults for new sessions ({ model, effort, mode }; null/'' clears one), the usage sampling interval,
   // and the page's theme colour on this machine (a colour name or #rrggbb; null/'' for the built-in one).
   async setSettings(c, { engine = 'claude', cwd, defaults, defaultEngine, usageInterval, color }) {
-    if (!['claude', 'codex'].includes(engine) && !core.has(engine)) throw new Error('Unknown engine');
+    if (engine !== 'claude' && !core.has(engine)) throw new Error('Unknown engine');
     if (defaults && core.has(engine)) {
       // ({ model, effort, access }: checked by the engine when a session starts with them)
       const next = { ...settings.engineDefaults?.[engine], ...defaults };
       for (const k of Object.keys(next)) if (!['model', 'effort', 'access'].includes(k) || !next[k]) delete next[k];
       settings.engineDefaults = { ...settings.engineDefaults, [engine]: next };
     } else if (defaults) {
-      const field = engine === 'codex' ? 'codexDefaults' : 'defaults';
-      const next = { ...settings[field] };
-      for (const k of engine === 'codex' ? ['model', 'effort', 'permissions', 'approvalsReviewer'] : ['model', 'effort', 'mode']) {
+      const next = { ...settings.defaults };
+      for (const k of ['model', 'effort', 'mode']) {
         if (!(k in defaults)) continue;
         const v = defaults[k];
         if (v == null || v === '') delete next[k];
         else if (typeof v === 'string' && v.length < 100) next[k] = v;
         else throw new Error(`Bad default ${k}`);
       }
-      if (engine === 'codex' && ('permissions' in defaults || 'approvalsReviewer' in defaults)) await codex.validatePermissions({ ...next, cwd });
-      settings[field] = next;
+      settings.defaults = next;
     }
     if (defaultEngine !== undefined) {
-      if (defaultEngine && !['claude', 'codex'].includes(defaultEngine) && !core.has(defaultEngine)) throw new Error('Unknown default engine');
+      if (defaultEngine && defaultEngine !== 'claude' && !core.has(defaultEngine)) throw new Error('Unknown default engine');
       settings.defaultEngine = defaultEngine || null;
     }
     if (usageInterval != null) {
@@ -3857,7 +3844,6 @@ async function tryHandover() {
     // (each looked at again when its turn comes: one detached, archived or busy since the list was made stays)
     for (const s of liveOwn()) if (alive(s) && !moving.has(s.id) && (runnerOf(s) ? runnerOf(s).canMove(s) : movable(s)) && retiring.ready) await handOver(s);
     if (retiring.ready && !liveOwn().length && !btwBusy()) {
-      await codex.rpc.stop();
       log('retired: every session has moved to the new daemon');
       fs.rmSync(retiring.sock, { force: true });
       reply(retiring.target, { type: 'retired' });
@@ -3948,9 +3934,17 @@ const transferring = new Map();
 // the message it went back to by that daemon's number (`from`), and the pages cut the conversation by ours.
 // (Only messages are kept: a rewind names nothing else. Across a re-adoption too: the path stays.)
 const relayedSeqs = new Map();
+// (an older daemon's Codex sessions say it in their own events: legacy.mjs makes them the core's)
+const older = relay();
 function relayEvent(e, link, replay = false) {
   if (link) link.seen = Math.max(link.seen, e.seq); // (its own numbering: a re-adoption skips what came already)
   const { type, seq: was, ...rest } = e;
+  for (const x of older.from(rest)) {
+    if (x.event) relayOne(x.event, was, link, replay);
+    else if (!replay) { const out = line({ type: 'partial', ...x.partial }); for (const c of subscribers) c.write(out); }
+  }
+}
+function relayOne(rest, was, link, replay) {
   const ev = { type: 'event', seq: ++seq, ...rest };
   if (link) {
     let map = relayedSeqs.get(link.path);
@@ -4032,8 +4026,8 @@ function fromUpstream(link, l) {
     // Detached or archived there before it moved (a daemon of an older release hands those over too): it
     // stays so here, with no CLI for a row the page shows closed.
     if (r.closed) { log(`[${m.sid}] handed over detached: not started`); return; }
-    if (m.engine === 'codex' || core.has(m.engine)) {
-      const transfer = runnerOf(m).takeOver(m).catch(e => { emit(m.sid, { kind: 'error', text: e.message }); emit(m.sid, { kind: 'closed' }); });
+    if (core.has(m.engine)) {
+      const transfer = core.takeOver(handoverOf(m)).catch(e => { emit(m.sid, { kind: 'error', text: e.message }); emit(m.sid, { kind: 'closed' }); });
       transferring.set(m.sid, transfer);
       transfer.finally(() => transferring.delete(m.sid));
       return;
@@ -4077,7 +4071,7 @@ async function readopt(link, left) {
 
 // A command for a session on a retiring daemon goes there; its reply comes back as ours.
 async function forward(c, cmd, link) {
-  const { id, ...rest } = cmd;
+  const { id, ...asked } = cmd, rest = remote.get(cmd.sid)?.engine === 'codex' ? older.toOld(asked) : asked;
   const r = await link.request(rest);
   if (r.error === MOVED) return dispatch(c, cmd); // it moved here meanwhile (the handover came first)
   if (id != null) reply(c, { type: 'reply', id, ...(r.error != null ? { error: r.error } : { data: r.data ?? null }) });
@@ -4717,7 +4711,7 @@ const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDu
 function serve(c) {
   if (c.destroyed) return;
   reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), dir: DIR, sdk: SDK, auth: AUTH, user: USER_NAME, release: RELEASE,
-    engines: ['claude', 'codex'],
+    engines: ['claude', ...core.ids()], protocol: PROTOCOL,
     usageSync: true, // (a client from before 2026-10-18 carries usage only to a daemon that says this)
     usageEngines: [...usages.keys()], // (whose usage it can be asked for: an older daemon answers with Claude's, whoever is asked about)
     peerReader: 'transcripts', // (its reader for another server reads the transcripts only: a client asks no older daemon to read)
@@ -4821,7 +4815,7 @@ async function start() {
   // (here, not before listening: a slow ~/.claude, on NFS say, would keep attach waiting for the socket)
   try { await seedRecent(); } catch (e) { log('cannot seed the recent sessions', e); }
   emitDormant();
-  codex.dormant();
+  try { migrate.records(DIR); } catch (e) { log('cannot read the Codex sessions of before', e); }
   core.dormant();
   ready();
   for (const l of links) l.sock.write(line({ type: 'adopted' }));
@@ -4853,7 +4847,6 @@ async function stopDaemon(why) {
   }
   for (const t of btwThreads.values()) try { t.proc?.q.close(); } catch {}
   await Promise.race([core.stop(), new Promise((r) => setTimeout(r, 10000))]);
-  await codex.rpc.stop();
   await Promise.race([Promise.all(own.map((s) => s.done)), new Promise((r) => setTimeout(r, 10000))]);
   await Promise.all([...stopping]); // what they left running is stopped (GRACE_MS at most)
   setTimeout(() => process.exit(0), 200); // (lets the last writes go out)
@@ -5072,20 +5065,6 @@ const listening = (p) => new Promise((resolve) => {
   c.once('connect', () => { c.destroy(); resolve(true); });
   c.once('error', () => resolve(false));
 });
-
-// Route only engine operations. File, shell, SSH and UI-plugin commands stay shared.
-for (const [type, handle] of Object.entries(codex.handlers)) {
-  const claude = handlers[type];
-  handlers[type] = (c, args) => {
-    const s = sessions.get(args.sid);
-    if (s && args.engine && args.engine !== (s.engine || 'claude')) throw new Error('The conversation engine cannot be changed');
-    const engine = s?.engine || args.engine || 'claude';
-    if (engine === 'codex' || type.startsWith('codex')) return handle(c, args);
-    if (engine !== 'claude') throw new Error('Unknown engine');
-    if (!claude) throw new Error('This operation is not available for Claude');
-    return claude(c, args);
-  };
-}
 
 for (const [type, handle] of Object.entries(core.handlers)) {
   const other = handlers[type];

@@ -53,6 +53,7 @@ export function defineEngine(engine) {
 
 // ---- an engine at work ----
 const HANDLES = ['start', 'resume', 'fork']; // (they return a session)
+const SYNC = ['ownerOf']; // (answered at once)
 // Runs an engine with `host` (HOST): its operations, as functions that take and return what the contract says. One called
 // wrongly, or with an argument this engine has no feature for, throws: that is IroWell's mistake. What the engine does
 // wrong is told to `problem(text)`: an event that doesn't fit is dropped, one out of order is passed on (a conversation
@@ -79,28 +80,42 @@ export function openEngine(engine, host, problem = (text) => host.log(`engine ${
     if (why) session(sid).lacks.set(feature, String(why)); else session(sid).lacks.delete(feature);
     host.narrow(sid, feature, why || null);
   };
-  const guard = (api, scope, sid, open = sessions.get(sid)) => Object.fromEntries(Object.entries(OPS).filter(([n, o]) => o.scope === scope && api[n]).map(([name, o]) => [name, async (args = {}) => {
-    const wrong = mismatch(args, o.args, name);
-    if (wrong) throw new TypeError(wrong);
-    if (scope === 'session' && sessions.get(sid) !== open) throw new Error(`${name}: the session is not open`);
-    const reasons = o.for.map((f) => missing(f, sid));
-    if (reasons.every(Boolean)) throw new Error(reasons[0]);
-    for (const [k, f] of Object.entries(o.uses)) { const why = args[k] !== undefined && missing(f, sid); if (why) throw new Error(`${name}: no ${k}: ${why}`); }
-    if (!HANDLES.includes(name)) {
-      const out = await api[name](args);
-      const bad = o.result === 'any' ? null : name === 'access' ? accessProblem(out) : mismatch(out, o.result, `${name} returned`);
-      if (bad) problem(bad);
-      if (name === 'stop') sessions.delete(sid);
-      return out;
-    }
-    if (sessions.has(args.sid)) throw new Error(`${name}: session ${args.sid} is open already`);
-    session(args.sid);
-    try {
-      const own = await api[name](args);
-      for (const x of operationProblems(engine, 'session', own)) problem(x);
-      return guard(own, 'session', args.sid);
-    } catch (e) { sessions.delete(args.sid); throw e; }
-  }]));
+  const answered = (name, o, out) => {
+    const bad = o.result === 'any' ? null : name === 'access' ? accessProblem(out) : mismatch(out, o.result, `${name} returned`);
+    if (bad) problem(bad);
+    return out;
+  };
+  const guard = (api, scope, sid, open = sessions.get(sid)) => {
+    // What holds before any operation is asked of the engine.
+    const allowed = (name, o, args) => {
+      const wrong = mismatch(args, o.args, name);
+      if (wrong) throw new TypeError(wrong);
+      if (scope === 'session' && sessions.get(sid) !== open) throw new Error(`${name}: the session is not open`);
+      const reasons = o.for.map((f) => missing(f, sid));
+      if (reasons.every(Boolean)) throw new Error(reasons[0]);
+      for (const [k, f] of Object.entries(o.uses)) { const why = args[k] !== undefined && missing(f, sid); if (why) throw new Error(`${name}: no ${k}: ${why}`); }
+    };
+    const run = (name, o) => {
+      if (SYNC.includes(name)) return (args = {}) => { allowed(name, o, args); return answered(name, o, api[name](args)); };
+      if (!HANDLES.includes(name)) return async (args = {}) => {
+        allowed(name, o, args);
+        const out = answered(name, o, await api[name](args));
+        if (name === 'stop') sessions.delete(sid);
+        return out;
+      };
+      return async (args = {}) => {
+        allowed(name, o, args);
+        if (sessions.has(args.sid)) throw new Error(`${name}: session ${args.sid} is open already`);
+        session(args.sid);
+        try {
+          const own = await api[name](args);
+          for (const x of operationProblems(engine, 'session', own)) problem(x);
+          return guard(own, 'session', args.sid);
+        } catch (e) { sessions.delete(args.sid); throw e; }
+      };
+    };
+    return Object.fromEntries(Object.entries(OPS).filter(([n, o]) => o.scope === scope && api[n]).map(([name, o]) => [name, run(name, o)]));
+  };
   const api = engine.create(given);
   for (const x of operationProblems(engine, 'engine', api)) problem(x);
   return { ...guard(api, 'engine'), missing }; // (missing(feature, sid): why it isn't there, '' when it is)

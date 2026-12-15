@@ -17,9 +17,11 @@ const lower = (by) => past.map((x) => JSON.stringify({ ...x, five: { ...x.five, 
 const sec = (iso) => Math.round(Date.parse(iso) / 1000);
 fs.writeFileSync(path.join(DIR, `usage-codex-${accountKey('codex fixture@example.invalid')}.jsonl`), lower(5));
 fs.writeFileSync(path.join(DIR, `usage-fake-a-${accountKey('fake-a test@example.com')}.jsonl`), lower(10));
-// Codex: the level it reports, and its records: an answer an hour for a day, priced, and one by a model with no price.
+// Codex: the level it reports (above what is on file: within a window a level only rises, for every engine), and its
+// records: an answer an hour for a day, priced, and one by a model with no price.
+const codexFive = last.five.pct - 3;
 Object.assign(process.env, { IRO_NO_USAGE_SYNC: '1', IRO_TEST_CODEX_BIN: path.join(REPO, 'test/fixtures/codex-app-server.mjs'), IRO_TEST_CODEX_STATE: path.join(work, 'native'), CODEX_HOME: path.join(work, 'codex-home'),
-  IRO_TEST_CODEX_LIMITS: JSON.stringify({ primary: { usedPercent: 31, windowDurationMins: 300, resetsAt: sec(last.five.resets) }, secondary: { usedPercent: last.week.pct + 1, windowDurationMins: 10080, resetsAt: sec(last.week.resets) } }),
+  IRO_TEST_CODEX_LIMITS: JSON.stringify({ primary: { usedPercent: codexFive, windowDurationMins: 300, resetsAt: sec(last.five.resets) }, secondary: { usedPercent: last.week.pct + 1, windowDurationMins: 10080, resetsAt: sec(last.week.resets) } }),
   IRO_TEST_ENGINES: path.join(REPO, 'test/fixtures/fake-engines.mjs'), IRO_FAKE_ENGINES: 'fake-a,fake-b' });
 const rollouts = path.join(work, 'codex-home', 'sessions');
 fs.mkdirSync(rollouts, { recursive: true });
@@ -36,7 +38,7 @@ await addFolder(page, work);
 // A conversation of each engine with one turn (Fake A's is what its Usage page counts).
 const sids = {};
 for (const engine of ['claude', 'codex', 'fake-a', 'fake-b']) ({ sid: sids[engine] } = await ask('new', { engine, cwd: work, text: 'Say hello' }));
-await until(() => Object.values(sids).every((sid) => T.of(sid).some((e) => (e.kind === 'state' && e.state === 'idle') || e.kind === 'codex_turn')), 30000, 'every engine answered');
+await until(() => Object.values(sids).every((sid) => T.of(sid).some((e) => e.kind === 'state' && e.state === 'idle')), 30000, 'every engine answered');
 
 const tab = (name) => page.locator('#usageProvider button', { hasText: name });
 const LABELS = { claude: 'Claude', codex: 'Codex', 'fake-a': 'Fake A', 'fake-b': 'Fake B' };
@@ -70,7 +72,7 @@ for (const engine of ['codex', 'fake-a', 'fake-b']) {
 // ---- the numbers are each engine's own, drawn by the same code ----
 const tiles = () => page.locator('#usageView .stat-v').evaluateAll((els) => els.map((el) => el.firstChild.textContent).join(' '));
 const lines = () => page.locator('#usageView .chart-svg path.line').count();
-for (const [engine, want] of [['claude', `${last.five.pct}% ${last.week.pct}%`], ['codex', `31% ${last.week.pct + 1}%`]]) {
+for (const [engine, want] of [['claude', `${last.five.pct}% ${last.week.pct}%`], ['codex', `${codexFive}% ${last.week.pct + 1}%`]]) {
   await tab(LABELS[engine]).click();
   await soon(tiles, (t) => t === want, `${LABELS[engine]}: its own level on the tiles`);
   await soon(lines, (n) => n >= 2, `${LABELS[engine]}: both level curves are drawn`);
@@ -79,7 +81,8 @@ for (const [engine, want] of [['claude', `${last.five.pct}% ${last.week.pct}%`],
 }
 {
   const rows = await ask('usageCost', { engine: 'codex' }), sum = (i) => rows.reduce((a, r) => a + r[i], 0);
-  check(rows.length >= 24 && Math.abs(sum(1) - 24 * 0.23) < 1e-9 && sum(2) === 25 * 50000 && sum(3) === 25 * 50000 && sum(4) === 25 * 10000 && sum(5) === 110000, `Codex's answers add up as Claude's do, the tokens with no price apart (${[1, 2, 3, 4, 5].map(sum)})`);
+  // (and the turn of the conversation above, by the fixture's model, which has no price: 40000 in, 30000 of it cached, 2000 out)
+  check(rows.length >= 24 && Math.abs(sum(1) - 24 * 0.23) < 1e-9 && sum(2) === 25 * 50000 + 10000 && sum(3) === 25 * 50000 + 30000 && sum(4) === 25 * 10000 + 2000 && sum(5) === 110000 + 42000, `Codex's answers add up as Claude's do, the tokens with no price apart (${[1, 2, 3, 4, 5].map(sum)})`);
   check((await ask('usageCost', { engine: 'fake-a' })).length === 1 && !(await ask('usageCost', { engine: 'fake-b' })).length && (await ask('usageCost')).every((r) => r.length === 6), 'and so do the engines of the contract');
 }
 // What an engine can't give is said where it would be.
@@ -111,7 +114,7 @@ for (const [name, limits] of [['Claude', true], ['Codex', true], ['Codex', false
 // ---- a newer level is told to the card and the page, whichever engine's ----
 await tab('Codex').click();
 await page.evaluate(() => { document.getElementById('usageBack').click(); });
-check(await page.locator('#usageBtn .uc-head > span').innerText() === 'Codex usage' && await page.locator('#sb-5h .uc-pct').innerText() === '31%', 'the card keeps the engine picked');
+check(await page.locator('#usageBtn .uc-head > span').innerText() === 'Codex usage' && await page.locator('#sb-5h .uc-pct').innerText() === `${codexFive}%`, 'the card keeps the engine picked');
 
 // ---- /usage: one dialog ----
 const dialogs = {};

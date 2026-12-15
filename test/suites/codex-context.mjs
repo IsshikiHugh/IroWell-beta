@@ -1,3 +1,5 @@
+// A Codex session read from elsewhere: by the session-context skill, through the daemon, and forwarded to Slack, where its
+// question is answered. And the daemon's level of Codex's limits. No model calls.
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,8 +23,9 @@ const ask = async (type, data) => {
 try {
   const { sid } = await ask('new', { engine: 'codex', cwd: work, text: 'context fixture' });
   const events = kind => daemon.evs.filter(e => e.sid === sid && e.kind === kind);
-  await until(() => events('codex_turn').length === 1, 5000, 'first Codex turn');
-  const cid = events('created')[0].nativeSessionId;
+  const evs = type => events('ev').filter(e => e.ev.type === type && !e.past).map(e => e.ev);
+  await until(() => evs('turn.end').length === 1, 5000, 'first Codex turn');
+  const cid = daemon.evs.find(e => e.sid === sid && e.nativeSessionId)?.nativeSessionId;
   const { stdout } = await promisify(execFile)(process.execPath,
     [path.join(REPO, 'skills/session-context/sessions.mjs'), 'show', cid, '--last', '1'],
     { env: cleanEnv({ IRO_DIR: daemon.dir }) });
@@ -36,11 +39,11 @@ try {
   slack.message(user, 'question', root.ts);
   await until(() => messages().some(p => /Choose a color/.test(p.text)), 5000, 'Codex question in Slack');
   slack.message(user, 'a', root.ts);
-  await until(() => events('codex_turn').length === 2, 5000, 'native answer settles the turn');
-  await until(() => messages().some(p => p.text.includes('Answer: question')), 5000, 'Codex final answer in Slack');
+  await until(() => evs('turn.end').length === 2, 5000, 'native answer settles the turn');
+  await until(() => messages().some(p => p.text.includes('Answer: {')), 5000, 'Codex final answer in Slack');
   const wire = fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   check(wire.some(row => row.result?.answers?.color?.answers[0] === 'Blue')
-    && events('codex_approval_done').length === 1 && events('codex_approval_done')[0].allow, 'Slack answer is translated to the Codex question ID');
+    && evs('ask.done').length === 1 && evs('ask.done')[0].how === 'answered', 'Slack answer is translated to the Codex question ID');
   const limits = () => ask('limits', { engine: 'codex' });
   await limits(); // (asks Codex; the answer is the level from then on)
   let level;

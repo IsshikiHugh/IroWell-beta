@@ -3,16 +3,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { lines } from './shared.mjs';
+import { lines } from '../../shared.mjs';
 
-export const CODEX_RUNTIME = JSON.parse(fs.readFileSync(new URL('./codex-runtime.json', import.meta.url), 'utf8'));
+export const CODEX_RUNTIME = JSON.parse(fs.readFileSync(new URL('./runtime.json', import.meta.url), 'utf8'));
 const run = (cmd, args, options = {}) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 120000, maxBuffer: 2 << 20, ...options }, (e, out, err) => e ? reject(new Error(String(err || e.message).trim())) : resolve(out.trim())));
 
 // The host runs the IroWell-managed runtime if installed, or the user's own `codex` on PATH or in ~/.local/bin.
 // IRO_NO_LOCAL_CODEX=1 disables discovery of the user's runtime.
-export function codexInstallation(dir) {
-  const root = path.join(dir, 'runtimes', `codex-${CODEX_RUNTIME.version}-${process.platform}-${process.arch}`);
-  const bin = path.join(root, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+// `dir`: the folder it is installed in; `older`: others where an earlier IroWell may have put it.
+export function codexInstallation(dir, ...older) {
+  const name = `codex-${CODEX_RUNTIME.version}-${process.platform}-${process.arch}`, root = path.join(dir, name);
+  const binIn = (d) => path.join(d, name, 'node_modules', '@openai', 'codex', 'bin', 'codex.js'), had = older.map(binIn).find((f) => fs.existsSync(f));
+  const bin = had || binIn(dir);
   let installing = null, error = '', localVersion = '';
   function local() {
     if (process.env.IRO_NO_LOCAL_CODEX === '1') return null;
@@ -35,7 +37,7 @@ export function codexInstallation(dir) {
     if (fs.existsSync(bin)) return { cmd: process.execPath, args: [bin] };
     const own = local();
     if (own) return { cmd: own, args: [] };
-    throw new Error('Codex is not installed on this host. Open Codex account → Install on this host.');
+    throw new Error('Codex is not installed on this host');
   };
   async function check() {
     const { cmd, args } = command();
@@ -107,8 +109,6 @@ export class CodexRpc extends EventEmitter {
       await this.request('initialize', { clientInfo: { name: 'irowell', title: 'IroWell', version: '0.0.2' }, capabilities: { experimentalApi: true } });
     } catch (e) { await this.stop(); throw e; }
     this.write({ method: 'initialized', params: {} });
-    // (what the owner sets up on every runtime it starts; a runtime that can't is still used)
-    if (this.afterStart) try { await this.afterStart(this); } catch (e) { console.error('Codex runtime setup:', e.message); }
   }
   write(message) {
     if (!this.proc || this.proc.stdin.destroyed) throw new Error('Codex runtime is not connected');

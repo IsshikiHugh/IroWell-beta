@@ -13,7 +13,7 @@
 // else on Slack reaches it: a message outside the thread, or in the thread of one that has ended, is ignored.
 // The session itself runs as it did (its permission mode, no time limits). Detached, archived or exited: forwarding
 // ends. It runs in the main daemon only, on its Slack connection (`link`: ./slack.mjs, createSlackLink).
-import { codexTurnItems, sessionIdOf, turnStatus } from './shared.mjs';
+import { sessionIdOf } from './shared.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -361,19 +361,20 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     f.trouble = true;
     save();
   }
+  // (`end`: Claude's result, or another engine's turn_end: shared.mjs, conversation)
   function turnEnded(cid, end) {
     const f = on(cid);
     if (!f) return;
-    const sub = turnStatus(end);
+    const sub = end.kind === 'turn_end' ? end.status : end.msg.subtype, why = end.kind === 'turn_end' ? end.error : end.msg?.result;
     if (sub === 'success' || f.trouble) { if (f.ph) { enqueue(cid, { op: 'delete', slot: f.ph }); f.ph = null; } }
-    else put(cid, `⚠️ Stopped: ${sub === 'error_max_turns' ? 'the turn limit was reached' : sub === 'error_max_budget_usd' ? 'the budget was used up' : sub === 'interrupted' ? 'interrupted' : 'an error'}${end.msg?.result ? ` · ${slackText(String(end.msg?.result), 300)}` : ''}`);
+    else put(cid, `⚠️ Stopped: ${sub === 'error_max_turns' ? 'the turn limit was reached' : sub === 'error_max_budget_usd' ? 'the budget was used up' : sub === 'interrupted' ? 'interrupted' : 'an error'}${why ? ` · ${slackText(String(why), 300)}` : ''}`);
     f.trouble = false;
     save();
   }
   // The text of a turn's last answer (the main session's), before the event `end`.
   const lastText = (sid, before = Infinity) => {
-    const native = events.findLast(e => e.sid === sid && e.seq < before && e.kind === 'codex_turn');
-    if (native) return (native.summary || codexTurnItems(native.turn.items)).text;
+    const other = rows.get(sid)?.said; // (another engine's: what its main text last said)
+    if (other && other.seq < before) return other.text;
     const evs = events.filter((e) => e.sid === sid && e.seq < before && e.kind === 'msg' && e.msg.type === 'assistant' && !e.msg.parent_tool_use_id);
     for (let i = evs.length - 1; i >= 0; i--) { const b = (evs[i].msg.message?.content || []).filter((x) => x.type === 'text'); if (b.length) return b.map((x) => x.text).join('\n'); }
     return '';
@@ -415,7 +416,7 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
         break;
       case 'approval': {
         const kind = e.tool === 'AskUserQuestion' ? 'question' : 'tool';
-        open.set(e.rid, { sid: e.sid, rid: e.rid, tool: e.tool, input: e.input, kind, title: e.title, description: e.description });
+        open.set(e.rid, { sid: e.sid, rid: e.rid, tool: e.tool, input: e.input, kind, title: e.title, description: e.description, answer: e.answer });
         if (live && on(r.cid)) later(() => request(e.rid));
         break;
       }
@@ -425,13 +426,13 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
         if (live && a) later(() => settled(a, e));
         break;
       }
-      case 'codex_turn': {
-        if (!live || !on(r.cid)) break;
-        const text = (e.summary || codexTurnItems(e.turn.items)).text;
-        if (text.trim()) sessionSaid(r.cid, text);
-        turnEnded(r.cid, e);
+      // (another engine's: shared.mjs, conversation)
+      case 'said':
+        r.said = { seq: e.seq ?? Infinity, text: e.text };
+        if (live && on(r.cid) && e.text.trim()) sessionSaid(r.cid, e.text);
         break;
-      }
+      case 'working': if (live && on(r.cid) && r.state === 'running') working(r.cid); break;
+      case 'turn_end': if (live && on(r.cid)) turnEnded(r.cid, e); break;
       case 'msg': {
         if (!live || !on(r.cid) || e.msg.parent_tool_use_id) break;
         const m = e.msg;
@@ -513,6 +514,19 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
 
   // ---- from Slack ----
   const rootOf = (ts) => Object.keys(state.sessions).find((cid) => state.sessions[cid].root?.ts === ts) || null;
+  // The command that answers request `a`: Claude's approve, or another engine's answer (what its request offered:
+  // `a.answer`; the answers by question and label, as the page gives Claude's, go by question id and option id).
+  function answer(a, { allow, answers, message }) {
+    if (!a.answer) return { type: 'approve', sid: a.sid, rid: a.rid, allow, ...(answers ? { answers } : {}), ...(message ? { message } : {}) };
+    const { choices, questions } = a.answer;
+    const reason = message ? { reason: message } : {};
+    if (choices) return { type: 'answer', sid: a.sid, rid: a.rid, choice: choices.find((c) => (allow ? c.tone !== 'deny' : c.tone === 'deny'))?.id || choices[0].id, ...reason };
+    if (!allow || !answers) return { type: 'answer', sid: a.sid, rid: a.rid, ...reason };
+    return { type: 'answer', sid: a.sid, rid: a.rid, answers: Object.fromEntries(questions.filter((q) => Object.hasOwn(answers, q.text)).map((q) => {
+      const given = String(answers[q.text]), o = q.options.find((x) => x.label === given);
+      return [q.id, [o ? o.id : given]];
+    })) };
+  }
   // A message in the DM: one in a forwarded session's thread, by the user; anything else is left alone.
   function heard(e, user) {
     const cid = e.thread_ts && rootOf(e.thread_ts);
@@ -528,10 +542,10 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     if (a?.kind === 'question') {
       const p = parseAnswers(a.input?.questions, text);
       if (p.error) { enqueue(cid, { op: 'say', text: `_${p.error === 'empty' ? 'Reply with a letter, or your own answer.' : p.error}_` }); return; }
-      await call({ type: 'approve', sid: a.sid, rid: a.rid, allow: true, answers: p.answers });
+      await call(answer(a, { allow: true, answers: p.answers }));
     } else if (a) {
       said.set(a.rid, text);
-      await call({ type: 'approve', sid: a.sid, rid: a.rid, allow: false, message: `The user said (on Slack): ${text}` });
+      await call(answer(a, { allow: false, message: `The user said (on Slack): ${text}` }));
     } else await call({ type: 'send', sid, text, via: 'slack' });
     enqueue(cid, { op: 'react', channel: e.channel, ts: e.ts, name: 'eyes' });
   }
@@ -562,7 +576,7 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
       if (!a || !on(rows.get(a.sid)?.cid)) continue;
       const allow = act.action_id !== 'fwd_deny';
       const answers = act.action_id.startsWith('fwd_answer') ? { [v.q]: v.l } : undefined;
-      call({ type: 'approve', sid: a.sid, rid: a.rid, allow, ...(answers ? { answers } : {}) }).catch((e) => log('forward: approve', e.message));
+      call(answer(a, { allow, ...(answers ? { answers } : {}) })).catch((e) => log('forward: approve', e.message));
     }
   }
 

@@ -29,7 +29,7 @@ const job = (name) => {
 };
 process.on('exit', () => { for (const pid of pids) if (pid) try { process.kill(pid, 'SIGKILL'); } catch {} });
 const runs = (j) => { const pid = j.pid(); try { return pid > 0 && process.kill(pid, 0); } catch { return false; } }; // (no pid yet: 0 would be the suite's own group)
-const turns = (sid) => stream.of(sid).filter((e) => e.kind === 'codex_turn').length;
+const turns = (sid) => stream.of(sid).filter((e) => e.kind === 'ev' && e.ev.type === 'turn.end' && !e.past).length;
 const notes = (sid) => stream.of(sid).filter((e) => e.kind === 'notify');
 const idle = (sid, n) => until(() => turns(sid) >= n && stream.state(sid) === 'idle', 8000, `turn ${n} ends`);
 const procs = async (sid) => (await ask('activity', { sid })).procs.map((p) => p.pid);
@@ -41,8 +41,8 @@ const run = async (sid, text) => { const n = turns(sid); await ask('send', { sid
 try {
   await addFolder(page, work);
   const { sid } = await ask('new', { cwd: work, text: 'first' });
-  const thread = stream.of(sid).find((e) => e.kind === 'created').nativeSessionId;
   await idle(sid, 1);
+  const thread = stream.of(sid).find((e) => e.nativeSessionId)?.nativeSessionId;
   await page.locator(`.sess[data-sid="${sid}"]`).click();
 
   // The Tasks tab: what the session left running, and what its subagent did.
@@ -71,9 +71,10 @@ try {
   await ask('send', { sid, text: 'go on' });
   await idle(sid, n + 2);
   const told = started().at(-1).params;
-  check(/<task-notification>[\s\S]*train\.cjs[\s\S]*<\/task-notification>/.test(told.input[0].text) && /not written by the user/.test(told.additionalContext?.['irowell:report']?.value),
+  check(/<task-notification>[\s\S]*train\.cjs[\s\S]*<\/task-notification>/.test(told.input[0].text) && Object.values(told.additionalContext || {}).some((x) => /not written by the user/.test(x.value)),
     'Codex is told that the job has ended, in a turn of its own after the next one');
   await page.locator('#feed .trig-btn').click();
+  await until(async () => /Answer: noted/.test(await page.locator('#feed .turn.trigger .turn-body').innerText()), 5000, 'the answer is typed out').catch(() => {});
   check(await page.locator('#feed .turn.trigger .trig').count() === 1 && /train\.cjs/.test(await page.locator('#feed .trig-pane').innerText())
     && /Answer: noted/.test(await page.locator('#feed .turn.trigger .turn-body').innerText()), 'the page heads that turn with the job\'s bubble, with the answer under it');
   await page.screenshot({ path: path.join(outDir(), 'codex-procs.png') });

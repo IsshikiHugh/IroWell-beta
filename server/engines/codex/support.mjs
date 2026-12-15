@@ -37,7 +37,7 @@ export default defineEngine({
     'item.thinking': true,
     'item.tool': true,
     'item.subagent': todo('a subagent’s items name their thread'),
-    'notice': todo('`hook/completed`, an `error` with `willRetry` and `item/autoApprovalReview/completed` say it'),
+    'notice': true,
 
     'ask.permission': true,
     'ask.question': true,
@@ -45,7 +45,7 @@ export default defineEngine({
     'context': true,
     'tasks': true,
     'side': true,
-    'suggest': no('asked for already, but Codex 0.173 and 0.174 answer “not implemented yet”'),
+    'suggest': no('Codex 0.173 and 0.174 answer `thread/prediction/request` with “not implemented yet”'),
 
     'helper.agent': todo('an ephemeral thread with approvals could do it; not tried yet'),
   },

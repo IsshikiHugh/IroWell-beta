@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream';
 import * as zlib from 'node:zlib';
-import { tally } from './usage.mjs';
+import { answers } from '../../usage.mjs';
 
 // OpenAI Standard USD per million tokens, checked 2026-12-11.
 // https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true
@@ -29,6 +29,17 @@ const prices = new Map(Object.entries({
   'gpt-5.2-codex': [1.75, 0.175, 14],
   'gpt-5.2': [1.75, 0.175, 14],
 }));
+
+// What one request costs, or null when there is no price for it here.
+function priceOf(model, provider, { input, cached, written, output }) {
+  const id = String(model || '').replace(/-\d{4}-\d{2}-\d{2}$/, ''), rate = provider === 'openai' && prices.get(id === 'gpt-5.6' ? 'gpt-5.6-sol' : id);
+  if (!rate || (written && !rate[3])) return null;
+  const [inputRate, cacheRate, outputRate, writeRate = 0, long = Infinity] = rate;
+  const inputCost = (input - cached - written) * inputRate + cached * cacheRate + written * writeRate;
+  return (input > long ? inputCost * 2 + output * outputRate * 1.5 : inputCost + output * outputRate) / 1e6;
+}
+// The same of one as Codex tells it while it works (TokenUsageBreakdown).
+export const costOf = (model, provider, u) => priceOf(model, String(provider || '').toLowerCase(), { input: u.inputTokens || 0, cached: u.cachedInputTokens || 0, written: u.cacheWriteInputTokens || 0, output: u.outputTokens || 0 });
 
 // What the answers of one rollout used, put in `rows` as a tally wants them (./usage.mjs): the answer's key ->
 // [time, $, input, cache, output, unpriced, model].
@@ -60,14 +71,7 @@ async function read(file, rows) {
       output_tokens: output = 0 } = usage;
     const tokens = input + output;
     if (!tokens) continue;
-    const modelId = model.replace(/-\d{4}-\d{2}-\d{2}$/, '');
-    const rate = provider === 'openai' && prices.get(modelId === 'gpt-5.6' ? 'gpt-5.6-sol' : modelId);
-    let usd = null;
-    if (rate && (!written || rate[3])) {
-      const [inputRate, cacheRate, outputRate, writeRate = 0, long = Infinity] = rate;
-      const inputCost = (input - cached - written) * inputRate + cached * cacheRate + written * writeRate;
-      usd = (input > long ? inputCost * 2 + output * outputRate * 1.5 : inputCost + output * outputRate) / 1e6;
-    }
+    const usd = priceOf(model, provider, { input, cached, written, output });
     rows.set(JSON.stringify([row.timestamp, total, usage]), [time, usd ?? 0, input - cached - written, cached + written, output, usd === null ? tokens : 0, model]);
   }
 }
@@ -89,16 +93,11 @@ async function files(home) {
   return out;
 }
 
-export const codexSpend = (home, log) => tally({ files: () => files(home), read, log });
-export const CODEX_PRICES = createHash('sha1').update(JSON.stringify([...prices])).digest('hex').slice(0, 12);
-// What conversations used in all (their own rollouts), by model: [{ model, input, cache, output, cost: null when not priced }].
-export async function codexModelUsage(home, threadIds) {
-  const rows = new Map(), models = new Map();
-  for (const [file] of await files(home)) if (threadIds.some((id) => path.basename(file).includes(id))) await read(file, rows);
-  for (const [, usd, input, cache, output, unpriced, model] of rows.values()) {
-    const m = models.get(model) || models.set(model, { model, input: 0, cache: 0, output: 0, cost: 0 }).get(model);
-    m.input += input; m.cache += cache; m.output += output;
-    m.cost = unpriced || m.cost === null ? null : m.cost + usd;
-  }
-  return [...models.values()];
+// Which prices the costs were made with.
+export const PRICES = createHash('sha1').update(JSON.stringify([...prices])).digest('hex').slice(0, 12);
+// The contract's rows of a time, of every conversation on this machine or only of `ids`.
+export function codexRows(home, log) {
+  const all = answers({ files: () => files(home), read, log });
+  return async ({ from, to, ids }) => (await all({ from, to, ...(ids ? { only: (file) => ids.some((id) => path.basename(file).includes(id)) } : {}) }))
+    .map(([at, usd, input, cache, output, unpriced, model]) => ({ at, model, tokens: { input: input + cache, output, cached: cache }, ...(unpriced ? {} : { cost: usd }) }));
 }

@@ -1,6 +1,6 @@
 // Draws a conversation from what its engine reports (server/engines/contract.mjs, EVENTS): turns, the reply, steps,
 // requests to you. The same for every engine; what an engine doesn't report is simply not there.
-// (Claude's and Codex's sessions are still drawn by app.js and codex.js, until their engines report these events.)
+// (Claude's sessions are still drawn by app.js, until its engine reports these events.)
 import { h, markdown, highlight, unifiedDiff, clamped, stripAnsi, relPath, fmtK } from './render.js';
 
 const ICON = { command: '›_', read: '📄', edit: '✎', search: '⌕', fetch: '🌐', websearch: '🌐', agent: '⧉' };
@@ -33,7 +33,7 @@ export function itemCard(first, { cwd, mediaSrc }) {
     const children = body.querySelector(':scope > .children'); // (a subagent's steps stay)
     body.replaceChildren();
     if (i.tool === 'command') {
-      sum.textContent = i.describe || '';
+      sum.textContent = i.describe || oneLine(i.command); // (an engine that doesn't say what it is for: what it runs)
       const cmd = h('div');
       cmd.innerHTML = `<pre class="cmd"><code class="hljs">${highlight('$ ' + i.command, 'bash')}</code></pre>`;
       body.append(cmd);

@@ -290,8 +290,8 @@ function create(host, can, { script, pace }) {
     async loginCancel({ id }) { if (signing?.id === id) signing = null; },
     async logout() { signedIn({ signedIn: false }); },
     async limits() { return { windows: windows() }; },
-    async spend({ from, to = Infinity }) {
-      const ends = all().flatMap((c) => c.turns.flatMap((t) => t.events)).filter((e) => e.type === 'turn.end' && e.at >= from && e.at <= to);
+    async spend({ from, to = Infinity, id }) {
+      const ends = all().filter((c) => !id || c.id === id).flatMap((c) => c.turns.flatMap((t) => t.events)).filter((e) => e.type === 'turn.end' && e.at >= from && e.at <= to);
       return { rows: ends.map((e) => ({ at: e.at, model: 'large', tokens: e.tokens, ...(e.cost != null ? { cost: e.cost } : {}) })) };
     },
     async models() { return { models: MODELS, default: 'large' }; },
@@ -309,7 +309,7 @@ function create(host, can, { script, pace }) {
     },
     async read({ id }) { return { events: load(id).turns.flatMap((t) => t.events) }; },
     async rename({ id, title }) { const c = live.get(id)?.c || load(id); c.title = title; save(c); },
-    async ownerOf({ env }) { return env.FAKE_SESSION ? { id: env.FAKE_SESSION } : {}; },
+    ownerOf({ env }) { return env.FAKE_SESSION ? { id: env.FAKE_SESSION } : {}; },
     async agent({ prompt, tools = [], approve, signal }) {
       const said = [];
       for (const name of tools) {

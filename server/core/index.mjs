@@ -1,7 +1,7 @@
 // What every engine's sessions have alike, done once: the sessions and their log, the queue and the moment a message is
 // held, what runs and what waits for the user, titles and colours, branching, going back, ending and coming back. An
 // engine (server/engines) is only asked for what its contract says, and only tells what happened; nothing here knows
-// which one it is. (Claude's and Codex's sessions still run in daemon.mjs and codex.mjs, until they move over.)
+// which one it is. (Claude's sessions still run in daemon.mjs, until they move over.)
 //
 // The log of a session (the daemon's `emit`) holds an engine's events as they are, { kind: 'ev', ev }, beside IroWell's
 // own: created, init (its native id), user_text (a message as it is sent), state, queue, meta, unsent, rewound, error,
@@ -35,7 +35,7 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //   suggests()                                    whether anyone wants a guess at the next message
 //   commandRan(s, item, ended), ended(s)          for what the session leaves running
 //   notesOf(text)                                 the notes of a report that IroWell sent as a message ([]: it is the user's)
-export function createCore({ dir, engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, resetEvents, resolveDir, addFolder = () => {}, closeShells = () => {},
+export function createCore({ dir, hostName = '', engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, resetEvents, resolveDir, addFolder = () => {}, closeShells = () => {},
   saveMedia = () => ({}), shownOf = () => undefined, workOf = () => null, instructions = () => '', skills = () => [], turnNotes = () => [], toolRan = () => '', suggests = () => false,
   procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [] }) {
   const declared = new Map(engines.map((e) => [e.id, e]));
@@ -78,7 +78,7 @@ export function createCore({ dir, engines, sessions, remote = () => new Map(), e
   function save(s, change = {}) {
     if (!s.nativeSessionId) return;
     try {
-      write(s.engine, s.nativeSessionId, { cwd: s.cwd, title: s.title, color: s.color, t: s.lastMsgAt || s.created, settings: s.choice, used: s.used, outbox: s.outbox, ...change });
+      write(s.engine, s.nativeSessionId, { cwd: s.cwd, title: s.title, color: s.color, t: s.lastMsgAt || s.created, settings: s.choice, used: s.used, outbox: s.outbox, foreign: undefined, ...change }); // (run here now: ours)
       s.unsaved = false;
     } catch (e) {
       if (s.unsaved) return;
@@ -111,6 +111,16 @@ export function createCore({ dir, engines, sessions, remote = () => new Map(), e
   }
   let gotLimits = null; // where the limits an engine reports by itself go (engineUsage, ../usage.mjs)
   const can = (id, feature) => !api(id).missing(feature);
+  // The engines a process may belong to: those that have background tasks and run or ran conversations here (looked at
+  // again every few seconds: a scan asks for each process).
+  let askedAt = 0, askable = [];
+  const owners = () => {
+    if (Date.now() - askedAt > 5000) {
+      askedAt = Date.now();
+      askable = [...declared.values()].filter((e) => e.supports.tasks === true && (running.has(e.id) || fs.existsSync(path.join(dir, 'sessions', e.id)))).map((e) => e.id);
+    }
+    return askable;
+  };
 
   // ---- what an engine reports ----
   function onEvent(s, e) {
@@ -165,7 +175,8 @@ export function createCore({ dir, engines, sessions, remote = () => new Map(), e
         save(s);
         s.reportsHeld = false;
         s.onEnd?.();
-        return void drain(s);
+        // (on the next tick: a turn that ends because the session is gone is followed by that, and nothing more is sent)
+        return void setImmediate(() => void drain(s));
       }
       case 'ask': s.pending.set(e.id, e); event(s, { kind: 'ev', ev: e }); return settleState(s);
       case 'ask.done': s.pending.delete(e.id); event(s, { kind: 'ev', ev: e }); return settleState(s);
@@ -520,10 +531,12 @@ export function createCore({ dir, engines, sessions, remote = () => new Map(), e
       if (id) write(engine, id, { hidden: true });
       emit(args.sid, { kind: 'archived', engine, nativeSessionId: id });
     },
-    async history(_c, { engine, cwd, cursor, limit }) {
+    async history(_c, { engine, cwd, cursor, limit, all }) {
       if (api(engine).missing('history')) throw new Error(api(engine).missing('history'));
-      const { sessions: list, cursor: next } = await api(engine).history({ ...(cwd ? { cwd } : {}), ...(cursor ? { cursor } : {}), limit: limit || 50 });
-      return { data: list.map((x) => ({ engine, nativeSessionId: x.id, title: recordOf(engine, x.id)?.title || x.title, cwd: x.cwd, lastModified: x.at, gitBranch: x.branch, inUse: x.inUse, openAs: own().find((s) => s.nativeSessionId === x.id && !s.closed)?.id })), nextCursor: next || null };
+      const { sessions: list, cursor: next } = await api(engine).history({ ...(cwd ? { cwd } : {}), ...(cursor ? { cursor } : {}), limit: limit || 50, ...(all ? { all: true } : {}) });
+      // (one IroWell ran, its record kept: not in another client unless the engine says so; `foreign`: one only renamed or
+      // archived here, by an older IroWell)
+      return { data: list.map((x) => { const r = recordOf(engine, x.id); return { engine, nativeSessionId: x.id, title: r?.title || x.title, cwd: x.cwd, lastModified: x.at, gitBranch: x.branch, inUse: x.inUse === 'unknown' && r?.cwd && !r.foreign ? 'no' : x.inUse, openAs: own().find((s) => s.nativeSessionId === x.id && !s.closed)?.id }; }), nextCursor: next || null };
     },
     // The conversation of one that isn't open here, as its log would have it.
     async transcript(_c, { engine, nativeSessionId: id, cwd }) {
@@ -531,6 +544,15 @@ export function createCore({ dir, engines, sessions, remote = () => new Map(), e
       return events.flatMap((e) => (e.type === 'item' ? asNotes(e).map(kept) : [e])).map((ev) => ({ kind: 'ev', ev, past: true }));
     },
     stats: (_c, { sid }) => statsOf(open(sid)),
+    // /status and /mcp: the session, the account and the MCP servers, as the page shows Claude's.
+    async status(_c, { sid }) {
+      const s = open(sid), engine = api(s.engine), st = statsOf(s);
+      const [who, mcp] = await Promise.all([can(s.engine, 'account') ? engine.account().catch(() => null) : null,
+        can(s.engine, 'mcp.status') ? engine.mcp({ cwd: s.cwd, ...(s.nativeSessionId ? { id: s.nativeSessionId } : {}) }).then((r) => r.servers, () => null) : null]);
+      return { engine: s.engine, nativeSessionId: s.nativeSessionId, cwd: s.cwd, model: st.model, state: s.state, host: hostName,
+        ...(who ? { account: { email: who.email, organization: who.name, subscriptionType: who.plan } } : {}),
+        ...(mcp ? { mcp: mcp.map((x) => ({ name: x.name, status: x.state, ...(x.why ? { error: x.why } : {}) })) } : {}) };
+    },
     // /usage: the plan's limits, and what this conversation used, as every engine's (daemon.mjs).
     async usage(_c, { sid }) {
       const s = open(sid), { input = 0, cache = 0, output = 0, cost = null } = s.used, engine = api(s.engine);
@@ -551,20 +573,31 @@ export function createCore({ dir, engines, sessions, remote = () => new Map(), e
 
   return {
     // (a command's `id` is its request's: a conversation is named by `nativeSessionId`, a request to the user by `rid`)
-    handlers, has: (engine) => declared.has(engine),
+    handlers, has: (engine) => declared.has(engine), ids: () => [...declared.keys()],
+    // Whose a process is, by its environment (`vars`), as an engine says: { engine, id, attached }, or null. Asked of the
+    // engines that keep conversations here; `engine`: of that one alone, with the processes above it (`ancestors`).
+    ownerOf(vars, ancestors, engine) {
+      for (const id of engine ? [engine] : owners()) {
+        const r = api(id).ownerOf({ env: vars, ...(ancestors ? { ancestors } : {}) });
+        if (r.id) return { engine: id, id: r.id, attached: !!r.attached };
+      }
+      return null;
+    },
     report(s) { s.reportsHeld = false; void drain(s); },
     // Each engine's side of the plan usage (engineUsage, ../usage.mjs). One that never ran a conversation here has no records to read.
-    usages: () => [...declared.keys()].map((id) => ({
-      id, up: () => running.has(id) && can(id, 'usage.limits'),
+    usages: () => [...declared.keys()].map((id) => { let prices = ''; return {
+      id, up: () => running.has(id) && can(id, 'usage.limits'), prices: () => prices,
       async spend(from = Date.now() - KEEP_DAYS * 24 * 3600 * 1000) {
         if ((!running.has(id) && !records(id).length) || !can(id, 'usage.spend')) return [];
-        return slotsOf((await api(id).spend({ from })).rows);
+        const r = await api(id).spend({ from });
+        prices = r.prices || '';
+        return slotsOf(r.rows);
       },
       async ask() {
         const who = can(id, 'account') ? await api(id).account() : {};
         return { account: who.signedIn === false ? '' : accountKey((who.email || who.name) && `${id} ${who.email || who.name}`), windows: can(id, 'usage.limits') ? (await api(id).limits()).windows : [] };
       },
-    })),
+    }; }),
     onLimits(fn) { gotLimits = fn; },
     // A question on the side (/btw): { text }.
     async side(s, prompt, onText) { if (!mine(s) || s.closed) throw new Error('Reattach this conversation to ask about it'); needs(s, 'side'); return (await s.run.side({ prompt, ...(onText ? { onText } : {}) })).text; },

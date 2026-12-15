@@ -1,3 +1,4 @@
+// A message to a Codex session is held a moment before it goes (IRO_HOLD_MS): shown at once, taken back by Stop. No model calls.
 import { addFolder, check, eventStream, finish, outDir, PORT, REPO, startSuite } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +31,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#input').value === 'take this back');
   check(dispatched('take this back') === 0, 'Stop reclaims the held input');
   await page.click('#send');
-  await page.locator('.turn-foot').getByText('Completed').waitFor();
+  await page.locator('#feed .turn').last().locator('.meta.result').waitFor();
   check(await question.count() === 1 && dispatched('take this back') === 1, 'dispatch binds one native turn to the existing question');
 } finally {
   stream.req.destroy();

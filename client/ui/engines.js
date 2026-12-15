@@ -1,11 +1,11 @@
 // What the engines behind the sessions can do, as each declares it (server/engines/contract.mjs): the page asks
 // `missing(session, feature)` and draws its controls from what the engine says it has (models, efforts, permissions).
-// Nothing here knows which engine it is. (Claude's and Codex's sessions don't follow the contract yet: for them
-// `has()` is false, and app.js and codex.js decide.)
+// Nothing here knows which engine it is. (Claude's sessions don't follow the contract yet: for them `has()` is false,
+// and app.js decides.)
 import { h } from './render.js';
 import { enhanceSelect } from './dropdown.js';
 
-const OLD = ['claude', 'codex']; // (not yet on the contract)
+const OLD = ['claude']; // (not yet on the contract)
 // How an option is coloured: by how much it lets through (the dots of the permission modes, style.css).
 const TONE = { ask: 'default', auto: 'acceptEdits', open: 'bypassPermissions' };
 
@@ -67,7 +67,7 @@ export function createEngines({ call, open, defaults, mount, changed, ask, toast
     const why = missing(s, 'model.list') || (s.draft ? '' : missing(s, 'model.switch'));
     return { name: name || 'Model', effort, text: models.find((m) => m.id === model)?.efforts?.find((e) => e.id === effort)?.label || '', why };
   }
-  // The model panel's side for an engine: as Claude's and Codex's (app.js openModelPanel).
+  // The model panel's side for an engine: as Claude's (app.js openModelPanel).
   async function picker(s) {
     const why = missing(s, 'model.list');
     if (why) return { choices: [], empty: why };

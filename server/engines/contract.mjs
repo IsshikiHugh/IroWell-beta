@@ -288,7 +288,7 @@ export const OPS = {
   // What the Usage page is drawn from (../usage.mjs): the limits are sampled on the clock, and the rows (an answer each, or
   // a half hour's together; no cost: no price is known for the model) are added up by half hour.
   limits: op('engine', ['usage.limits'], {}, { windows: list(WINDOW) }),
-  spend: op('engine', ['usage.spend'], { from: 'num', 'to?': 'num' }, { rows: list({ at: 'num', model: 'str', tokens: TOKENS, 'cost?': 'num' }) }),
+  spend: op('engine', ['usage.spend'], { from: 'num', 'to?': 'num', 'id?': 'str' }, { rows: list({ at: 'num', model: 'str', tokens: TOKENS, 'cost?': 'num' }), 'prices?': 'str' }), // (id: of this conversation alone, its subagents with it; prices: which price table made the costs)
   // (default: what the engine's own configuration has chosen; cacheMs: how long the context stays cached after a turn)
   models: op('engine', ['model.list'], { 'cwd?': 'str' }, { models: list({ id: 'str', label: 'str', 'description?': 'str', 'context?': 'num', 'efforts?': list({ id: 'str', label: 'str' }), 'effort?': 'str', 'cacheMs?': 'num' }), 'default?': 'str' }),
   access: op('engine', ['access'], { 'cwd?': 'str' }, ACCESS),
@@ -299,11 +299,16 @@ export const OPS = {
   mcpLogin: op('engine', ['mcp.manage'], { ...SERVER, 'cwd?': 'str' }, { open: 'str' }),
   mcpReconnect: op('engine', ['mcp.manage'], { ...SERVER, 'id?': 'str' }, DONE),
   commands: op('engine', ['input.commands'], { 'cwd?': 'str', 'id?': 'str' }, { commands: list({ name: 'str', kind: one('command', 'skill'), 'path?': 'str', 'description?': 'str', 'args?': 'str' }) }),
-  history: op('engine', ['history'], { 'cwd?': 'str', 'cursor?': 'str', 'limit?': 'num' },
+  // (all: those no person began too, as a script's `codex exec`)
+  history: op('engine', ['history'], { 'cwd?': 'str', 'cursor?': 'str', 'limit?': 'num', 'all?': 'bool' },
     { sessions: list({ id: 'str', title: 'str', cwd: 'str', at: 'num', 'branch?': 'str', 'inUse?': one('yes', 'no', 'unknown') }), 'cursor?': 'str' }),
   read: op('engine', ['history'], { id: 'str', 'cwd?': 'str' }, { events: list('any') }), // (EVENTS, in the order things began: each item once, as it ended, no deltas; a request with how it was settled)
   rename: op('engine', ['history'], { id: 'str', title: 'str', 'cwd?': 'str' }, DONE),
-  ownerOf: op('engine', ['tasks'], { env: map('str') }, { 'id?': 'str' }), // (the native id a process's environment names)
+  // The native id a process's environment names, and whether it is still part of something the engine runs elsewhere (a
+  // tool call of the conversation open in another client of its own), which is not left behind. `ancestors`: the processes
+  // above it, nearest first, each with whether it is itself one of this conversation's. Answered at once, not by a
+  // promise: a scan asks it of every process.
+  ownerOf: op('engine', ['tasks'], { env: map('str'), 'ancestors?': list({ cmd: 'str', own: 'bool' }) }, { 'id?': 'str', 'attached?': 'bool' }),
   agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', 'tools?': list('str'), 'approve?': 'any', 'system?': 'str', 'signal?': 'any' }, { text: 'str' }), // (approve: asked before each tool, ({ name, input }) → true, or why not; no tools: one question, one answer)
   start: op('engine', ['session.start'], SESSION, HANDLE),
   resume: op('engine', ['session.resume'], { ...SESSION, id: 'str' }, HANDLE),
@@ -317,7 +322,7 @@ export const OPS = {
   setAccess: op('session', ['access'], { access: ACCESS_VALUE }, { from: one('now', 'next') }), // (while a turn runs; next: it holds from the next message)
   interrupt: op('session', ['turn.interrupt'], {}, DONE),
   stop: op('session', ['session.stop'], {}, DONE), // (a running turn ends first, interrupted; nothing is reported after it)
-  // (reason: what to do instead; an engine whose answers have no room for it sends it as the next message)
+  // (reason: what to do instead; an engine whose answers have no room for it sends it as a message: into the turn, or the next one)
   answer: op('session', ['ask.permission', 'ask.question'], { id: 'str', 'choice?': 'str', 'answers?': map(list('str')), 'reason?': 'str' }, DONE),
   compact: op('session', ['compact'], { 'text?': 'str' }, DONE),
   rewind: op('session', ['rewind'], { to: 'str' }, DONE), // (to: the first turn taken back)

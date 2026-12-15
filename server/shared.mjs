@@ -5,8 +5,9 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 // The code of server/ a release carries (package*.json: npm rewrites them)
-export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'codex.mjs', 'codex-rpc.mjs', 'codex-usage.mjs', 'codex-runtime.json', 'usage.mjs',
-  'core/index.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs'];
+export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'usage.mjs',
+  'core/index.mjs', 'core/legacy.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs',
+  'engines/codex/index.mjs', 'engines/codex/rpc.mjs', 'engines/codex/runtime.json', 'engines/codex/support.mjs', 'engines/codex/translate.mjs', 'engines/codex/usage.mjs'];
 
 // IroWell's state folder (~/.iro-coding), made and kept private: only this user enters it. It holds what no
 // one else may read (pasted images, logs of tool inputs, side questions) or change (the releases and the socket
@@ -24,6 +25,9 @@ export const PEER_ALLOW_MS = 90e3;
 // A conversation gone cold: idle this long and with this much context, the next message has all of it written to the
 // API's cache again, and the page asks first.
 export const COLD_MS = 3600e3, COLD_TOKENS = 100_000;
+// What the page and a daemon say to each other, as a number: raised when a page could no longer work with a daemon of
+// before (2: Codex's sessions follow the engine contract). A page shows an older daemon only its Update.
+export const PROTOCOL = 2;
 // The paths a Read, Grep or Glob call names: each is checked (some Claude Codes read a Grep's `file_path` as its `path`).
 export const toolPaths = (input) => ['file_path', 'path'].filter((k) => input?.[k] != null && input[k] !== '').map((k) => String(input[k]));
 // A path by its real path: links followed (one not there yet: by the real path of its nearest folder that is).
@@ -115,41 +119,46 @@ export function weekForecast(samples) {
   return { week: { t: last.t, pct, resets: last.week.resets, slopePerHour: slope * 3600e3, hitAt: hitAt && hitAt <= resets ? hitAt : null, atReset } };
 }
 
-// (`reports`: what started the turn when that was no message of yours, but something that ended: server/codex.mjs, withNotes)
-export function codexTurnItems(items = [], { outputs = true } = {}) {
-  const prompt = [], replies = [], tools = [], reports = [];
-  for (const item of items) {
-    if (item.notes) reports.push(...item.notes.map(note => note.title || ''));
-    else if (item.type === 'userMessage') {
-      prompt.push(...item.content.map(part => part.type === 'text' ? part.text : ['image', 'localImage'].includes(part.type) ? '[image]' : ''));
-    } else if (item.type === 'agentMessage' && item.text?.trim()) {
-      replies.push({ text: item.text, phase: item.phase });
-    } else if (item.type === 'commandExecution') {
-      tools.push({ name: 'Bash', input: { command: item.command }, ...(outputs && { result: { text: item.aggregatedOutput || '' } }) });
-    } else if (item.type === 'fileChange') {
-      for (const change of item.changes || []) tools.push({ name: 'Edit', input: { file_path: change.path }, ...(outputs && { result: { text: change.diff || '' } }) });
-    } else if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') {
-      tools.push({ name: item.tool, input: item.arguments || {} });
-    } else if (item.type === 'contextCompaction') prompt.push('/compact');
-  }
-  const last = replies.findLast(reply => reply.phase === 'final_answer') || replies.at(-1);
-  return { prompt: prompt.join('\n'), text: last?.text || '', replies, tools, reports };
-}
+// A session's native id, as an event says it (Claude's sessions: claudeSessionId; every other engine's: nativeSessionId).
+export const sessionIdOf = e => (e.engine && e.engine !== 'claude' ? e.nativeSessionId : e.claudeSessionId);
 
-export const sessionIdOf = e => e.engine === 'codex' ? e.nativeSessionId : e.claudeSessionId;
-export const isTurnEnd = e => e.kind === 'codex_turn' || (e.kind === 'msg' && e.msg.type === 'result');
-export const turnStatus = e => e.kind === 'codex_turn' ? (e.turn.status === 'completed' ? 'success' : e.turn.status) : e.msg.subtype;
-
-export function conversationEvent(e) {
-  if (e.kind === 'codex_approval_done') return { ...e, kind: 'approval_done', cancelled: e.cancelled ?? true };
-  if (e.kind !== 'codex_approval') return e;
-  const { method, params } = e;
-  if (method === 'mcpServer/elicitation/request' || params.questions?.some(q => q.isSecret)) return null;
-  const tool = method === 'item/tool/requestUserInput' ? 'AskUserQuestion'
-    : method === 'item/commandExecution/requestApproval' ? 'Bash'
-    : method === 'item/fileChange/requestApproval' ? 'Edit' : 'Permissions';
-  return { ...e, kind: 'approval', tool, input: params, reason: params.reason, title: params.title,
-    description: params.reason || (tool === 'Permissions' ? JSON.stringify(params.permissions) : undefined) };
+// The events of the log as what reads them (forward mode) wants them: Claude's as they are; of the other engines (the
+// contract's, { kind: 'ev', ev }) a request as an `approval` (`answer`: what an answer to it is made of), its end as an
+// `approval_done`, the main text as `said`, a tool as `working` and a turn's end as `turn_end` ({ status, error }); null
+// for what it has no use for. One per daemon: it keeps what each open request offered.
+export function conversation() {
+  const asks = new Map(); // rid -> the request
+  return (e) => {
+    if (e.kind !== 'ev') return e;
+    const ev = e.ev, base = { sid: e.sid, engine: e.engine, nativeSessionId: e.nativeSessionId, seq: e.seq };
+    if (e.past) return null;
+    switch (ev.type) {
+      case 'ask': {
+        if (ev.kind === 'form' || ev.questions?.some((q) => q.secret)) return null;
+        asks.set(ev.id, ev);
+        if (ev.kind === 'permission') return { ...base, kind: 'approval', rid: ev.id, tool: ev.text, input: {}, description: ev.why, answer: { choices: ev.choices } };
+        return { ...base, kind: 'approval', rid: ev.id, tool: 'AskUserQuestion', answer: { questions: ev.questions },
+          input: { questions: ev.questions.map((q) => ({ question: q.text, header: q.title, multiSelect: !!q.many, options: q.options.map((o) => ({ label: o.label, description: o.description })) })) } };
+      }
+      case 'ask.done': {
+        const a = asks.get(ev.id);
+        asks.delete(ev.id);
+        if (!a) return null;
+        const tone = a.choices?.find((c) => c.id === ev.choice)?.tone;
+        const labels = ev.answers && Object.fromEntries(Object.entries(ev.answers).map(([id, list]) => {
+          const q = a.questions?.find((x) => x.id === id);
+          return [q?.text || id, list.map((v) => q?.options.find((o) => o.id === v)?.label || v).join(', ')];
+        }));
+        return { ...base, kind: 'approval_done', rid: ev.id, cancelled: ev.how === 'gone', allow: ev.how === 'answered' && (a.kind === 'permission' ? tone !== 'deny' : !!labels && Object.keys(labels).length > 0), ...(labels ? { answers: labels } : {}) };
+      }
+      case 'item':
+        if (ev.parent) return null;
+        if (ev.kind === 'text' && ev.phase === 'end') return { ...base, kind: 'said', text: ev.text };
+        return ev.kind === 'tool' && ev.phase === 'start' ? { ...base, kind: 'working' } : null;
+      case 'turn.end': return { ...base, kind: 'turn_end', status: { done: 'success', interrupted: 'interrupted', failed: 'error' }[ev.how], ...(ev.error ? { error: ev.error } : {}) };
+      default: return null;
+    }
+  };
 }
 // The slash commands that change a session wait in the same queue as its messages.
 export function queuedSessionCommand(text) {

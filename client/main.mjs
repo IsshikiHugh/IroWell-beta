@@ -10,7 +10,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { listSkills, savePrompt, saveSkill, newSkill, skillFile, writeAtomic } from './skills.mjs';
 import { onHost, ownRoot, shq } from './root.mjs';
-import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS } from '../server/shared.mjs';
+import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS, PROTOCOL } from '../server/shared.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(HERE, '..', 'server');
@@ -848,13 +848,16 @@ function selectTarget(id) {
 
 const stale = (c) => !!c.lastHello && c.lastHello.code !== shipCode(c); // the server runs other daemon code than an update would install
 const sdkBehind = (c) => !!c.sdk && newer(c.sdk.latest, c.sdk.version);
+// The daemon speaks an older protocol than this page understands (its sessions' events, its commands): the page shows
+// none of it and offers only the update (server/shared.mjs PROTOCOL).
+const older = (c) => !!c.lastHello && (c.lastHello.protocol || 1) < PROTOCOL;
 const send = (res, obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
 const broadcast = (c, obj) => { for (const res of c.sse) send(res, obj); };
 const NO_TARGET = { type: 'transport', up: false, target: null, host: null, error: '', stale: '' };
 const why = (c) => !c.up ? '' : stale(c) ? (c.local ? 'The local daemon runs older code than this checkout.' : 'The server runs an older IroWell than this client.')
   : sdkBehind(c) ? `Claude Code ${c.sdk.latestCc || c.sdk.latest} is out (the server runs ${c.sdk.cc || c.sdk.version}).` : '';
 const status = (c) => ({
-  type: 'transport', up: c.up, target: c.id, host: c.local ? 'local' : c.host, error: c.deployError || c.prepareError || (c.up ? '' : c.lastError), home: c.home, user: c.user,
+  type: 'transport', up: c.up, older: c.up && older(c), target: c.id, host: c.local ? 'local' : c.host, error: c.deployError || c.prepareError || (c.up ? (older(c) ? 'It runs an older IroWell than this page can show: update it to see its sessions.' : '') : c.lastError), home: c.home, user: c.user,
   // ready: an update is prepared, and Reconnect (or reloading the page) switches to it; `stale` says why.
   // (not while the connection is down: a click then could only fail)
   // (not while the connection is down: a switch then failed and threw the release away. A server stopped is started by it)
@@ -917,6 +920,7 @@ function onLine(c, l) {
       c.lastSeq = 0;
       broadcast(c, { type: 'reset' });
     }
+    if (older(c)) { setUp(c, true); return; } // (no history, no sessions: the update is prepared, see `stale`)
     c.pipe.write(JSON.stringify({ type: 'sync', since: c.lastSeq, boot: c.boot }) + '\n');
     // How the user reaches this daemon: its sessions are told (skills/remote/prompt.md), and one of them
     // can then ask for a port (portRequest below). A daemon from before this ignores it.

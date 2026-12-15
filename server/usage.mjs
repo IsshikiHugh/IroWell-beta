@@ -105,7 +105,17 @@ export function usageStore({ file, write, off = () => false, idle = false, told,
 // answer's id -> [time, $, input, cache, output, unpriced]), throwing when it can't go on. A file is read again only when
 // it has changed, and an answer copied into another (a resumed or branched session) counts once. `days`: only the last so many.
 export const COST_SLOT = 30 * 60 * 1000;
-export function tally({ files, read, days = Infinity, log }) {
+export function tally({ days = Infinity, ...of }) {
+  const all = answers(of);
+  let run = null; // one scan at a time: a second caller waits for the one under way
+  return () => (run ||= all({ from: Date.now() - days * 24 * 3600 * 1000 }).then((rows) => {
+    const slots = new Map();
+    for (const [t, ...v] of rows) add(slots, t, v);
+    return total(slots);
+  }).finally(() => { run = null; }));
+}
+// The answers themselves: ({ from, to }) => [[time, $, input, cache, output, unpriced, …], …]; `only(path)`: of these records alone.
+export function answers({ files, read, log }) {
   const cache = new Map(); // path -> { mtimeMs, size, rows }
   const rowsOf = async (file, st) => {
     const had = cache.get(file);
@@ -118,19 +128,17 @@ export function tally({ files, read, days = Infinity, log }) {
     cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, rows });
     return rows;
   };
-  let run = null; // one scan at a time: a second caller waits for the one under way
-  return () => (run ||= (async () => {
-    const cut = Date.now() - days * 24 * 3600 * 1000;
-    const list = (await files()).filter(([, st]) => st.mtimeMs >= cut), seen = new Set(), slots = new Map();
-    for (const [file, st] of list) for (const [id, [t, ...v]] of await rowsOf(file, st)) {
-      if (t < cut || t > Date.now() || seen.has(id)) continue;
+  return async ({ from = 0, to = Date.now(), only = null } = {}) => {
+    const list = (await files()).filter(([, st]) => st.mtimeMs >= from), seen = new Set(), out = [];
+    for (const [file, st] of list) if (!only || only(file)) for (const [id, row] of await rowsOf(file, st)) {
+      if (row[0] < from || row[0] > to || seen.has(id)) continue;
       seen.add(id);
-      add(slots, t, v);
+      out.push(row);
     }
     const listed = new Set(list.map(([f]) => f));
-    for (const f of cache.keys()) if (!listed.has(f)) cache.delete(f);
-    return total(slots);
-  })().finally(() => { run = null; }));
+    if (!only) for (const f of cache.keys()) if (!listed.has(f)) cache.delete(f);
+    return out;
+  };
 }
 function add(slots, t, v) {
   const at = Math.floor(t / COST_SLOT) * COST_SLOT, sum = slots.get(at) || slots.set(at, [0, 0, 0, 0, 0]).get(at);
@@ -146,7 +154,7 @@ export function slotsOf(rows) {
 
 // The usage of an engine other than Claude (whose own ways of asking are in daemon.mjs): `id`; `ask()`: { account: the
 // key of whose it is ('': not known), windows }; `up()`: whether it runs here, so that asking starts nothing; `spend()`:
-// the totals by half hour; `prices`: which price table made them. Each account's samples are in a file of their own, so
+// the totals by half hour; `prices`: which price table made them (a function: as of the last spend). Each account's samples are in a file of their own, so
 // a login changed here leaves the other's alone; until the engine has said whose it is, it is the last one's.
 export function engineUsage({ id, dir, ask, up, spend, prices = '', gap, idle, told, log, ...files }) {
   const name = new RegExp(`^usage-${id.replace(/[^\w-]/g, '\\$&')}-([0-9a-f]{16}|none)\\.jsonl$`);
@@ -156,7 +164,8 @@ export function engineUsage({ id, dir, ask, up, spend, prices = '', gap, idle, t
   const was = name.exec(known()[0] || '')?.[1];
   let asking = null, askedAt = 0;
   const me = {
-    id, prices, spend, account: was && was !== 'none' ? was : '', store: null,
+    id, spend, account: was && was !== 'none' ? was : '', store: null,
+    get prices() { return typeof prices === 'function' ? prices() : prices; }, // (of the last spend: an engine may tell it with its rows)
     // A reading as the engine reports it (asked, or by itself). `account`: undefined when it doesn't say.
     got({ account = me.account, windows }) {
       if (account !== me.account) {

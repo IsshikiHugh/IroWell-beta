@@ -43,8 +43,8 @@ const inMenu = (label) => async () => {
 };
 const both = (...probes) => async () => { const r = []; for (const p of probes) r.push(await p()); return r.every((x) => x === r[0]) ? r[0] : r.join(' / '); };
 
-// Settings, sign-in and the helpers aren't drawn from the contract yet (step 5 of notes/engine-contract.md).
-const LATER = ['runtime.install', 'account', 'mcp.status', 'mcp.manage', 'helper.agent'];
+// Installing (the fakes are installed), managing MCP servers and the helpers aren't drawn from the contract yet.
+const LATER = ['runtime.install', 'mcp.manage', 'helper.agent'];
 // The Usage page on this engine's tab: there (a level on the tiles, bars on the card), or what the empty card says.
 const onUsage = (card, level) => async () => {
   await page.click('#usageBtn');
@@ -93,6 +93,8 @@ const ROWS = {
     return said;
   } },
   compact: { probe: command('compact') },
+  account: { probe: command('login') },
+  'mcp.status': { probe: command('mcp') },
   'stream.text': { say: 'Reply with just: one two three four five six seven eight nine ten', want: 'in one piece', probe: async () => {
     const sid = await page.locator('.sess.active').getAttribute('data-sid');
     if (!/one two .* ten/.test(await last.locator('.assistant').innerText())) return 'nothing';

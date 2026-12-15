@@ -1,11 +1,10 @@
-// The Settings panel, in three tabs. General: the page's theme colour and the engine a new session starts on
+// The Settings panel, a tab each. General: the page's theme colour and the engine a new session starts on
 // (kept on the server the page is on), and what holds across hosts (UI plugins, the Slack app, kept on
-// this computer and sent to every server). Claude and Codex: what a new session of that engine starts with on
-// this server (model, effort, permissions), and that engine's own features. Each change is saved as soon as it
+// this computer and sent to every server). One per engine: what a new session of it starts with on this server
+// (model, effort, permissions), and its own features (the others' as their declarations offer them). Each change is saved as soon as it
 // is made. Unset values follow the engine's own configuration, which IroWell never edits.
 import { h } from './render.js';
 import { ask } from './dialog.js';
-import { codexPermissionOptions, codexPermissionValue, codexPermissionSettings, codexNativeModel, codexNativeEffort, codexAuthLabel, codexRuntimeLabel } from './codex.js';
 
 export function openSettings(ctx) {
   let st = ctx.getSettings();
@@ -51,20 +50,15 @@ export function openSettings(ctx) {
   };
   const details = title => { const el = h('details', 'set-details'); el.append(h('summary', null, title)); return el; };
   const save = async values => { const result = await ctx.call('setSettings', values); if (!result) return false; st = result; return true; };
-  const source = origin => {
-    if (!origin) return 'native config';
-    const label = { user: 'user config', project: 'project config', system: 'system config', sessionFlags: 'runtime override', packagedDefaults: 'Codex default', mdm: 'managed config', enterpriseManaged: 'managed config' }[origin.type] || 'managed config';
-    return origin.profile ? `${label} · ${origin.profile}` : label;
-  };
 
   async function general(pane) {
-    const engine = select('default-engine', [['', 'Remember per project'], ['claude', 'Claude (Anthropic)'], ['codex', 'Codex (OpenAI)']], st.defaultEngine, v => save({ defaultEngine: v || null }));
+    const engine = select('default-engine', [['', 'Remember per project'], ['claude', 'Claude (Anthropic)'], ...ctx.engines.map((e) => [e.id, `${e.label} (${e.vendor})`])], st.defaultEngine, v => save({ defaultEngine: v || null }));
     engine.disabled = !('defaultEngine' in st);
     pane.append(group(`On this host (${host})`),
       row('Theme colour', 'The page colour when a session has none of its own (/color)', select('theme', [['', 'Clay (built in)'], ...ctx.colors.map(n => [n, n[0].toUpperCase() + n.slice(1)])], st.color, v => ctx.setThemeColor(v))),
       row('New session engine', engine.disabled ? 'Reconnect to update this server first' : 'Remember each project’s last choice, or start with a fixed engine', engine),
       group('Across hosts'),
-      link('UI skills', 'The system prompt and skills that tell Claude and Codex what this web UI can show', 'Manage', ctx.openSkills),
+      link('UI skills', 'The system prompt and skills that tell every engine what this web UI can show', 'Manage', ctx.openSkills),
       link('UI plugins', 'IroWell widgets and the servers they appear on', 'Manage', ctx.openPlugins));
     const slack = await ctx.call('slackState', {}, { quiet: true });
     if (slack && pane.isConnected) pane.append(...slackSection(slack, { call: ctx.call }));
@@ -88,94 +82,65 @@ export function openSettings(ctx) {
       row('Sampling interval', 'How often plan usage is recorded on this host (every engine’s), whether the page is open or not',
         select('sampling', st.intervals.map(m => [String(m), m === 60 ? 'Every hour' : `Every ${m} minutes`]), String(st.usageInterval), v => save({ usageInterval: Number(v) }))));
   }
-  async function codex(pane) {
-    if (!('codexDefaults' in st)) {
-      pane.append(note('Reconnect to update this server before changing Codex defaults.')); return;
-    }
-    pane.append(note('Loading Codex configuration…'));
-    const info = await ctx.call('codexInfo', {}, { quiet: true });
+  // An engine on the contract (engines.js): its runtime and account, what its new sessions start with here, and its MCP
+  // servers, each where the engine has it.
+  async function engineTab(pane, e) {
+    const has = (f) => e.supports[f] === true, op = (name, args = {}) => ctx.call('engine', { engine: e.id, op: name, args }, { quiet: true });
+    pane.append(note(`Loading ${e.label}…`));
+    const [rt, models, access] = await Promise.all([op('runtime'), has('model.list') ? op('models', { cwd: ctx.cwd }) : null, has('access') ? op('access', { cwd: ctx.cwd }) : null]);
     if (!pane.isConnected) return;
-    if (!info?.installed || info.error) {
-      pane.replaceChildren(note(info?.error || 'Codex is not installed on this host.'), button('Install or diagnose Codex →', () => ctx.openCodexAccount(ctx.cwd))); return;
-    }
-    const [options, models, account] = await Promise.all([
-      ctx.call('engineOptions', { engine: 'codex', cwd: ctx.cwd }, { quiet: true }),
-      ctx.call('models', { engine: 'codex' }, { quiet: true }),
-      ctx.call('engineAccount', { engine: 'codex', cwd: ctx.cwd }, { quiet: true }),
-    ]);
-    if (!pane.isConnected) return;
-    if (!options || !models) {
-      pane.replaceChildren(note('Could not read Codex configuration.'), button('Open diagnostics →', () => ctx.openCodexAccount(ctx.cwd))); return;
-    }
-    pane.replaceChildren(note(ctx.cwd ? `Native configuration preview: ${ctx.cwd}` : 'Native configuration preview: host defaults'));
-    const provider = options.provider;
-    pane.append(link('Model provider', `${provider.custom ? 'Custom model provider' : 'Model provider'}: ${provider.name}${provider.name !== provider.id ? ` · ${provider.id}` : ''}`, 'Account & details', () => ctx.openCodexAccount(ctx.cwd)));
-    if (provider.baseUrl) pane.append(note('API endpoint: ' + provider.baseUrl));
-    if (account) pane.append(note(codexAuthLabel(account)));
-    if (provider.custom) pane.append(note('Follows native provider settings, including cc-switch. Balance and billing are managed by the provider.'));
-    const defaults = h('div');
-    const footer = note(`Defaults apply to new Codex sessions on ${host}. Existing conversations keep their settings.`);
-    function paintDefaults() {
-      const def = st.codexDefaults || {};
-      const model = def.model || codexNativeModel(models, options);
-      const selected = models.find(m => m.value === model);
-      const effort = def.effort || codexNativeEffort(selected, options);
-      const effective = (value, key) => {
-        const nativeKey = { effort: 'model_reasoning_effort', permissions: options.sources?.default_permissions ? 'default_permissions' : 'sandbox_mode' }[key] || key;
-        const origin = options.sources?.[nativeKey];
-        const hint = h('span', 'set-hint', `${value ? value + ' · ' : ''}${def[key] ? 'IroWell setting' : source(origin)}`);
-        hint.title = origin?.file || origin?.dotCodexFolder || '';
-        if (key === 'effort' && value === 'ultra') hint.append(ctx.effortBars(value));
-        return hint;
-      };
-      const update = async values => {
-        const ok = await save({ engine: 'codex', cwd: ctx.cwd, defaults: values });
-        if (ok) { paintDefaults(); footer.textContent = `Saved · Applies to new Codex sessions on ${host}.`; }
-        return ok;
-      };
-      const permissionOptions = codexPermissionOptions(options), permissionValue = codexPermissionValue(def, options);
-      const permissionLabel = permissionOptions.find(p => p.value === permissionValue)?.label || permissionValue;
-      defaults.replaceChildren(group('New session defaults'),
-        row('Model', effective(selected?.displayName || model, 'model'), select('codex-model', models.map(m => [m.value, m.displayName || m.value]), model, v => update({ model: v, effort: null }))),
-        row('Effort', effective(effort, 'effort'), select('codex-effort', (selected?.supportedReasoningEfforts || []).map(e => [e.reasoningEffort, e.reasoningEffort]), effort, v => update({ effort: v }))),
-        row('Permissions', effective(permissionLabel, 'permissions'), select('codex-permissions', permissionOptions, permissionValue, async v => {
-          if (v === ':danger-full-access' && !await ask('New Codex sessions would run without sandbox restrictions or approval prompts.', { ok: 'Enable full access' })) return false;
-          return update(codexPermissionSettings(v));
-        })));
-    }
-    paintDefaults(); pane.append(defaults, group('Native environment'));
-    const environment = details('MCP');
-    environment.append(note('Reading the native environment…'));
-    environment.ontoggle = async () => {
-      if (!environment.open || environment.dataset.loaded) return;
-      environment.dataset.loaded = 'true';
-      const result = await ctx.call('engineEnvironment', { engine: 'codex', cwd: ctx.cwd, sid: ctx.sid });
-      if (!result || !environment.isConnected) { delete environment.dataset.loaded; return; }
-      environment.querySelector('.set-note').remove();
-      environment.append(group(result.threadId ? 'Current session' : 'Host configuration'));
-      if (!result.threadId) environment.append(note('Open a Codex session to inspect its MCP connections for this project.'));
-      if (!result.mcp.length) environment.append(note('No MCP servers found.'));
-      for (const server of result.mcp) {
-        const status = { notStarted: 'Not started', starting: 'Connecting', connected: 'Connected', authenticationRequired: 'Authentication required', failed: 'Connection failed', cancelled: 'Cancelled', disabled: 'Disabled' }[server.runtimeStatus] || 'Connection status unavailable';
-        const auth = { notLoggedIn: 'Not signed in', bearerToken: 'API token', oAuth: 'OAuth', unsupported: 'No sign-in support' }[server.authStatus] || server.authStatus;
-        environment.append(note(`${server.name} · ${status} · ${auth}`));
+    pane.replaceChildren(link('Runtime & account', rt?.ok ? `${e.label} ${rt.version || ''}`.trim() : rt?.why || `${e.label} can’t run on ${host}`, 'Open', () => ctx.openAccount(e.id)));
+    if (!rt?.ok) return;
+    const own = `Use ${e.label} config`, defaults = h('div');
+    const update = (values) => save({ engine: e.id, defaults: values }).then((ok) => { if (ok) paint(); return ok; });
+    function paint() {
+      const def = st.engineDefaults?.[e.id] || {}, list = models?.models || [];
+      const model = list.find((m) => m.id === (def.model || models?.default));
+      defaults.replaceChildren(group('New session defaults'), note(`Defaults apply to new ${e.label} sessions on ${host}.`));
+      if (has('model.list')) defaults.append(
+        row('Model', models ? `${e.label}’s own: ${list.find((m) => m.id === models.default)?.label || models.default || 'its default'}` : `${e.label} gives no list of models here`,
+          select(`${e.id}-model`, [['', own], ...list.map((m) => [m.id, m.label])], def.model, (v) => update({ model: v || null, effort: null }))),
+        row('Effort', 'How much it thinks before answering', select(`${e.id}-effort`, [['', own], ...(model?.efforts || []).map((x) => [x.id, x.label])], def.effort, (v) => update({ effort: v || null }))));
+      for (const g of access?.groups || []) {
+        defaults.append(row(g.label, `${e.label}’s own: ${g.options.find((o) => o.id === access.default?.[g.id])?.label || 'its default'}`,
+          select(`${e.id}-access-${g.id}`, [['', own], ...g.options.map((o) => ({ value: o.id, label: o.label, description: o.description, disabled: !!o.disabled }))], def.access?.[g.id], async (v) => {
+            const o = g.options.find((x) => x.id === v);
+            if (o?.confirm && !await ask(o.confirm, { ok: o.label })) return false;
+            const next = { ...def.access };
+            if (v) next[g.id] = v; else delete next[g.id];
+            return update({ access: Object.keys(next).length ? next : null });
+          })));
       }
+    }
+    paint();
+    pane.append(defaults);
+    pane.append(group('Environment'));
+    if (!has('mcp.status')) return void pane.append(row('MCP servers', e.supports['mcp.status']?.why || `${e.label} doesn’t say`, h('span')));
+    const mcp = details('MCP servers');
+    mcp.append(note('Loading…'));
+    mcp.ontoggle = async () => {
+      if (!mcp.open || mcp.dataset.loaded) return;
+      mcp.dataset.loaded = 'true';
+      const r = await op('mcp', { cwd: ctx.cwd, ...(ctx.engine === e.id && ctx.nativeSessionId ? { id: ctx.nativeSessionId } : {}) });
+      if (!mcp.isConnected) return;
+      if (!r) { delete mcp.dataset.loaded; mcp.lastChild.textContent = 'Could not read them: close and open to try again'; return; }
+      const state = { connected: 'Connected', starting: 'Connecting', failed: 'Failed', signin: 'Needs sign-in', off: 'Off', unknown: 'State unknown' };
+      mcp.lastChild.remove();
+      if (!r.servers.length) mcp.append(note('None'));
+      for (const x of r.servers) mcp.append(note([x.name, state[x.state], x.why].filter(Boolean).join(' · ')));
     };
-    const runtime = details('Configuration & runtime');
-    runtime.append(note(codexRuntimeLabel(info)), h('code', 'set-path', info.home),
-      note('New sessions resolve native configuration for their own project. This does not change existing sessions or write to Codex configuration.'),
-      button('Re-read native configuration ↻', async () => { ctx.refreshCodex(); await show('codex'); }));
-    pane.append(environment, runtime, footer);
+    pane.append(mcp);
   }
   async function show(name) {
     st = ctx.getSettings();
     for (const tab of tabs.children) tab.setAttribute('aria-selected', String(tab.dataset.tab === name));
     const pane = h('div', 'set-content'); pane.id = `settings-${name}`; pane.setAttribute('role', 'tabpanel'); pane.setAttribute('aria-labelledby', `settings-tab-${name}`);
     content.replaceChildren(pane);
-    await ({ general, claude, codex })[name](pane);
+    const e = ctx.engines.find((x) => x.id === name);
+    await (e ? engineTab(pane, e) : { general, claude }[name](pane));
   }
-  for (const name of ['general', 'claude', 'codex']) {
-    const tab = button(name === 'general' ? 'General' : name === 'claude' ? 'Claude' : 'Codex', () => show(name));
+  for (const name of ['general', 'claude', ...ctx.engines.map((e) => e.id)]) {
+    const tab = button(name === 'general' ? 'General' : name === 'claude' ? 'Claude' : ctx.engines.find((e) => e.id === name).label, () => show(name));
     tab.className = 'set-tab'; tab.dataset.tab = name; tab.id = `settings-tab-${name}`;
     tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', `settings-${name}`); tabs.append(tab);
   }

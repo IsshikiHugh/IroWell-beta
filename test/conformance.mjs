@@ -9,6 +9,7 @@
 //   say          what to send for it to do a thing: { text, thinking, tool, images, question, … } (SAY below)
 //   given        (reply text) → what the model was given, after `say.given`: { instructions, skills, notes, images }
 //   taskEnv      (native id) → the environment of a process the session left running
+//   skill        a skill of its own, when it has to be on disk ({ name, description, path }; none: a made-up one)
 //   signIn       the answers the sign-in wants, one per step: { method } or { answer }
 //   install      takes the installed engine away first (none: installing over it is tried)
 //   check        (ok, text)
@@ -24,7 +25,7 @@ const IMAGE = { type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAA
 const SKILL = { name: 'ports', description: 'Opens a port of this machine', path: '/skills/ports/SKILL.md' };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-export async function conformance(engine, { home, cwd, env, say, words, given, taskEnv, signIn, install, check, ms = 10000 }) {
+export async function conformance(engine, { home, cwd, env, say, words, given, taskEnv, signIn, install, check, skill = SKILL, ms = 10000 }) {
   const has = (f) => supports(engine, f);
   const problems = [], narrowed = [], events = []; // events: { sid, e }
   const wakes = new Set();
@@ -34,7 +35,7 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
   };
   const api = openEngine(engine, host, (text) => problems.push(text));
   let n = 0;
-  const NEW = () => ({ sid: `s${++n}`, cwd, instructions: 'Write in blocks, says IroWell.', skills: [SKILL], ...(env ? { env } : {}) });
+  const NEW = () => ({ sid: `s${++n}`, cwd, instructions: 'Write in blocks, says IroWell.', skills: [skill], ...(env ? { env } : {}) });
   const of = (sid) => events.filter((x) => x.sid === sid).map((x) => x.e);
   const until = (test, what) => new Promise((resolve, reject) => {
     const look = () => { let v; try { v = test(); } catch (e) { v = null; stop(); return reject(e); } if (v) { stop(); resolve(v); } };
@@ -81,7 +82,7 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
   const id = await idOf(A.sid);
   await test('session.start', 'the model is given the instructions, the skills and the notes', async () => {
     const r = given(textOf((await ask(s, A.sid, say.given, { notes: ['mind the gap'] })).items));
-    return needs(r.instructions.includes(A.instructions), 'no instructions') || needs(r.skills.includes(SKILL.path), 'no skills') || needs(r.notes.includes('mind the gap'), 'no notes');
+    return needs(r.instructions.includes(A.instructions), 'no instructions') || needs(r.skills.includes(skill.path), 'no skills') || needs(r.notes.includes('mind the gap'), 'no notes');
   });
   await test('turn.send', 'the next message is taken the moment the turn before it ends', async () => {
     const { turn } = await s.send({ text: say.text });
@@ -213,8 +214,8 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
     const t = await until(() => tasks().find((x) => x.state === 'running'), 'a running task');
     await s.stopTask({ id: t.id });
     await until(() => !tasks().some((x) => x.id === t.id && x.state === 'running'), 'its end');
-    const mine = await api.ownerOf({ env: taskEnv(id) }), other = await api.ownerOf({ env: { PATH: '/bin' } });
-    return needs(mine.id === id && !other.id, JSON.stringify([mine, other]));
+    const mine = api.ownerOf({ env: taskEnv(id) }), other = api.ownerOf({ env: { PATH: '/bin' } });
+    return needs(!(mine instanceof Promise), 'whose a process is comes as a promise, not at once') || needs(mine.id === id && !other.id, JSON.stringify([mine, other]));
   });
 
   // ---- the same conversation, read again ----
@@ -236,7 +237,8 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
   await may('compact', 'the context is compacted, and the line says so', async () => {
     const before = of(A.sid).length;
     await s.compact({});
-    await until(() => of(A.sid).slice(before).some((e) => e.type === 'notice' && e.code === 'compacted'), 'the compacted line');
+    const line = await until(() => of(A.sid).slice(before).find((e) => e.type === 'notice' && e.code === 'compacted'), 'the compacted line');
+    if (line.turn) await ended(A.sid, line.turn); // (an engine may compact in a turn of its own)
     return needs((await ask(s, A.sid, say.text)).end.how === 'done', 'the next message failed');
   });
   await may('rewind', 'takes back a turn and the ones after it', async () => {
@@ -282,9 +284,11 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
   // ---- the engine and the account ----
   await may('runtime.install', 'installs it', async () => { await install?.(); await api.install(); return needs((await api.runtime()).ok, 'it is not there'); });
   await may('usage.limits', 'the plan’s limits, in percent', async () => { const { windows } = await api.limits(); return needs(windows.every((w) => w.used >= 0 && w.used <= 100), JSON.stringify(windows)); });
-  await may('usage.spend', 'what each answer used, and when', async () => {
-    const { rows } = await api.spend({ from: Date.now() - 86400000 }), none = await api.spend({ from: Date.now() + 86400000 });
-    return needs(rows.length && rows.every((r) => r.at > Date.now() - 86400000 && r.at <= Date.now() && r.tokens.input >= (r.tokens.cached || 0) + (r.tokens.written || 0)) && !none.rows.length, JSON.stringify(rows));
+  await may('usage.spend', 'what each answer used, and when; of all conversations, or of one', async () => {
+    const from = Date.now() - 86400000, { rows } = await api.spend({ from }), none = await api.spend({ from: Date.now() + 86400000 });
+    const one = (await api.spend({ from, id })).rows, nobody = (await api.spend({ from, id: '00000000-0000-4000-8000-000000000000' })).rows;
+    return needs(rows.length && rows.every((r) => r.at > from && r.at <= Date.now() && r.tokens.input >= (r.tokens.cached || 0) + (r.tokens.written || 0)) && !none.rows.length, JSON.stringify(rows))
+      || needs(one.length && one.length <= rows.length && !nobody.length, `of this conversation ${one.length} of ${rows.length}, of none ${nobody.length}`);
   });
   await may('helper.agent', 'answers by itself, asks before a tool, and leaves no conversation', async () => {
     const list = async () => (has('history') ? (await api.history({ cwd })).sessions.length : 0), before = await list(), asked = [];

@@ -27,7 +27,7 @@ process.env.IRO_SHIP_WORKTREE ||= '1';
 // A message goes to Claude at once, not after the daemon's held moment (IRO_HOLD_MS): only test/suites/turns.mjs
 // tests that moment, with the daemon's own value.
 process.env.IRO_HOLD_MS ??= '0';
-// The tests never run the Codex installed on this machine (server/codex-rpc.mjs codexInstallation).
+// The tests never run the Codex installed on this machine (server/engines/codex/rpc.mjs codexInstallation).
 process.env.IRO_NO_LOCAL_CODEX ??= '1';
 // Claude: the suites in test/real/ (and test/remote.mjs) talk to the real one (on Sonnet, to spare plan quota: IRO_TEST_MODEL picks
 // another, "default" leaves the CLI's own). Every other suite gets the stand-in (test/fakeclaude): no model, no

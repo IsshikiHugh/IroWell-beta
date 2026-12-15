@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { check, finish } from '../lib.mjs';
+import { REPO, check, finish, log } from '../lib.mjs';
 import { conformance } from '../conformance.mjs';
 import { FEATURES } from '../../server/engines/contract.mjs';
 import { follow } from '../../server/engines/order.mjs';
@@ -38,6 +38,25 @@ for (const f of Object.keys(FEATURES).filter((x) => !FEATURES[x].required)) {
   const bad = [];
   await conformance(fakeEngine({ id: `without ${f}`, without: [f] }), { ...kit(), check: (ok, text) => { if (!ok) bad.push(text); } });
   check(!bad.length, `without ${f}, the rest works${bad.length ? `: ${bad.join(' | ')}` : ''}`);
+}
+
+// Codex, through the stand-in for its app-server (test/fixtures/codex-app-server.mjs).
+{
+  const state = folder(), bin = folder(), skills = folder(), cwd = folder();
+  fs.writeFileSync(path.join(bin, 'npm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 }); // (installing over it: nothing is fetched)
+  fs.mkdirSync(path.join(skills, 'ports'));
+  const skill = { name: 'ports', description: 'Opens a port of this machine', path: path.join(skills, 'ports', 'SKILL.md') };
+  fs.writeFileSync(skill.path, '---\nname: ports\ndescription: Opens a port of this machine\n---\n');
+  Object.assign(process.env, { IRO_TEST_CODEX_BIN: path.join(REPO, 'test', 'fixtures', 'codex-app-server.mjs'), IRO_TEST_CODEX_STATE: state, CODEX_HOME: folder(), IRO_NO_LOCAL_CODEX: '1', PATH: `${bin}:${process.env.PATH}` });
+  const { default: codex } = await import('../../server/engines/codex/index.mjs');
+  const { unseen } = await conformance(codex, {
+    home: path.join(folder(), 'engines', 'codex'), cwd, check, skill,
+    words: 'all of it works', say: { text: 'Say all of it works', slow: 'stream-hold', fail: 'fail', given: 'given', thinking: 'think', tool: 'run', notice: 'retry', permission: 'approve', question: 'question', task: 'background' },
+    given: (text) => { const g = JSON.parse(text); return { instructions: g.instructions, skills: JSON.stringify(g.skills), notes: g.notes.join('\n'), images: g.images }; },
+    taskEnv: (id) => ({ CODEX_THREAD_ID: id }),
+    signIn: [{ method: 'key' }, { answer: 'sk-conformance' }],
+  });
+  log(`codex: never reported ${unseen.join(', ') || 'nothing'}`);
 }
 
 // ---- what breaks a rule is caught ----

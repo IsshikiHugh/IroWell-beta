@@ -9,7 +9,7 @@ The page doesn't follow this list yet: until an engine has moved over to the con
 |  | Supported | Not finished | Not possible |
 | --- | --- | --- | --- |
 | Claude | 23 of 27 | 3 | 1 |
-| Codex | 22 of 27 | 4 | 1 |
+| Codex | 23 of 27 | 3 | 1 |
 
 **What the page does without a feature**
 
@@ -32,7 +32,7 @@ The engine can't do it.
 
 | Feature | On the page | Why | Without it |
 | --- | --- | --- | --- |
-| `suggest` | A guess at your next message | asked for already, but Codex 0.173 and 0.174 answer “not implemented yet” | absent |
+| `suggest` | A guess at your next message | Codex 0.173 and 0.174 answer `thread/prediction/request` with “not implemented yet” | absent |
 
 ## Not finished
 
@@ -52,7 +52,6 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 | --- | --- | --- | --- |
 | `mcp.manage` | MCP servers: add, change, remove, switch on and off, sign in, reconnect | `mcpServer/oauth/login` signs in, `config/value/write` and `config/mcpServer/reload` do the rest; not tried yet | grey |
 | `item.subagent` | A subagent’s steps inside its card | a subagent’s items name their thread | fallback: in one flat list |
-| `notice` | What a hook said, the API being retried, actions refused without asking you | `hook/completed`, an `error` with `willRetry` and `item/autoApprovalReview/completed` say it | absent |
 | `helper.agent` | An agent of IroWell’s own with limited tools, or none (reading another server’s session) | an ephemeral thread with approvals could do it; not tried yet | fallback: another engine on this host, or greyed out |
 
 ## Every feature
@@ -115,7 +114,7 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 | `item.thinking` | Thinking steps | ✓ | ✓ | absent |
 | `item.tool` | Tool cards, diffs of changed files, “Changed N files” | ✓ | ✓ | absent |
 | `item.subagent` | A subagent’s steps inside its card | ✓ | ○ | fallback: in one flat list |
-| `notice` | What a hook said, the API being retried, actions refused without asking you | ✓ | ○ | absent |
+| `notice` | What a hook said, the API being retried, actions refused without asking you | ✓ | ✓ | absent |
 
 ### Requests to the user
 
