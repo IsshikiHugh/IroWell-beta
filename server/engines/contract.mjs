@@ -186,7 +186,9 @@ const TOOL = {
 };
 export const TOOLS = Object.keys(TOOL);
 // (guess: the engine doesn't say, so its translation counted the text)
-// `input` is all of it, what came from the cache (cached) or went into it (written) included.
+// `input` is all the prompt: what was read from the cache (cached) and written to it (written) included, each counted in
+// one of the two only. `output` is all that was put out, the reasoning (thinking) included. Every engine counts so, and
+// prices them by its maker's API prices in one way (../pricing.mjs).
 const TOKENS = { input: 'num', output: 'num', 'cached?': 'num', 'written?': 'num', 'thinking?': 'num', 'guess?': 'bool' };
 const IMAGE = { type: 'str', data: 'str' };
 // An item's own fields, by kind. (An engine's own to-do list and plans are not reported.) `turn`, `parent` and `phase`

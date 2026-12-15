@@ -35,7 +35,7 @@ const slots = (dir) => read(dir).map((x) => (x.t - last) / HALF + 11);
 // An answer of a million output tokens on Opus 5.5 is $20: here at slots 2 and 3, there at 3 (twice) and 5.
 // This machine's daemon prices them by a table with a newer price from slot 3 on ($30): the answer before
 // it keeps the old price.
-const DATED = JSON.stringify([{ model: 'opus-5-5', input: 4, output: 30, read: 0.2, since: new Date(last - 8 * HALF).toISOString() }, { model: 'opus-5-5', input: 4, output: 20, read: 0.2 }]);
+const DATED = JSON.stringify([{ model: 'opus-5-5', input: 4, cached: 0.2, written: { '5m': 5, '1h': 8 }, output: 30, since: new Date(last - 8 * HALF).toISOString() }, { model: 'opus-5-5', input: 4, cached: 0.2, written: { '5m': 5, '1h': 8 }, output: 20 }]);
 const answers = (dir, list) => {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, '-project'), { recursive: true });

@@ -11,7 +11,8 @@ import { defineEngine } from '../registry.mjs';
 import { CodexRpc, codexInstallation } from './rpc.mjs';
 import support from './support.mjs';
 import { INSIDE, accountOf, accessOf, bareCommand, configProfile, deltaOf, itemEvent, modelsOf, picture, profileId, profileSettings, readEvents, requestOf, SANDBOX, serverOf, startedBy, tokensOf, turnEnd, windowsOf } from './translate.mjs';
-import { codexRows, costOf, PRICES } from './usage.mjs';
+import { codexRows, costOf } from './usage.mjs';
+import { PRICES } from './prices.mjs';
 
 // Codex has rules of its own about what it says when (its message phases): how IroWell's blocks go with them.
 const TEXT_FORMAT = `## Codex messages in IroWell
@@ -212,7 +213,7 @@ function create(host) {
       case 'item/fileChange/patchUpdated': if (mine) item(S, { ...S.run.items.get(p.itemId)?.i, id: p.itemId, type: 'fileChange', changes: p.changes }, 'start'); return;
       case 'thread/tokenUsage/updated': {
         const { last, total, modelContextWindow: max } = p.tokenUsage;
-        if (S.run && JSON.stringify(total) !== JSON.stringify(S.usage?.total)) { const usd = costOf(S.model, S.provider, last); S.run.used = true; S.run.cost = usd == null || S.run.cost == null ? null : S.run.cost + usd; }
+        if (S.run && JSON.stringify(total) !== JSON.stringify(S.usage?.total)) { const usd = costOf(S.model, last); S.run.used = true; S.run.cost = usd == null || S.run.cost == null ? null : S.run.cost + usd; }
         S.usage = p.tokenUsage;
         if (max) emit(S, { type: 'context', used: last.totalTokens, max });
         return;
@@ -333,7 +334,7 @@ function create(host) {
         ...(method === 'thread/start' ? { serviceName: 'irowell', ...(Object.keys(scripts).length ? { dynamicTools: [scriptTool(Object.keys(scripts))] } : {}) } : { threadId: a.id, excludeTurns: true }),
         ...(method === 'thread/fork' ? { deferGoalContinuation: true, ...(a.at ? { lastTurnId: a.at } : {}) } : {}) });
       const sandbox = r.activePermissionProfile?.id || SANDBOX[r.sandbox?.type];
-      Object.assign(S, { id: r.thread.id, cwd: r.cwd || a.cwd, model: r.model, provider: r.modelProvider || r.thread.modelProvider, effort: a.settings?.effort || r.reasoningEffort });
+      Object.assign(S, { id: r.thread.id, cwd: r.cwd || a.cwd, model: r.model, effort: a.settings?.effort || r.reasoningEffort });
       if (!chosen) Object.assign(S, { profile: sandbox && profileId(sandbox, r.approvalsReviewer), native: { permissions: r.activePermissionProfile?.id, approvalPolicy: r.approvalPolicy || native.approvalPolicy, approvalsReviewer: r.approvalsReviewer || native.approvalsReviewer } }); // (as it runs, said with every turn)
       live.set(S.id, S);
       if (method !== 'thread/resume') await claim(S.id);
@@ -536,7 +537,7 @@ function create(host) {
     async logout() { await rpc.call('account/logout'); },
     // (asked whatever the provider: one of config.toml may still run on the host's ChatGPT login; without one Codex answers an error)
     async limits() { return { windows: windowsOf(await rpc.call('account/rateLimits/read').catch(() => null)) }; },
-    async spend({ from, to = Date.now(), id }) { return { prices: PRICES, rows: await rowsOf({ from, to, ids: id && [id, ...[...tree].filter(([, root]) => root === id).map(([child]) => child)] }) }; },
+    async spend({ from, to = Date.now(), id }) { return { prices: PRICES.version, rows: await rowsOf({ from, to, ids: id && [id, ...[...tree].filter(([, root]) => root === id).map(([child]) => child)] }) }; },
     models,
     access: ({ cwd }) => accessIn(cwd),
     // (outside a thread Codex says no state; one its configuration switches off is off, listed or not)

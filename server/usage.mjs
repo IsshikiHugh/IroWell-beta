@@ -114,7 +114,7 @@ export function tally({ days = Infinity, ...of }) {
     return total(slots);
   }).finally(() => { run = null; }));
 }
-// The answers themselves: ({ from, to }) => [[time, $, input, cache, output, unpriced, …], …]; `only(path)`: of these records alone.
+// The answers themselves: ({ from, to }) => [[time, …], …], as `read` put them; `only(path)`: of these records alone.
 export function answers({ files, read, log }) {
   const cache = new Map(); // path -> { mtimeMs, size, rows }
   const rowsOf = async (file, st) => {

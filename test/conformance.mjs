@@ -80,7 +80,8 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
     return needs(list[0]?.type === 'turn.start' && list[0].by === 'user', 'no turn.start by the user')
       || needs(first.items[0]?.kind === 'user' && first.items[0].text === say.text, `the turn doesn't begin with the message alone: ${JSON.stringify(first.items[0])}`)
       || needs(textOf(first.items).includes(words), `the reply is ${JSON.stringify(textOf(first.items))}`)
-      || needs(first.end.how === 'done' && first.end.tokens.output > 0, `it ended ${JSON.stringify(first.end)}`);
+      || needs(first.end.how === 'done' && first.end.tokens.output > 0, `it ended ${JSON.stringify(first.end)}`)
+      || needs(first.end.tokens.input >= (first.end.tokens.cached || 0) + (first.end.tokens.written || 0) && first.end.tokens.output >= (first.end.tokens.thinking || 0), `its tokens don't add up: ${JSON.stringify(first.end.tokens)}`);
   });
   const id = await idOf(A.sid);
   await test('session.start', 'the model is given the instructions, the skills and the notes', async () => {
@@ -294,7 +295,7 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
   await may('usage.spend', 'what each answer used, and when; of all conversations, or of one', async () => {
     const from = Date.now() - 86400000, { rows } = await api.spend({ from }), none = await api.spend({ from: Date.now() + 86400000 });
     const one = (await api.spend({ from, id })).rows, nobody = (await api.spend({ from, id: '00000000-0000-4000-8000-000000000000' })).rows;
-    return needs(rows.length && rows.every((r) => r.at > from && r.at <= Date.now() && r.tokens.input >= (r.tokens.cached || 0) + (r.tokens.written || 0)) && !none.rows.length, JSON.stringify(rows))
+    return needs(rows.length && rows.every((r) => r.at > from && r.at <= Date.now() && r.tokens.input >= (r.tokens.cached || 0) + (r.tokens.written || 0) && r.tokens.output >= (r.tokens.thinking || 0)) && !none.rows.length, JSON.stringify(rows))
       || needs(one.length && one.length <= rows.length && !nobody.length, `of this conversation ${one.length} of ${rows.length}, of none ${nobody.length}`);
   });
   await may('helper.agent', 'answers by itself, asks before a tool, and leaves no conversation', async () => {
