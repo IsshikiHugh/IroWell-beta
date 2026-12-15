@@ -1,8 +1,10 @@
 // The page's slash commands that open a dialog (/usage, /context, /status, /mcp, /help, /model), the
 // context meter's panel, and /clear: none of them leaves a turn, not even after a reload. An engine's own command
-// (/agents, which the CLI answers) runs as a turn of its own, as with every engine.
-import { PORT, startSuite, startSession, check, expectSoon, waitResults, command, reloadPage, workDir, endSuite } from '../lib.mjs';
+// (/review, which the engine answers) runs as a turn of its own, as with every engine. On the fake engine (its rules:
+// commands.engine.mjs); what Claude itself answers to these is in claude-session.mjs.
+import { PORT, onFakes, startSuite, startSession, check, expectSoon, waitResults, command, reloadPage, workDir, endSuite } from '../lib.mjs';
 
+onFakes();
 const WORK = workDir('commands');
 const suite = await startSuite(PORT);
 const { page } = suite;
@@ -27,30 +29,30 @@ async function dialog(name, open, title, shows, what) {
   await expectSoon(async () => await page.locator('.modal').count() === 0, `Esc closes the ${name} dialog`, 3000);
 }
 await dialog('/usage', () => command(page, '/usage'), 'Usage',
-  async () => await count('.meter-row') >= 2 && await count('.plan-badge', 'Claude Max plan') === 1, 'both plan limits and the plan');
+  async () => await count('.meter-row') >= 2 && await count('.plan-badge', 'Pro plan') === 1, 'both plan limits and the plan');
 await dialog('/context', () => command(page, '/context'), 'Context window',
   async () => await count('.ctx-seg') >= 2 && await count('.ctx-grid .sq') >= 50 && await count('.ctx-leg') >= 3, 'a stacked bar, the square grid and a legend');
 await dialog('the context meter', () => page.locator('#sb-ctx').click(), 'Context window', async () => await count('.ctx-bar') === 1);
-await dialog('/help', () => command(page, '/help'), 'Commands and shortcuts', async () => await count('td.mono', '/review') === 1, 'the CLI\'s commands');
+await dialog('/help', () => command(page, '/help'), 'Commands and shortcuts', async () => await count('td.mono', '/review') === 1, 'the engine\'s commands');
 await dialog('/status', () => command(page, '/status'), 'Status', async () => await count('td', 'test@example.com') === 1, 'the account');
-await dialog('/mcp', () => command(page, '/mcp'), 'MCP servers', async () => await count('td.mono', 'fake-docs') === 1 && await count('td.mcp-connected') === 1, 'the server and its state');
-await dialog('/model', () => command(page, '/model'), 'Model', async () => await count('.hrow', 'Sonnet 5.5') === 1 && await count('.eff-slider') === 1, 'the CLI\'s models, and the effort');
+await dialog('/mcp', () => command(page, '/mcp'), 'MCP servers', async () => await count('td.mono', 'files') === 1 && await count('td.mcp-connected') === 1, 'the server and its state');
+await dialog('/model', () => command(page, '/model'), 'Model', async () => await count('.hrow', 'Small') === 1 && await count('.eff-slider') === 1, 'the engine\'s models, and the effort');
 // a model and an effort picked there are what the session runs with
 await command(page, '/model');
-await page.locator('.modal .hrow', { hasText: 'Opus 5.5' }).click();
+await page.locator('.modal .hrow', { hasText: 'Large' }).click();
 await page.locator('.modal .eff-ticks span').getByText('High', { exact: true }).click();
 await page.screenshot({ path: `${process.env.IRO_TEST_OUT || WORK}/model-dialog.png` });
 await page.locator('.modal button.primary', { hasText: 'Apply' }).click();
-await expectSoon(async () => await page.locator('.modal').count() === 0 && /Opus/.test(await page.locator('#modelBtn').textContent()) && /High/i.test(await page.locator('#modelBtn').textContent()),
+await expectSoon(async () => await page.locator('.modal').count() === 0 && /Large/.test(await page.locator('#modelBtn').textContent()) && /High/i.test(await page.locator('#modelBtn').textContent()),
   `Apply sets both (${await page.locator('#modelBtn').textContent()})`);
 check(await turns() === 1 && await page.locator('#outline .ol-item').count() === 1, 'none of these commands added a turn');
-await command(page, '/agents');
-check(await waitResults(page, 2, { timeout: 15000 }) && /\(fake\) \/agents/.test(await page.locator('.turn').last().textContent()), 'the CLI\'s own /agents runs as a turn, with what the CLI answered');
+await command(page, '/review');
+check(await waitResults(page, 2, { timeout: 15000 }) && /Nothing to change/.test(await page.locator('.turn').last().textContent()), 'the engine\'s own /review runs as a turn, with what the engine answered');
 
 // the history replayed on a reload brings no more
 await reloadPage(page, 'Reply with just');
 await page.locator('.turn-foot .meta.result').first().waitFor({ timeout: 10000 });
-check(await turns() === 2, 'after a reload, no command turns but /agents\'s');
+check(await turns() === 2, 'after a reload, no command turns but /review\'s');
 
 // /clear: a fresh draft in the same folder, with the title it had before.
 const nSess = await page.locator('.sess').count();
@@ -66,6 +68,6 @@ check(await waitResults(page, 1, { timeout: 30000 }), 'the first turn after clea
 await reloadPage(page, title);
 await page.locator('.turn-foot .meta.result').first().waitFor({ timeout: 10000 });
 check(await page.locator('#title').textContent() === title && await turns() === 1,
-  'the new Claude session keeps its title after the first message and a reload');
+  'the new session keeps its title after the first message and a reload');
 
 await endSuite(suite);

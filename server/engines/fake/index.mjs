@@ -8,10 +8,20 @@
 //   { tool: 'command', command, output, name?, ms?, ask?, failed?, steps?, run? }   a card; ask: needs a yes first; steps: a
 //                                      subagent's; run: the command really runs (sh, in the session's folder, with its env)
 //   { question: [ … ] }  { form: { … } }   asks, and goes on with { then: (answer) => [ steps ] }
-//   { wait: ms }  { event: { … } }     a pause; any event of the contract
-//   { task: 'text', ms? }              a background task that outlives the turn, and wakes the session when it is done
+//   { wait: ms, until? }  { event: { … } }   a pause (until: () => bool, over as soon as it says so); any event of the contract
+//   { task: 'text', ms?, run? }        a background task that outlives the turn, and wakes the session when it is done: a
+//                                      turn headed by its note; run: a command that really runs, the task ends with it
+//   { note: { source, title, … } }     what the engine read that you didn't write (the contract's note item)
+//   { self: [ steps ], ms? }           a turn the engine begins by itself, `ms` after this one (another session's message,
+//                                      a schedule firing: begin it with a note)
+//   { write: { path, text } }          a file written for real (in the session's folder; show it with an edit step)
 //   { fail: 'why' }  { crash: 'why' }  the turn fails; the engine's side dies
 // A folder may have defaults of its own, as an engine's settings there: `.fake-engine.json` in it, { access }.
+// A command run for real carries FAKE_SESSION, the conversation's id, as a real engine's tools carry theirs: what it
+// leaves running is the session's (ownerOf). A side question (/btw) is answered by the script's rules marked `side: true`
+// (and only by those; ctx.side is true, the answer is the text of their steps), else it says the prompt back. `used` in
+// a conversation's file is how full its context is (a test makes a conversation long by it; a compaction empties it),
+// told as soon as the conversation is open again.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -89,7 +99,7 @@ function create(host, can, { script, pace }) {
   function open(c, { sid, instructions, skills, settings = {}, env = {} }) {
     const S = {
       sid, instructions, skills, env, access: accessIn(c.cwd), effort: 'medium', model: 'large', ...settings,
-      c, get turns() { return c.turns; }, get cwd() { return c.cwd; }, run: null, asks: new Map(), tasks: [], timers: new Set(), over: false, allowed: new Set(),
+      c, get turns() { return c.turns; }, get cwd() { return c.cwd; }, run: null, asks: new Map(), tasks: [], timers: new Set(), stops: new Map(), over: false, allowed: new Set(),
     };
     // An event goes out only if the engine has the features for it; a subagent's steps stand among the others then.
     const emit = (e, run = S.run) => {
@@ -106,13 +116,13 @@ function create(host, can, { script, pace }) {
       }
       return true;
     };
-    const used = () => 20000 + c.turns.length * 1500;
+    const used = () => c.used ?? 20000 + c.turns.length * 1500;
     const max = () => MODELS.find((m) => m.id === S.model)?.context || 200000;
     const own = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !['model', 'effort'].includes(k) || can('model.list')).filter(([k]) => k !== 'access' || can('access')));
     const say = () => emit({ type: 'settings', settings: own({ model: S.model, ...(MODELS.find((m) => m.id === S.model)?.efforts ? { effort: S.effort } : {}), access: S.access }) });
     // A command run for real: its output and exit code (Stop ends it).
     const sh = (command, signal) => new Promise((resolve, reject) => {
-      const p = spawn('sh', ['-c', command], { cwd: S.cwd, env: { ...process.env, ...S.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+      const p = spawn('sh', ['-c', command], { cwd: S.cwd, env: { ...process.env, ...S.env, FAKE_SESSION: c.id }, stdio: ['ignore', 'pipe', 'pipe'] });
       let output = '';
       p.stdout.on('data', (d) => (output += d));
       p.stderr.on('data', (d) => (output += d));
@@ -169,7 +179,7 @@ function create(host, can, { script, pace }) {
             await pieces(i, 'thinking', 'text', s.thinking);
             item('end', i);
           } else if (s.tool) {
-            const { ask: wants, ms = 0, steps: within, output, exit, failed, ...shown } = s;
+            const { ask: wants, ms = 0, steps: within, output, exit, failed, run: real, ...shown } = s;
             const i = { id: randomUUID(), kind: 'tool', name: TOOL_NAMES[s.tool], ...shown, ...inside };
             item('start', i);
             const key = `${s.tool} ${s.command || ''}`;
@@ -179,9 +189,9 @@ function create(host, can, { script, pace }) {
               if (a && !['yes', 'always'].includes(a.choice)) { item('end', { ...i, failed: true, ...(s.tool === 'edit' || s.tool === 'websearch' ? {} : { output: `Denied${a.reason ? `: ${a.reason}` : ''}` }) }); if (a.reason) await play([{ text: `Then: ${a.reason}` }], parent); continue; }
             }
             if (within) await play(within, i.id);
-            if (s.run && s.tool === 'command') {
+            if (real && s.tool === 'command') {
               const r = await sh(s.command, abort.signal);
-              await pieces(i, 'output', 'output', r.output || ' ');
+              if (r.output) await pieces(i, 'output', 'output', r.output);
               item('end', { ...i, output: r.output, exit: r.exit, ...(r.exit ? { failed: true } : {}) });
               continue;
             }
@@ -191,9 +201,14 @@ function create(host, can, { script, pace }) {
           } else if (s.question || s.form) {
             const a = await ask(s.question ? { kind: 'question', questions: s.question } : { kind: 'form', ...s.form });
             await play(s.then?.(a || { how: 'gone' }) || [], parent);
-          } else if (s.wait != null) await pause(s.wait, abort.signal);
-          else if (s.event) emit({ ...(s.event.type === 'notice' ? { turn: t } : {}), ...s.event });
-          else if (s.task) background(s.task, s.ms);
+          } else if (s.wait != null) {
+            if (!s.until) await pause(s.wait, abort.signal);
+            else for (const by = Date.now() + s.wait; !s.until() && Date.now() < by;) await pause(50, abort.signal);
+          } else if (s.event) emit({ ...(s.event.type === 'notice' ? { turn: t } : {}), ...s.event });
+          else if (s.task) background(s.task, s.ms, s.run);
+          else if (s.note) item('end', { id: randomUUID(), kind: 'note', ...s.note, ...inside });
+          else if (s.self) later(s.self, s.ms);
+          else if (s.write) fs.writeFileSync(path.resolve(S.cwd, s.write.path), s.write.text);
           else if (s.fail) throw new Error(s.fail);
           else if (s.crash) { dead = s.crash; throw new Error(s.crash); }
           else throw new Error(`the fake engine has no such step: ${JSON.stringify(s)}`);
@@ -222,16 +237,31 @@ function create(host, can, { script, pace }) {
       return { turn: t };
     }
 
-    // ---- background tasks ----
-    function background(text, ms = 60000) {
+    // ---- background tasks, and turns it begins by itself ----
+    function background(text, ms = 60000, command) {
       const task = { id: randomUUID(), text, kind: 'command', state: 'running', since: Date.now() };
       S.tasks.push(task);
       emit({ type: 'tasks', tasks: S.tasks.map((x) => ({ ...x })) });
+      // (told once the turn that runs is over, in a turn of its own headed by what it said)
+      const report = async (note) => {
+        while (S.run) await S.running;
+        if (S.over || !settle(task.id, note.status === 'failed' ? 'failed' : 'done')) return;
+        begin('report', null, () => [{ note: { source: 'task', title: text, ...note } }, { text: `${text} is done.` }]);
+      };
+      if (command) {
+        const stop = new AbortController();
+        S.stops.set(task.id, stop);
+        sh(command, stop.signal).then((r) => { S.stops.delete(task.id); report({ status: r.exit ? 'failed' : 'completed', exit: r.exit, ...(r.output.trim() ? { body: r.output } : {}) }); }, () => {});
+        return;
+      }
+      const t = setTimeout(() => { S.timers.delete(t); report({ status: 'completed' }); }, ms);
+      S.timers.add(t);
+    }
+    function later(steps, ms = 0) {
       const t = setTimeout(async () => {
         S.timers.delete(t);
         while (S.run) await S.running;
-        if (S.over || !settle(task.id, 'done')) return;
-        begin('report', null, () => [{ text: `${text} is done.` }]);
+        if (!S.over) begin('self', null, () => steps);
       }, ms);
       S.timers.add(t);
     }
@@ -241,13 +271,18 @@ function create(host, can, { script, pace }) {
       task.state = state;
       return emit({ type: 'tasks', tasks: S.tasks.map((x) => ({ ...x })) }) || true;
     }
-    function end() { S.over = true; live.delete(c.id); for (const t of S.timers) clearTimeout(t); }
+    function end() { S.over = true; live.delete(c.id); for (const t of S.timers) clearTimeout(t); for (const x of S.stops.values()) x.abort(new Error('the session has ended')); }
     async function interrupt() { S.run?.abort.abort(new Error('interrupted')); await S.running; }
+
+    // The suite's rules, as they are now.
+    const scripted = async () => (typeof script === 'string' ? (await import(`${pathToFileURL(script).href}?${Date.now()}`)).default : script);
+    const matches = (r, text, ctx) => (typeof r.match === 'function' ? r.match(text, ctx) : r.match.exec(text));
 
     live.set(c.id, S);
     save(c);
     emit({ type: 'session', id: c.id });
     say();
+    if (c.turns.length) emit({ type: 'context', used: used(), max: max() }); // (what it goes on with)
     return only('session', {
       async send(message) {
         const { model, effort, access, text } = message;
@@ -258,9 +293,8 @@ function create(host, can, { script, pace }) {
         if (!c.title) { c.title = text.split('\n')[0].slice(0, 60) || 'New session'; emit({ type: 'title', text: c.title }); }
         const ctx = { ...S, turns: c.turns.slice(), cwd: c.cwd, message };
         return begin('user', message, async () => {
-          const rules = typeof script === 'string' ? (await import(`${pathToFileURL(script).href}?${Date.now()}`)).default : script;
-          for (const r of [...rules, ...RULES]) {
-            const m = typeof r.match === 'function' ? r.match(text, ctx) : r.match.exec(text);
+          for (const r of [...(await scripted()).filter((x) => !x.side), ...RULES]) {
+            const m = matches(r, text, ctx);
             if (m) return typeof r.steps === 'function' ? r.steps(m, ctx) : r.steps;
           }
           return [{ text: 'OK' }];
@@ -277,6 +311,7 @@ function create(host, can, { script, pace }) {
       async stop() { await interrupt(); end(); },
       async answer({ id, ...answer }) { const a = S.asks.get(id); if (!a) throw new Error('that request is settled already'); a(answer); },
       async compact({ text } = {}) {
+        delete c.used;
         begin('user', null, () => [{ wait: pace }, { event: { type: 'notice', code: 'compacted', level: 'info', text: text ? `Compacted, keeping ${text}` : 'Compacted' } }]);
         await S.running;
       },
@@ -288,8 +323,17 @@ function create(host, can, { script, pace }) {
         save(c);
       },
       async context() { const n = used(); return { used: n, max: max(), parts: [{ label: 'System prompt', tokens: 5000 }, { label: 'Messages', tokens: n - 5000 }] }; },
-      async side({ prompt, onText }) { const text = `On the side: ${prompt}`; for (const p of text.match(/[^]{1,12}/g)) { await pause(pace); onText?.(p); } return { text }; },
-      async stopTask({ id }) { if (!settle(id, 'stopped')) throw new Error('that task is over'); },
+      async side({ prompt, onText }) {
+        const ctx = { ...S, turns: c.turns.slice(), cwd: c.cwd, side: true, message: { text: prompt } };
+        let text = `On the side: ${prompt}`;
+        for (const r of (await scripted()).filter((x) => x.side)) {
+          const m = matches(r, prompt, ctx);
+          if (m) { text = (typeof r.steps === 'function' ? r.steps(m, ctx) : r.steps).filter((x) => x.text != null).map((x) => x.text).join('\n'); break; }
+        }
+        for (const p of text.match(/[^]{1,12}/g) || []) { await pause(pace); onText?.(p); }
+        return { text };
+      },
+      async stopTask({ id }) { if (!settle(id, 'stopped')) throw new Error('that task is over'); S.stops.get(id)?.abort(new Error('stopped')); },
     });
   }
 

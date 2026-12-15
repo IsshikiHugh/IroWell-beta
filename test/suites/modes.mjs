@@ -1,10 +1,12 @@
-// A session's settings and life in the page, on the fake Claude: started in Accept edits; mode and model switched
-// from the header; / completion; an image sent and looked at; Accept edits needs no approval; rename in place;
-// Esc does not interrupt; after a daemon restart a detached session is renamed, reopened from History under
-// that name, and goes on with its earlier conversation.
-import { PORT, startSuite, startSession, openFolderHistory, killDaemon, workDir, eventStream, check, expectSoon, until, seen, turn, endSuite, MODE } from '../lib.mjs';
+// A session's settings and life in the page, on the fake engine (modes.engine.mjs): started in Auto; mode and model
+// switched from the header; / completion; an image sent and looked at; Auto needs no approval for an edit; rename in
+// place; Esc does not interrupt; after a daemon restart a detached session is renamed, reopened from History under
+// that name, and goes on with its earlier conversation. What reaches Claude of an image and of a rename: claude-session.mjs.
+import { PORT, onFakes, startSuite, startSession, openFolderHistory, killDaemon, workDir, eventStream, check, expectSoon, until, seen, turn, endSuite, MODE } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+
+onFakes();
 
 const WORK = workDir('modes-work', { 'calc.py': 'def add(a, b):\n    return a + b\n\n\nprint(add(2, 3))\n' });
 const { client, browser, page, errors, token } = await startSuite(PORT, { viewport: { width: 1300, height: 1000 }, dialog: ({ confirm }) => confirm });
@@ -12,20 +14,20 @@ const T = eventStream(PORT, token);
 const lastReply = async () => (await page.locator('.md.assistant').last().textContent()) || '';
 const meta = (key, value) => T.events.some((e) => e.kind === 'meta' && (key === 'mode' ? e.choice?.access?.mode : e.choice?.[key]) === value);
 
-// ---- a new session in Accept edits ----
-await startSession(page, WORK, 'Remember the codeword PELICAN.', { mode: 'acceptEdits' });
+// ---- a new session in Auto ----
+await startSession(page, WORK, 'Remember the codeword PELICAN.', { mode: 'auto' });
 await page.locator('.meta.result').first().waitFor({ timeout: 15000 });
-check(await page.inputValue(MODE) === 'acceptEdits', 'the session starts in the mode picked');
+check(await page.inputValue(MODE) === 'auto', 'the session starts in the mode picked');
 
 // ---- mode and model switched from the header ----
+await page.selectOption(MODE, 'ask', { force: true });
+check(await until(() => meta('mode', 'ask'), 10000) && await page.inputValue(MODE) === 'ask', 'the mode switches to Ask');
 await page.selectOption(MODE, 'auto', { force: true });
-check(await until(() => meta('mode', 'auto'), 10000) && await page.inputValue(MODE) === 'auto', 'the mode switches to Auto');
-await page.selectOption(MODE, 'acceptEdits', { force: true });
-await until(() => meta('mode', 'acceptEdits'), 10000);
+await until(() => meta('mode', 'auto'), 10000);
 await page.click('#modelBtn');
-await page.locator('.model-pop .mp-list .dd-item', { hasText: 'Haiku' }).first().click();
+await page.locator('.model-pop .mp-list .dd-item', { hasText: 'Small' }).first().click();
 await page.keyboard.press('Enter');
-check(await until(() => meta('model', 'haiku'), 10000) && /Haiku/.test(await page.locator('#modelBtn .mb-name').innerText()), 'the model switches to Haiku');
+check(await until(() => meta('model', 'small'), 10000) && /Small/.test(await page.locator('#modelBtn .mb-name').innerText()), 'the model switches to Small');
 
 // ---- / completion ----
 await page.fill('#input', '');
@@ -50,9 +52,9 @@ await page.evaluate(async () => {
 });
 await page.locator('#attach .thumb img').waitFor({ timeout: 5000 });
 check(await turn(page, 'What is in this image?', { timeout: 15000 }), 'the turn with an image finishes');
-check(/got an image\/png image/.test(await lastReply()), `the image reaches Claude as an image (${JSON.stringify((await lastReply()).slice(0, 40))})`);
+check(/got an image\/png image/.test(await lastReply()), `the image reaches the engine as an image (${JSON.stringify((await lastReply()).slice(0, 40))})`);
 check(await page.locator('.turn-q .thumbs img').count() === 1, 'the image shows in the sent message');
-check(await page.evaluate(() => { const q = [...document.querySelectorAll('.turn-q')].find((x) => x.querySelector('.thumbs')); return q.querySelector('.thumbs').getBoundingClientRect().bottom <= q.querySelector('.turn-q-text').getBoundingClientRect().top; }), 'the image the text doesn\'t name sits above the message text (it went to Claude first)');
+check(await page.evaluate(() => { const q = [...document.querySelectorAll('.turn-q')].find((x) => x.querySelector('.thumbs')); return q.querySelector('.thumbs').getBoundingClientRect().bottom <= q.querySelector('.turn-q-text').getBoundingClientRect().top; }), 'the image the text doesn\'t name sits above the message text (it went to the engine first)');
 // (once it has loaded: the server keeps the image, and the page loads it from there. The feed may still scroll as
 // the answer finishes typing out, and a scroll hides the preview: then hovered again)
 const thumb = page.locator('.turn-q .thumbs img').first();
@@ -66,9 +68,9 @@ await page.keyboard.press('Escape');
 await page.mouse.move(5, 5);
 check(await page.locator('.img-peek').count() === 0, 'the preview goes away when the mouse leaves');
 
-// ---- Accept edits: an edit needs no approval ----
+// ---- Auto: an edit needs no approval ----
 check(await turn(page, 'Change the print line in calc.py to print(add(4, 5)).', { approve: false, timeout: 15000 }) && await page.locator('.approval').count() === 0,
-  'in Accept edits mode an edit runs without asking');
+  'in Auto an edit runs without asking');
 check(fs.readFileSync(path.join(WORK, 'calc.py'), 'utf8').includes('add(4, 5)'), 'the file is edited');
 
 // ---- rename: the title is edited in place, no browser prompt ----
@@ -93,12 +95,12 @@ let interrupts = 0;
 page.on('request', (r) => { if (r.url().endsWith('/cmd') && /"type":"interrupt"/.test(r.postData() || '')) interrupts++; });
 await page.fill('#input', 'Run a long command.');
 await page.press('#input', 'Enter');
-await page.locator('.tool.running .tool-name', { hasText: 'Bash' }).waitFor({ state: 'attached', timeout: 15000 });  // (it may sit folded in the turn's steps)
+await page.locator('.tool.running .tool-name', { hasText: 'Shell' }).waitFor({ state: 'attached', timeout: 15000 });  // (it may sit folded in the turn's steps)
 await page.locator('#feed').click({ position: { x: 5, y: 5 } }); // focus away from the input
 await page.keyboard.press('Escape');
 // (a request sent after the key's: an interrupt it caused would have shown before this one's answer)
 await page.evaluate(() => fetch('/cmd', { method: 'POST', headers: { 'content-type': 'application/json', 'x-token': document.querySelector('meta[name=token]').content }, body: JSON.stringify({ type: 'folders' }) }));
-check(interrupts === 0 && await page.locator('.tool.running .tool-name', { hasText: 'Bash' }).count() === 1, 'Esc does not interrupt the running command');
+check(interrupts === 0 && await page.locator('.tool.running .tool-name', { hasText: 'Shell' }).count() === 1, 'Esc does not interrupt the running command');
 await page.keyboard.press('Control+KeyC');
 await until(() => page.locator('.meta.result', { hasText: 'stopped' }).count(), 15000, 'Ctrl+C to stop the command');
 
@@ -108,7 +110,7 @@ await page.waitForFunction(() => /reconnecting/.test(document.getElementById('co
 await page.locator('#conn .dot.up').waitFor({ timeout: 20000 });
 await page.locator('.sess.detached', { hasText: 'Calc session' }).first().click({ timeout: 10000 });
 await page.waitForFunction(() => document.getElementById('title').textContent === 'Calc session', null, { timeout: 10000 });
-// a detached session is renamed with no process to tell: its row takes the name, and so does its transcript
+// a detached session is renamed with no process to tell: its row takes the name, and so does the engine's own list
 await page.click('#title');
 await page.keyboard.press('ControlOrMeta+A');
 await page.keyboard.type('Calc detached');

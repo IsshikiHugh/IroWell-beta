@@ -1,6 +1,9 @@
 // The feed's layout: tool calls folded into steps groups, changed files in the turn's footer, the outline and
-// ⌥↑/⌥↓, and where a question's card sits (pinned below the header's fade, gliding there, never covering).
-import { PORT, startSuite, startSession, check, expectSoon, seen, wait, waitResults, turn, workDir, endSuite } from '../lib.mjs';
+// ⌥↑/⌥↓, and where a question's card sits (pinned below the header's fade, gliding there, never covering). On the fake
+// engine (its rules: layout.engine.mjs).
+import { PORT, onFakes, startSuite, startSession, check, expectSoon, seen, wait, waitResults, turn, workDir, endSuite } from '../lib.mjs';
+
+onFakes();
 
 const WORK = workDir('layout', {
   'calc.py': 'def add(a, b):\n    return a - b\n\n\nprint(add(2, 3))\n',
@@ -21,7 +24,7 @@ const active = () => page.locator('#outline .ol-item.active').textContent();
 const busyGone = () => page.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 10000 });
 
 // ---- steps groups, approvals, changed files ----
-await startSession(page, WORK, 'Read calc.py and README.md, then fix the bug in calc.py with Edit, run it with Bash, and explain the fix in 3 short paragraphs.', { mode: 'default' });
+await startSession(page, WORK, 'Read calc.py and README.md, then fix the bug in calc.py, run it, and explain the fix in 3 short paragraphs.', { mode: 'ask' });
 const synced = Date.now(); // the page's log synced before this message could be sent
 check(await seen(page.locator('.approval .btns button.primary').first(), 15000)
   && await page.locator('.steps.open .tool.asking').count() >= 1, 'a pending approval opens its steps group');

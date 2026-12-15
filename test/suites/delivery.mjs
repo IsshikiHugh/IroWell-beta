@@ -1,11 +1,13 @@
 // Delivery between the page's side (the client's HTTP + event stream) and the daemon, over the local
 // transport: a bad token, a relative folder, the nonce, an approval that survives a client restart (history
-// replayed in order), a transport drop with nothing lost or doubled, AskUserQuestion, and an interrupt.
+// replayed in order), a transport drop with nothing lost or doubled, a question, and an interrupt. On the fake engine
+// (its rules: delivery.engine.mjs); what Claude receives of an answer is in claude-session.mjs.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PORT, cleanEnv, log, check, until, finish, startClient, eventStream, transcript, workDir } from '../lib.mjs';
+import { PORT, onFakes, cleanEnv, log, check, until, finish, startClient, eventStream, workDir } from '../lib.mjs';
 
+onFakes();
 const WORK = workDir('work-delivery');
 const env = cleanEnv(), stdio = ['ignore', 'pipe', 'pipe'];
 const logOutput = (p) => {
@@ -25,7 +27,7 @@ await until(() => T.up, 10000, 'transport up');
 
 // ---- a relative folder, the nonce, and an approval pending across a restart of the client ----
 const rel = path.relative(os.homedir(), WORK);
-await post({ type: 'new', cwd: rel, text: 'Use the Write tool to create hi.txt here containing exactly: hi from remote. Then reply with just: done', nonce: 'n1', settings: { access: { mode: 'default' } } });
+await post({ type: 'new', cwd: rel, text: 'Create hi.txt here containing exactly: hi from remote. Then reply with just: done', nonce: 'n1', settings: { access: { mode: 'ask' } } });
 await until(() => T.asks().length, 10000, 'approval');
 const created = T.events.find((e) => e.kind === 'created');
 check(created?.cwd === WORK, `a relative folder "${rel.slice(0, 30)}…" is resolved against home -> ${created?.cwd}`);
@@ -44,7 +46,7 @@ T = eventStream(PORT, token);
 await until(() => T.up && T.asks().length, 10000, 'history replay');
 check(!T.settled().length, 'the approval is still pending after the client restart');
 check(contiguous(T.events) && T.events[0].seq === 1, 'the replayed history is complete and in order');
-await post({ type: 'answer', sid, rid: ap.ev.id, choice: 'allow' });
+await post({ type: 'answer', sid, rid: ap.ev.id, choice: 'yes' });
 await until(() => T.results(sid).length >= 1, 10000, 'result 1');
 check(fs.readFileSync(path.join(WORK, 'hi.txt'), 'utf8').trim() === 'hi from remote', 'the file is written on the "server"');
 check(T.state(sid) === 'idle', 'state idle after the result');
@@ -57,22 +59,19 @@ await post({ type: 'send', sid, text: 'Reply with just: still connected' });
 await until(() => T.results(sid).length >= 2, 10000, 'result 2');
 check(T.dupes === 0 && contiguous(T.events) && T.lastText(sid) === 'still connected', `no duplicated or missing events across the reconnect (dupes=${T.dupes})`);
 
-// ---- AskUserQuestion: a question card, the answer goes back to Claude ----
-const n3 = T.events.length;
-await post({ type: 'send', sid, text: 'Ask me which color I prefer' });
-await until(() => T.asks(sid).length > 1, 10000, 'AskUserQuestion approval');
+// ---- a question: a question card, the answer goes back to the engine ----
+await post({ type: 'send', sid, text: 'Ask me' });
+await until(() => T.asks(sid).length > 1, 10000, 'the question');
 const q = T.asks(sid).at(-1).ev;
-check(q.kind === 'question' && q.questions[0].options.length === 2, 'AskUserQuestion reaches the page as a question with its options');
-await post({ type: 'answer', sid, rid: q.id, answers: { [q.questions[0].id]: ['Blue'] } });
+check(q.kind === 'question' && q.questions[0].options.length === 2, 'a question reaches the page with its options');
+await post({ type: 'answer', sid, rid: q.id, answers: { [q.questions[0].id]: ['blue'] } });
 await until(() => T.results(sid).length >= 3, 10000, 'result 3');
-// (the CLI's transcript has what went back to it)
-const answer = transcript(T.claudeId(sid)).match(/User has answered[^"]*"[^\n]*?continue/)?.[0];
-check(/\\"Which color do you prefer\?\\"=\\"Blue\\"/.test(String(answer)), `the answer is delivered to Claude (${answer})`);
+check(T.lastText(sid) === 'You chose blue.', `the answer is delivered to the engine (${T.lastText(sid)})`);
 
 // ---- interrupting a running command; the session goes on ----
 const n4 = T.events.length;
 await post({ type: 'send', sid, text: 'Run a 30-second command' });
-await until(() => T.tools(sid, (ev) => ev.tool === 'command').some((e) => T.events.indexOf(e) >= n4), 10000, 'Bash started');
+await until(() => T.tools(sid, (ev) => ev.tool === 'command').some((e) => T.events.indexOf(e) >= n4), 10000, 'the command started');
 check(T.state(sid) === 'running', 'state running during the command');
 const tInt = Date.now();
 await post({ type: 'interrupt', sid });

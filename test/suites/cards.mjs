@@ -1,10 +1,12 @@
 // How a turn's parts show in the page. First rendered straight from the modules (what test/suites/render.mjs
-// doesn't cover: task lists, copy buttons, links, a few tool cards); then a turn on the fake Claude that streams
-// thinking and text and uses Read, Edit, Bash and a subagent, its history after a reload, and the file viewer
-// opened from its Edit card.
-import { PORT, startSuite, startSession, workDir, check, expectSoon, waitResults, reloadPage, endSuite } from '../lib.mjs';
+// doesn't cover: task lists, copy buttons, links, a few tool cards); then a turn on the fake engine that streams
+// thinking and text and reads, edits, runs a command and has a subagent (cards.engine.mjs), its history after a reload,
+// and the file viewer opened from its edit card. How Claude's own tool calls become these cards: claude-session.mjs.
+import { PORT, onFakes, startSuite, startSession, workDir, check, expectSoon, waitResults, reloadPage, endSuite } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+
+onFakes();
 
 const WORK = workDir('cards-work', {
   'calc.py': 'def add(a, b):\n    return a - b\n\n\nif __name__ == "__main__":\n    print("add(2, 3) =", add(2, 3))\n',
@@ -41,7 +43,7 @@ await page.evaluate(() => {
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 });
 await startSession(page, WORK, 'Fix calc.py, run it, and find the secret number.');
-check(await waitResults(page, 1, { timeout: 30000 }), 'the turn finishes (Edit and Bash allowed)');
+check(await waitResults(page, 1, { timeout: 30000 }), 'the turn finishes (the edit and the command allowed)');
 const live = await page.evaluate(() => window.__live);
 check(live.main, 'thinking and text stream in live');
 check(live.child, 'the subagent\'s text streams in live inside its Agent card');
@@ -50,8 +52,8 @@ await expectSoon(() => page.evaluate(() => !document.querySelector('.live')), 'n
 check(await page.locator('.approval.settled .ask').count() === 0, 'settled approvals collapse to one line');
 check(await page.locator('.tool:has(.tool-name:text-is("Read"))').count() >= 1, 'a Read card');
 check(await page.locator('table.diff tr.add').count() >= 1 && await page.locator('table.diff tr.del').count() >= 1, 'Edit shows a diff');
-check(await page.locator('.tool-extra .plus').count() >= 1, 'the diff is replaced by the real patch (+/- counts)');
-check(await page.locator('.tool:has(.tool-name:text-is("Bash")) pre.out', { hasText: 'add(2, 3) = 5' }).count() === 1, 'Bash shows its output');
+check(await page.locator('.tool-extra .plus').count() >= 1, 'an edit shows its +/- counts');
+check(await page.locator('.tool:has(.tool-name:text-is("Shell")) pre.out', { hasText: 'add(2, 3) = 5' }).count() === 1, 'a command shows its output');
 check(await page.locator('.tool:has(.tool-name:text-is("Agent")) .children .tool:has(.tool-name:text-is("Read"))').count() === 1
   && await page.locator('.tool:has(.tool-name:text-is("Agent")) .report', { hasText: '4817' }).count() === 1, 'the subagent\'s tool calls nest in its Agent card, its report below');
 check(await page.locator('.md.assistant .katex').count() >= 2, 'LaTeX in the reply renders');
@@ -62,7 +64,7 @@ check(await page.locator('.tool.running').count() === 0, 'no tool card is left r
 // ---- the file viewer from the Edit card shows the file as it is now ----
 await page.locator('.turn-foot .file-link', { hasText: 'calc.py' }).last().click({ modifiers: ['Meta'] });
 await page.locator('.modal .fileview').waitFor({ timeout: 10000 });
-check((await page.locator('.modal .fileview .src').textContent()).includes('a + b'), 'the file viewer opened from an Edit card shows the current file');
+check((await page.locator('.modal .fileview .src').textContent()).includes('a + b'), 'the file viewer opened from an edit card shows the current file');
 await page.keyboard.press('Escape');
 
 // ---- reload: the history renders the same way (from the event log, no streaming) ----

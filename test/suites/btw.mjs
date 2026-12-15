@@ -1,11 +1,10 @@
 // The composer's memory (↑/↓ history, the grey completion, the predicted next prompt) and /btw: a side thread on
 // a fork of the session, with follow-ups, listed in the rail's btw tab, asked while the main turn runs, and still
-// there (and able to go on) after a daemon restart.
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { PORT, startSuite, startSession, newDraft, openFolderHistory, killDaemon, daemonPids, hold, until, check, expectSoon, seen, waitResults, turn, command, workDir, endSuite } from '../lib.mjs';
+// there (and able to go on) after a daemon restart. On the fake engine (btw.engine.mjs); what a Claude session's side
+// question runs as: claude-session.mjs.
+import { PORT, onFakes, startSuite, startSession, newDraft, openFolderHistory, killDaemon, hold, check, expectSoon, seen, waitResults, turn, command, workDir, endSuite } from '../lib.mjs';
 
+onFakes();
 const WORK = workDir('btw');
 const suite = await startSuite(PORT);
 const { page } = suite;
@@ -55,9 +54,9 @@ await page.fill('#input', '');
 // ---- the predicted next prompt in the empty box; Tab accepts it ----
 check(await turn(page, 'Write a Python function is_prime(n) in a code block, nothing else. Do not create files.', { timeout: 30000 }), 'fourth turn');
 await page.click('#input');
-await expectSoon(async () => (await ghost()) === 'Now add unit tests for is_prime', 'the guessed next prompt shows grey in the empty box');
+await expectSoon(async () => (await ghost()) === 'And now the tests', 'the guessed next prompt shows grey in the empty box');
 await page.keyboard.press('Tab');
-check(await page.$eval('#input', (e) => e.value) === 'Now add unit tests for is_prime', 'Tab accepts the guessed prompt');
+check(await page.$eval('#input', (e) => e.value) === 'And now the tests', 'Tab accepts the guessed prompt');
 await page.fill('#input', '');
 
 // ---- a side thread: answered from the conversation, follow-ups keep the thread, the conversation stays as it was ----
@@ -80,7 +79,7 @@ await page.locator('#usageBtn').click();
 check(await page.locator('#btw').count() === 0, 'the btw card closes when the Usage page opens');
 await page.locator('#usageBack').click();
 
-// ---- /btw while the main turn runs (it waits for the side question: see btw.fake.mjs) ----
+// ---- /btw while the main turn runs (it waits for the side question: see btw.engine.mjs) ----
 await page.fill('#input', 'Write 40 numbered one-sentence facts about rivers.');
 await page.press('#input', 'Enter');
 check(await seen(page.locator('.turn').nth(4).locator('.md.assistant').first(), 10000), 'the main turn is under way');
@@ -91,17 +90,7 @@ check(await waitResults(page, 5, { timeout: 30000, approve: false }), 'the main 
 check(await turns() === 5 && !/codeword/i.test(await page.locator('.turn').last().textContent()), 'the side question did not get into the conversation');
 await page.locator('#btw .btw-close').click();
 
-// ---- the side question's CLI: started as the session's is (its tools too: the API's cache of the conversation serves
-// only a request that begins alike), and gone with its answer ----
-const startedWith = (f) => JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, f), 'utf8'));
-const own = /^--(resume|fork-session|no-session-persistence|max-turns|replay-user-messages|include-hook-events)\b/; // (what only one of them has; none of it is in a request's beginning)
-const shared = (argv) => argv.filter((a, i) => !own.test(a) && !(own.test(argv[i - 1] || '') && !a.startsWith('--'))).map((a) => a.replace(/claude-opus-5-5|claude-sonnet-5-5/, 'M')).sort().join(' ');
-const side = startedWith('btw-asked'), main = startedWith('btw-main');
-const toolArgs = (argv) => argv.flatMap((a, i) => (/^--(tools|disallowedTools)\b/.test(a) ? [a, a.includes('=') ? '' : argv[i + 1]] : [])).join(' ');
-check(side.some((a) => a.startsWith('--fork-session')) && toolArgs(side) === toolArgs(main), 'a side question goes to a fork that has the session\'s tools');
-check(shared(main).split(' ').every((a) => shared(side).includes(a)), `… started with what the session was\n  ${shared(main)}\n  ${shared(side)}`);
-const forks = () => daemonPids().flatMap((pid) => { try { return execFileSync('pgrep', ['-f', '-P', pid, 'fork-session']).toString().trim().split('\n').filter(Boolean); } catch { return []; } });
-check(await until(() => !forks().length, 10000), 'its CLI has ended with its answer (the threads stay: one goes on below)');
+// ---- detached (the threads stay: one goes on below) ----
 await hold(page, '#closeSess');
 await expectSoon(async () => await page.locator('#closeSess').textContent() === 'Reattach', 'the session is detached');
 

@@ -1,10 +1,12 @@
 // The workplace (irowell:workplace): beside the title, the git worktree and branch the session works in. The
-// session sets it with the skill's script (on the fake, a Bash step that runs it: workplace.fake.mjs).
+// session sets it with the skill's script (on the fake engine, a command that runs it: workplace.engine.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { REPO, PORT, check, until, startSuite, addFolder, workDir, outDir, endSuite } from '../lib.mjs';
+import { REPO, PORT, onFakes, check, until, startSuite, addFolder, workDir, outDir, endSuite } from '../lib.mjs';
 import { rpcOf, blankSession } from './_qc.mjs';
+
+onFakes();
 
 const GIT = workDir('wp-git', { 'a.txt': 'a\n' }), FEAT = path.join(outDir(), 'wp-git-feat');
 fs.rmSync(FEAT, { recursive: true, force: true });

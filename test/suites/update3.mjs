@@ -47,7 +47,8 @@ try {
   r.newer();
   await until(() => newest() !== first, 10000, 'an edit: the release is prepared again'); // (Reconnect goes meanwhile, too briefly to see here)
   await r.prepared('after an edit');
-  check(newest() !== first && !fs.existsSync(path.join(r.RDIR, 'releases', first)), `a new release replaces the one prepared before the edit (${first} -> ${newest()})`);
+  // (the one before is removed once the new one is ready: by an ssh of its own, which may come a moment after Reconnect)
+  check(newest() !== first && await until(() => !fs.existsSync(path.join(r.RDIR, 'releases', first)), 10000), `a new release replaces the one prepared before the edit (${first} -> ${newest()})`);
   await r.update('after an edit');
   check(fs.readFileSync(path.join(r.RDIR, 'current', 'skills', 'system-prompt.md'), 'utf8') === fs.readFileSync(path.join(r.SKILLS, 'system-prompt.md'), 'utf8'), 'the server runs the edited files');
 
