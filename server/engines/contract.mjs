@@ -44,6 +44,7 @@ export const FEATURES = {
   'session.start': need('Start a conversation, with IroWell’s system prompt (message format, output style) and skills'),
   'session.resume': need('Continue one by its native id, with the same'),
   'session.stop': need('End one'),
+  'session.tools': need('IroWell’s own tools (the user’s other sessions: list, read, send to), as an MCP server the model can call without asking'),
   'turn.send': need('Send a text, with what IroWell has to tell the engine (your change to the progress list…), and get a turn'),
   'turn.interrupt': need('Stop the running turn (ending the process is allowed)'),
   'item.text': need('The reply’s text (in one piece is enough)'),
@@ -273,7 +274,11 @@ export const HOST = {
 // given only to an engine with that feature. A session operation belongs to what start, resume and fork return.
 // What has no place of its own in an engine, its adapter puts where the model reads it: the system prompt in the first
 // message, the skills in the system prompt (name, description, path), the notes in the message.
-const SESSION = { sid: 'str', cwd: 'str', instructions: 'str', skills: list({ name: 'str', description: 'str', path: 'str' }), 'settings?': SETTINGS, 'env?': map('str') };
+// `tools`: IroWell's tools, an MCP server run as `command args` with `env` over stdio, given to the model under `name`;
+// IroWell asks the user itself before a call that needs it, so the engine runs them without asking (and lets a call take
+// minutes: the user may be asked first).
+const TOOLS_SERVER = { name: 'str', command: 'str', args: list('str'), env: map('str') };
+const SESSION = { sid: 'str', cwd: 'str', instructions: 'str', skills: list({ name: 'str', description: 'str', path: 'str' }), tools: TOOLS_SERVER, 'settings?': SETTINGS, 'env?': map('str') };
 const op = (scope, features, args, result, uses = {}) => ({ scope, for: features, args, result, uses });
 const DONE = 'any'; // (nothing is read from the result)
 const HANDLE = 'any'; // (an object with the session operations, checked by name)
@@ -314,9 +319,9 @@ export const OPS = {
   // or not. Answered at once, not by a promise: a scan asks it of every process.
   ownerOf: op('engine', ['tasks'], { env: map('str'), 'ancestors?': list({ cmd: 'str', own: 'bool' }) }, { 'id?': 'str', 'attached?': 'bool', 'runtime?': 'num' }),
   agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', 'tools?': list('str'), 'approve?': 'any', 'system?': 'str', 'signal?': 'any' }, { text: 'str' }), // (approve: asked before each tool, ({ name, input }) → true, or why not; no tools: one question, one answer)
-  start: op('engine', ['session.start'], SESSION, HANDLE),
-  resume: op('engine', ['session.resume'], { ...SESSION, id: 'str' }, HANDLE),
-  fork: op('engine', ['fork'], { ...SESSION, id: 'str', 'at?': 'str' }, HANDLE), // (at: the last turn it keeps, none: all of them; the turns keep their ids)
+  start: op('engine', ['session.start'], SESSION, HANDLE, { tools: 'session.tools' }),
+  resume: op('engine', ['session.resume'], { ...SESSION, id: 'str' }, HANDLE, { tools: 'session.tools' }),
+  fork: op('engine', ['fork'], { ...SESSION, id: 'str', 'at?': 'str' }, HANDLE, { tools: 'session.tools' }), // (at: the last turn it keeps, none: all of them; the turns keep their ids)
 
   // A message is put together whole: the text, and all that goes with it. It is sent only while no turn runs (IroWell
   // keeps the queue: the next one may come the moment turn.end is reported), and an engine that fails here has not taken it. Its turn begins with it, as the `user` item: the

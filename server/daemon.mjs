@@ -19,7 +19,8 @@ import { parseNotifications } from './engines/claude/translate.mjs';
 import codexEngine, { installationIn } from './engines/codex/index.mjs';
 import { CodexRpc } from './engines/codex/rpc.mjs';
 import { handoverOf, migrate, relay } from './core/legacy.mjs';
-import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, realOrNearest, within as inside, noMentions, toolPaths } from './shared.mjs';
+import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, sessionMessage, sessionNotes, isSessionMessage } from './shared.mjs';
+import { ago, grep, outline, show, stamp, turnsOf } from './history.mjs';
 import { KEEP_DAYS, accountKey, engineUsage, tally, usageStore } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
 import { createForward } from './forward.mjs';
@@ -48,6 +49,11 @@ const RELEASE = path.basename(path.dirname(fileURLToPath(import.meta.url)));
 // (IRO_SKILLS_DIR: another folder, for the tests)
 const SKILLS_DIR = process.env.IRO_SKILLS_DIR || [new URL('./skills/', import.meta.url), new URL('../skills/', import.meta.url)].map(fileURLToPath).find((d) => fs.existsSync(d));
 const UI_PROMPT_FILE = SKILLS_DIR && path.join(SKILLS_DIR, 'system-prompt.md');
+// IroWell's tools, given to every session (see sessionTool).
+const TOOLS_FILE = fileURLToPath(new URL('./tools.mjs', import.meta.url));
+// The notes a message IroWell sent stands for ([]: the user wrote it): background jobs that ended, other sessions' messages.
+const notesIn = (text) => (/^<(task-notification|session-message)>/.test(text.trimStart())
+  ? text.trimStart().split(/(?<=<\/(?:task-notification|session-message)>)\s*/).flatMap((b) => (isSessionMessage(b) ? sessionNotes(b) : parseNotifications(b))) : []);
 const readPrompt = (file) => { try { return fs.readFileSync(file, 'utf8').trim(); } catch { return ''; } };
 // (remotePrompt: what a session is told besides while the user is on another computer; see "where the user is")
 // The user's style (Settings → System prompt → Your style): kept by the client on the user's computer and given to
@@ -209,7 +215,8 @@ const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: (
   toolRan: (s, e) => (e.tool === 'command' ? [{ tool_name: 'Bash', cwd: e.cwd || s.cwd, tool_input: { command: e.command } }] : e.tool === 'edit' ? e.files.map((f) => ({ tool_name: 'Write', cwd: s.cwd, tool_input: { file_path: f.path } })) : [])
     .map((x) => workplaceCheck(s, { ...x, ...(e.parent ? { agent_id: e.parent } : {}) }).hookSpecificOutput?.additionalContext).filter(Boolean).join('\n\n'),
   suggests: () => settings.suggest && subscribers.size > 0, procsOf: (s) => procsOf(s), commandRan: (s, e, ended) => noteCommand(s, e, ended), ended: (s, how) => leftovers(s, how),
-  notesOf: (text) => (text.trimStart().startsWith('<task-notification>') ? parseNotifications(text) : []) });
+  toolsOf: (sid) => ({ name: 'irowell', command: process.execPath, args: [TOOLS_FILE], env: { IRO_SID: sid, IRO_DIR: DIR } }),
+  notesOf: (text) => notesIn(text) });
 // Events taken out of the log, here and in the copies of those that have them.
 function forgetEvents(seqs) {
   const gone = new Set(seqs), keep = events.filter((e) => !gone.has(e.seq));
@@ -1992,11 +1999,11 @@ const OLD_CLIENT = 'This IroWell client is older than the server: update IroWell
 const portWaits = new Map(); // rid -> a port asked of the clients: { left, errors, resolve, reject, timer }
 const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
 Object.assign(handlers, {
-  // (`peers`: it carries a session's questions to the other servers it is connected to: see peersCli. `asks`: it asks
-  // the user before it has a session here read for another server, and never passes on Slack settings a server
-  // reports; one from before that is given neither to do: sessionFetch, slackConfigSet)
-  reach(c, { remote: far, ssh, ports, peers, asks }) {
-    const r = { remote: !!far, ssh: far && /^[\w.@%:[\]+-]{1,200}$/.test(ssh || '') ? ssh : '', ports: !!far && !!ports, peers: !!peers, asks: !!asks };
+  // (`peers`: a client from before IroWell's tools, which carried a session's reader to the other servers. `tools`: it
+  // carries their calls, and asks the user before a session reaches into another folder: sessionTool. `asks`: it never
+  // passes on Slack settings a server reports; one from before that is not given them: slackConfigSet)
+  reach(c, { remote: far, ssh, ports, peers, asks, tools }) {
+    const r = { remote: !!far, ssh: far && /^[\w.@%:[\]+-]{1,200}$/.test(ssh || '') ? ssh : '', ports: !!far && !!ports, peers: !!peers, asks: !!asks, tools: !!tools };
     reach.set(c, r);
     if (REACH.remote !== r.remote || REACH.ssh !== r.ssh) writeJson(REACH_FILE, REACH = { remote: r.remote, ssh: r.ssh });
   },
@@ -2059,18 +2066,17 @@ Object.assign(handlers, {
   uiPrompt: () => uiPrompt(),
 });
 
-// ---- sessions on the user's other servers (skills/session-context/peers.mjs) ----
-// A session here wants context from a session on another server the user's client is connected to. It asks
-// this daemon (`peersCli`), which asks a client (`peersAsk`); the client asks the daemon of that server
-// (`sessionFetch`), which starts a reader there: a Claude that reads the transcript with sessions.mjs and
-// writes a report, which goes back the same way. `list`: the servers the client is connected to.
-// The reader changes nothing: it may run only the transcript reader, and read files.
+// ---- the user's other sessions: IroWell's tools (tools.mjs) ----
+// Every session has IroWell's tools (the contract's session.tools): list the servers, list the sessions, read one, send
+// one a message. A call comes here from the tools' process of the session it is for (`sessionTool`). What is on this
+// server is done here; a session on another server through a client (`peersAsk`, op 'tool'), which asks that server's
+// daemon (`sessionToolFor`). The user allows a session's folder to reach into another folder, or onto another server, in
+// the page, by way of the client, which keeps it allowed for 4 hours after its last use (client/main.mjs, allowPeer).
+// (Later, what acts for the user from Slack can use the same: toolHere.)
 const peerWaits = new Map(); // rid -> { resolve, reject, timer, drop }
-const FETCH_MS = 8 * 60e3; // how long a reader may take
-const FETCH_MAX = 3; // readers at once on this host
-const FETCH_PROMPT_FILE = SKILLS_DIR && path.join(SKILLS_DIR, 'session-context', 'fetch.md');
-const READER_FILE = SKILLS_DIR && path.join(SKILLS_DIR, 'session-context', 'sessions.mjs');
-let fetching = 0;
+const TOOL_NAMES = ['list_servers', 'list_sessions', 'read_session', 'send_to_session'];
+const READ_MAX = 60000; // (characters of one read: the session reading it has to hold them)
+const SENT_NOTE = 'This message was not written by the user: another session sent it with IroWell’s send_to_session tool (its <from> says which). Answer it as the work needs, in your reply: the sender reads that with read_session.';
 // One question to client `x` (it answers with `peersReply`): its data, or it throws its error.
 function peerAsk(x, cmd, ms) {
   const rid = randomUUID().slice(0, 8);
@@ -2087,58 +2093,69 @@ function peerAsk(x, cmd, ms) {
     x.write(line({ type: 'peersAsk', rid, ...cmd }));
   });
 }
-// Where a reader for another server may Read, Grep and Glob: the Claude transcripts (what the reader script reads),
-// by their real path (a link out of them counts as out; a path not there yet, by the real path of its nearest
-// folder that is). A Read names its file, a Grep or Glob its folder (none, or a relative one: from the reader's own
-// folder, which is this one); a Glob's pattern and a Grep's file filter may not climb out of it.
-const TRANSCRIPTS = path.join(CLAUDE_DIR, 'projects');
-function inTranscripts(tool, input) {
-  const root = realOrNearest(TRANSCRIPTS);
-  const filter = String((tool === 'Glob' ? input?.pattern : input?.glob) || '');
-  if (/^[~/]/.test(filter) || filter.includes('..')) return false;
-  const ps = toolPaths(input);
-  return (ps.length ? ps : ['.']).every((p) => {
-    if (p.startsWith('~')) return false; // (a tool may read it as home)
-    return inside(realOrNearest(path.resolve(TRANSCRIPTS, p)), root);
-  });
-}
-// Whether `command` is the transcript reader and nothing else: node (or this node) running READER_FILE,
-// with no pipe, redirection, second command or substitution (quoted text may hold any of these as text,
-// a regex for grep, say, but no $ or ` inside double quotes).
-function readerOnly(command) {
-  const words = [];
-  let w = null, q = '';
-  for (const ch of String(command)) {
-    if (q === "'") { if (ch === "'") q = ''; else w += ch; continue; }
-    if (q === '"') { if (ch === '"') q = ''; else if (ch === '$' || ch === '`' || ch === '\\') return false; else w += ch; continue; }
-    if (ch === "'" || ch === '"') { q = ch; w ??= ''; continue; }
-    if (/\s/.test(ch)) { if (ch === '\n') return false; if (w != null) words.push(w); w = null; continue; }
-    if (/[;&|<>()`$\\*?[\]{}~!#]/.test(ch)) return false;
-    w = (w ?? '') + ch;
+// The clients that can carry it, one after another until one can (`elsewhere`: that one couldn't).
+async function viaClients(cmd, ms) {
+  const able = [...clients].filter((x) => reach.get(x)?.tools);
+  if (!able.length) throw new Error([...clients].some((x) => reach.get(x)?.peers) ? `The IroWell client connected to ${os.hostname()} is older than this server: the user updates IroWell on that computer and restarts its client`
+    : 'No IroWell client is connected to this host right now: the user allows it in the IroWell page, and the other servers are reached only through it');
+  let err;
+  for (const x of able) {
+    try { return await peerAsk(x, cmd, ms); } catch (e) { err = e; if (!e.elsewhere) break; }
   }
-  if (q) return false;
-  if (w != null) words.push(w);
-  return (words[0] === 'node' || words[0] === process.execPath) && words[1] === READER_FILE;
+  throw err;
+}
+const ASK_MS = 2 * PEER_ALLOW_MS + 60e3; // (the user is asked on one computer, then maybe another)
+const oneLine = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+const engineLabel = (id) => core.handlers.engines().find((e) => e.id === id)?.label || id;
+// A tool's call on this server. `self`: the session that calls, when it is on this server; `from`: who it is, as the one
+// a message is sent to is told ({ title, folder, server, id }); `allow(x)`: throws if that session may not be reached.
+async function toolHere(tool, a, { self = null, from, allow }) {
+  if (tool === 'list_sessions') {
+    const rows = await core.conversations({ query: a.query || '', limit: Math.min(Math.max(Math.round(Number(a.limit) || 20), 1), 100) });
+    if (!rows.length) return { text: a.query ? `No session on ${os.hostname()} matches "${a.query}".` : `No sessions on ${os.hostname()}.` };
+    return { text: rows.map((x) => `${x.id}  ${ago(x.at).padEnd(8)} ${engineLabel(x.engine).padEnd(7)} ${x.cwd}\n    ${oneLine(x.title, 110)}${x.open ? `   [open in IroWell: ${x.open.state}]` : ''}${self && x.engine === self.engine && x.id === self.id ? '   ← this session' : ''}`).join('\n') };
+  }
+  if (tool === 'locate') { const x = await core.find(a.session); return { cwd: x.cwd, title: x.title, id: x.id }; }
+  if (tool !== 'read_session' && tool !== 'send_to_session') throw new Error(`No tool ${tool}`);
+  const x = await core.find(a.session);
+  if (self && x.engine === self.engine && x.id === self.id) throw new Error('That is this session itself');
+  const text = tool === 'send_to_session' ? String(a.text ?? '').trim() : '';
+  if (tool === 'send_to_session' && !text) throw new Error('The message is empty');
+  await allow(x, text);
+  if (tool === 'send_to_session') {
+    const s = await core.deliver(x, { text: sessionMessage(from, text), note: SENT_NOTE });
+    return { text: `Sent to “${s.title}” (${x.id}, ${x.cwd}${from.server ? ` on ${os.hostname()}` : ''}): it answers in a turn of its own${s.state === 'idle' ? '' : ', once the one it is busy with is over'}. Read its answer with read_session.` };
+  }
+  const turns = turnsOf(await core.read(x), notesIn), last = turns.at(-1)?.end?.at || turns.at(-1)?.at || x.at;
+  const head = (what) => `${x.id} · “${x.title}” · ${x.cwd} on ${os.hostname()} · ${engineLabel(x.engine)} · ${what} · last active ${stamp(last)} (${ago(last)})${x.open ? ` · open in IroWell: ${x.open.state}` : ''}`;
+  let out;
+  const view = a.view || 'outline';
+  if (view === 'outline') out = `${head(`${turns.length} turns`)}\n\n${outline(turns) || '(nothing said yet)'}`;
+  else if (view === 'turns') { const r = show(turns, { turns: a.turns, last: a.last, tools: a.tools || 'brief' }); out = `${head(r.from ? `turns ${r.from}–${r.to} of ${turns.length}` : `no such turns: it has ${turns.length}`)}\n\n${r.text}`; }
+  else if (view === 'grep') {
+    if (!String(a.pattern || '').trim()) throw new Error('Give a pattern to search for');
+    const hits = grep(turns, a.pattern);
+    out = `${head(`${turns.length} turns`)}\n\n${hits.length ? hits.join('\n') : 'No matches.'}`;
+  } else throw new Error('view is outline, turns or grep');
+  return { text: out.length > READ_MAX ? `${out.slice(0, READ_MAX)}\n\n[cut at ${READ_MAX} characters: ask for fewer turns, or tools "none"]` : out };
 }
 Object.assign(handlers, {
-  async peersCli(c, { op, server = '', brief = '' }) {
-    if (op !== 'list' && op !== 'ask') throw new Error('op is list or ask');
-    if (op === 'ask' && (typeof server !== 'string' || !server.trim())) throw new Error('Say which server');
-    if (op === 'ask' && (typeof brief !== 'string' || !brief.trim())) throw new Error('No brief: say which session, and what to bring back from it');
-    // (a read only through a client that asks the user first: one from before is refused it there)
-    const able = [...clients].filter((x) => reach.get(x)?.peers && (op === 'list' || reach.get(x).asks));
-    if (!able.length && op === 'ask' && [...clients].some((x) => reach.get(x)?.peers)) throw new Error(`The IroWell client connected to ${os.hostname()} is older than this server, and does not ask the user before a read: the user updates IroWell on that computer and restarts its client`);
-    if (!able.length) throw new Error('No IroWell client is connected to this host right now, and the user\'s other servers are reached only through one');
-    let err;
-    for (const x of able) { // (the next client only when this one has no connection to that server)
-      try {
-        return await peerAsk(x, { op, server: server.trim(), brief: String(brief).trim() }, op === 'ask' ? PEER_ALLOW_MS + FETCH_MS + 90e3 : 20e3); // (the user allows it first: client/main.mjs)
-      } catch (e) {
-        err = e;
-        if (!e.elsewhere) break;
-      }
+  // From the tools' process of session `sid` (tools.mjs).
+  async sessionTool(c, { sid, tool, args }) {
+    const s = sessions.get(sid);
+    if (!s || s.closed || !core.has(s.engine)) throw new Error('This session is not open in IroWell');
+    if (!TOOL_NAMES.includes(tool)) throw new Error(`No tool ${tool}`);
+    const { server: named = '', ...a } = args && typeof args === 'object' ? args : {};
+    const server = String(named).trim(), from = { title: s.title, folder: s.cwd, id: s.nativeSessionId || '' };
+    if (tool === 'list_servers') {
+      let r;
+      try { r = await viaClients({ op: 'list' }, 20e3); } catch (e) { return { text: `${os.hostname()}  this server\n(the user's other servers are out of reach: ${e.message})` }; }
+      const w = Math.max(...r.servers.map((x) => x.name.length));
+      return { text: r.servers.map((x) => `${x.name.padEnd(w)}  ${x.self ? 'this server' : x.up ? 'connected' : 'not connected right now'}${x.host ? `  (the user's computer: ${x.host})` : ''}`).join('\n') };
     }
-    throw err;
+    if (server) return viaClients({ op: 'tool', server, tool, args: a, from }, ASK_MS);
+    return toolHere(tool, a, { self: { engine: s.engine, id: s.nativeSessionId }, from, allow: (x, text) => (x.cwd === s.cwd ? null
+      : viaClients({ op: 'grant', from, to: { folder: x.cwd }, what: tool === 'read_session' ? `read “${x.title}”` : `send “${x.title}” a message:\n${text}` }, ASK_MS)) });
   },
   peersReply(c, { rid, data, error, elsewhere }) {
     const w = peerWaits.get(rid);
@@ -2146,54 +2163,11 @@ Object.assign(handlers, {
     if (error == null) w.resolve(data ?? null);
     else w.reject(Object.assign(new Error(String(error)), { elsewhere: !!elsewhere }));
   },
-  // From a client: a session on server `from` wants what `brief` asks of a session here.
-  async sessionFetch(c, { brief, from = '' }) {
-    if (!reach.get(c)?.asks) throw new Error(OLD_CLIENT);
-    if (typeof brief !== 'string' || !brief.trim()) throw new Error('No brief: say which session, and what to bring back from it');
-    if (!READER_FILE || !fs.existsSync(READER_FILE)) throw new Error(`${os.hostname()} has no transcript reader (skills/session-context/sessions.mjs): update the server`);
-    if (fetching >= FETCH_MAX) throw new Error(`${FETCH_MAX} sessions are being read on ${os.hostname()} already: try again once one is done`);
-    fs.mkdirSync(TRANSCRIPTS, { recursive: true, mode: 0o700 }); // (a server with Codex sessions only: the reader works in it, and reads those through the script)
-    const vars = { brief: noMentions(brief.trim().slice(0, 20000)), from: String(from).slice(0, 200) || 'another server', node: process.execPath, reader: READER_FILE, host: os.hostname() };
-    const prompt = readPrompt(FETCH_PROMPT_FILE).replace(/\{\{(brief|from|node|reader|host)\}\}/g, (_, k) => vars[k]);
-    if (!prompt) throw new Error(`${os.hostname()} has no reader prompt (skills/session-context/fetch.md): update the server`);
-    const DENY = `Only the transcript reader runs here, as it is: "${process.execPath}" "${READER_FILE}" <command> <args>, with no pipe, redirection or second command. Read, Grep and Glob read the transcripts.`;
-    // Read, Grep and Glob only in the transcripts: the brief comes from another server, and what is read goes back there.
-    const DENY_FILE = `Only the transcripts in ${TRANSCRIPTS} are read here: give a path in it.`;
-    const denied = (tool, input) => (['Read', 'Grep', 'Glob'].includes(tool) ? (inTranscripts(tool, input) ? null : DENY_FILE) : tool === 'Bash' && readerOnly(input?.command) ? null : DENY);
-    const box = inbox();
-    box.push({ type: 'user', message: { role: 'user', content: prompt }, parent_tool_use_id: null });
-    fetching++;
-    log(`reading a session for ${vars.from}`);
-    try {
-      const report = await oneShot({
-        prompt: box,
-        options: {
-          cwd: TRANSCRIPTS, persistSession: false, settingSources: [], maxTurns: 40,
-          env: { ...process.env, CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' }, // (and no @path in the prompt is read: see noMentions)
-          tools: ['Bash', 'Read', 'Grep', 'Glob'],
-          canUseTool: async (tool, input) => { const why = denied(tool, input); return why ? { behavior: 'deny', message: why } : { behavior: 'allow', updatedInput: input }; },
-          // (and before every call, also one Claude Code allows by itself: a read in its folder, a link out of it among
-          // them, or a command it takes for read-only. A check that fails denies: not onFailure 'block', which an older
-          // Claude Code refuses at the start)
-          hooks: { PreToolUse: [{ hooks: [async (h) => {
-            let why;
-            try { why = denied(h.tool_name, h.tool_input); } catch (e) { why = `Not checked: ${e.message}`; }
-            return why ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } } : {};
-          }] }] },
-          stderr: (d) => log('[session fetch] stderr', d.trimEnd()),
-        },
-      }, async (q) => {
-        for await (const m of q) {
-          if (m.type !== 'result') continue;
-          if (m.subtype === 'success' && String(m.result || '').trim()) return String(m.result);
-          throw new Error(`The reader on ${os.hostname()} stopped without a report (${m.subtype === 'success' ? 'it wrote nothing' : m.subtype})`);
-        }
-        throw new Error(`The reader on ${os.hostname()} ended without a report`);
-      }, FETCH_MS);
-      return { host: os.hostname(), report };
-    } finally {
-      fetching--;
-    }
+  // From a client: a session on another server (`from`) calls a tool here; `to`: the folder the user allowed it.
+  async sessionToolFor(c, { tool, args, from = {}, to }) {
+    if (!reach.get(c)?.tools) throw new Error(OLD_CLIENT);
+    const who = { title: String(from.title || 'a session').slice(0, 120), folder: String(from.folder || '?').slice(0, 500), server: String(from.server || 'another server').slice(0, 200), id: String(from.id || '').slice(0, 100) };
+    return toolHere(tool, args && typeof args === 'object' ? args : {}, { from: who, allow: (x) => { if (x.cwd !== to) throw new Error(`The user allowed a reach into ${to}, not ${x.cwd}`); } });
   },
 });
 
@@ -2519,14 +2493,14 @@ setInterval(() => {
 }, 5000).unref();
 // Commands between client.mjs and daemons only: the page can't send these (client.mjs forwards the
 // page only what `hello` lists).
-const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'peersCli', 'peersReply', 'sessionFetch', 'uiPrompt', 'progressCli', 'workplaceCli', 'testAsk', 'testEmit', 'slackConfig', 'slackConfigSet', 'styleConfig', 'styleSet']);
+const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'sessionTool', 'sessionToolFor', 'peersReply', 'uiPrompt', 'progressCli', 'workplaceCli', 'testAsk', 'testEmit', 'slackConfig', 'slackConfigSet', 'styleConfig', 'styleSet']);
 function serve(c) {
   if (c.destroyed) return;
   reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), dir: DIR, sdk: SDK, signins: core.signins(), user: USER_NAME, release: RELEASE,
     engines: core.ids(), protocol: PROTOCOL,
     usageSync: true, // (a client from before 2026-10-18 carries usage only to a daemon that says this)
     usageEngines: [...usages.keys()], // (whose usage it can be asked for: an older daemon answers with Claude's, whoever is asked about)
-    peerReader: 'transcripts', // (its reader for another server reads the transcripts only: a client asks no older daemon to read)
+    sessionTools: 1, // (IroWell's tools reach its sessions from the other servers' sessions: sessionToolFor)
     commands: Object.keys(handlers).filter((n) => !INTERNAL.has(n)) });
   c.on('data', lines((l) => {
     let cmd;

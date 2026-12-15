@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 // The code of server/ a release carries (package*.json: npm rewrites them)
-export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'usage.mjs',
+export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'usage.mjs', 'tools.mjs', 'history.mjs',
   'core/index.mjs', 'core/legacy.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs',
   'engines/forms.mjs',
   'engines/claude/cli.mjs', 'engines/claude/index.mjs', 'engines/claude/support.mjs', 'engines/claude/transcripts.mjs', 'engines/claude/translate.mjs', 'engines/claude/usage.mjs',
@@ -20,33 +20,36 @@ export function privateDir(dir) {
   if ((fs.statSync(dir).mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
 }
 
-// How long the user has to allow a session's read of another server (client/main.mjs allowPeer), and how long a
-// brief that is shown to them may be. (The asking session's Bash call waits 10 minutes in all: this, then the
-// reader's 8 minutes.)
-export const PEER_ALLOW_MS = 90e3;
+// How long the user has to allow a session's reach into another folder or server (client/main.mjs allowPeer), and how
+// long that is allowed after its last use.
+export const PEER_ALLOW_MS = 90e3, GRANT_MS = 4 * 3600e3;
+
+// A message one session sends another (IroWell's send_to_session): the text the engine is given, which says who sent it,
+// and the note it shows as (the page's bubble for another session's message). `from`: { title, folder, server, id }.
+const SM = 'session-message';
+const unclose = (t) => String(t).replace(new RegExp(`</(${SM}|from|body)>`, 'g'), '</ $1>'); // (no text can end its block early)
+export function sessionMessage(from, text) {
+  const who = `“${from.title}” in ${from.folder}${from.server ? ` on ${from.server}` : ''}${from.id ? ` (session ${from.id})` : ''}`;
+  return `<${SM}>\n<from>${unclose(who)}</from>\n<body>\n${noMentions(unclose(text))}\n</body>\n</${SM}>`;
+}
+export function sessionNotes(text) {
+  const out = [];
+  for (const m of String(text).matchAll(new RegExp(`<${SM}>\\s*<from>([^]*?)</from>\\s*<body>\\n?([^]*?)\\n?</body>\\s*</${SM}>`, 'g'))) {
+    const body = m[2].trim(), who = m[1].trim();
+    out.push({ source: 'session', from: (/^“([^”]*)”/.exec(who)?.[1] || who).slice(0, 80) || 'Another session', title: body.split('\n')[0].slice(0, 200), body: `${body}\n\n— from ${who}` });
+  }
+  return out;
+}
+export const isSessionMessage = (text) => String(text).trimStart().startsWith(`<${SM}>`);
 // A conversation gone cold: idle this long and with this much context, the next message has all of it written to the
 // API's cache again, and the page asks first.
 export const COLD_MS = 3600e3, COLD_TOKENS = 100_000;
 // What the page and a daemon say to each other, as a number: raised when a page could no longer work with a daemon of
 // before (2: Codex's sessions follow the engine contract; 3: every engine's do). A page shows an older daemon only its Update.
 export const PROTOCOL = 3;
-// The paths a Read, Grep or Glob call names: each is checked (some Claude Codes read a Grep's `file_path` as its `path`).
-export const toolPaths = (input) => ['file_path', 'path'].filter((k) => input?.[k] != null && input[k] !== '').map((k) => String(input[k]));
-// A path by its real path: links followed (one not there yet: by the real path of its nearest folder that is).
-export function realOrNearest(p) {
-  for (let at = p, rest = ''; ;) {
-    try { return path.join(fs.realpathSync(at), rest); } catch {}
-    const up = path.dirname(at);
-    if (up === at) return p;
-    rest = path.join(path.basename(at), rest);
-    at = up;
-  }
-}
 // Text from elsewhere, put in a user message to Claude: an @ that starts a word gets a zero-width space after it,
 // so Claude Code reads no `@path` in it as a file to attach (it does so before any permission check).
 export const noMentions = (text) => String(text).replace(/(^|\s)@/g, '$1@\u200b');
-// Whether path `a` is `b` or inside it.
-export const within = (a, b) => a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
 
 // What an editor or the OS leaves in a folder (Finder's .DS_Store, vim's swap files, emacs' backups and
 // locks, a half-written file): not part of skills/, so a fingerprint doesn't change with it.

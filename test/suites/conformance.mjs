@@ -23,7 +23,7 @@ const kit = () => ({
     text: 'Reply with just: all of it works', slow: 'Work for 60000', fail: 'Fail', given: 'What were you given?', thinking: 'Think, then say hello', tool: 'Run `ls`', subagent: 'Use an agent',
     notice: 'Show a notice', permission: 'Ask before rm', question: 'Ask me', task: 'Leave a server running',
   },
-  given: (text) => { const g = JSON.parse(text); return { instructions: g.instructions, skills: JSON.stringify(g.skills), notes: (g.notes || []).join('\n'), images: g.images.length }; },
+  given: (text) => { const g = JSON.parse(text); return { instructions: g.instructions, skills: JSON.stringify(g.skills), tools: g.tools?.name, notes: (g.notes || []).join('\n'), images: g.images.length }; },
   taskEnv: (id) => ({ FAKE_SESSION: id }),
   signIn: [{ method: 'browser' }, { answer: 'ok' }],
 });
@@ -52,7 +52,7 @@ for (const f of Object.keys(FEATURES).filter((x) => !FEATURES[x].required)) {
   const { unseen } = await conformance(codex, {
     home: path.join(folder(), 'engines', 'codex'), cwd, check, skill,
     words: 'all of it works', say: { text: 'Say all of it works', slow: 'stream-hold', fail: 'fail', given: 'given', thinking: 'think', tool: 'run', subagent: 'spawn', notice: 'retry', permission: 'approve', question: 'question', task: 'background' },
-    given: (text) => { const g = JSON.parse(text); return { instructions: g.instructions, skills: JSON.stringify(g.skills), notes: g.notes.join('\n'), images: g.images }; },
+    given: (text) => { const g = JSON.parse(text); return { instructions: g.instructions, skills: JSON.stringify(g.skills), tools: (g.tools || []).join(' '), notes: g.notes.join('\n'), images: g.images }; },
     taskEnv: (id) => ({ CODEX_THREAD_ID: id }),
     signIn: [{ method: 'key' }, { answer: 'sk-conformance' }],
   });
@@ -92,7 +92,7 @@ for (const f of Object.keys(FEATURES).filter((x) => !FEATURES[x].required)) {
     { home: folder(), log() {}, narrow() {}, event: (sid, e) => seen.push(e) }, (t) => wrong.push(t));
   check(wrong.length === 1 && /^odd: no such engine operation/.test(wrong[0]), 'an operation the contract does not have is reported');
   check(!('fork' in api) && !('odd' in api), 'and not offered');
-  const args = { sid: 's1', cwd: dir, instructions: '', skills: [] };
+  const args = { sid: 's1', cwd: dir, instructions: '', skills: [], tools: { name: 'irowell', command: 'true', args: [], env: {} } };
   const s = await api.start(args);
   const why = async (p) => { try { await p; return ''; } catch (e) { return e.message; } };
   check(/open already/.test(await why(api.start(args))), 'a session is opened once');

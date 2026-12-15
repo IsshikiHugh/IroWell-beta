@@ -1,119 +1,133 @@
-// A session on one server reads a session on another, through the client (skills/session-context/peers.mjs →
-// this daemon → the client → the other server's daemon, whose reader reads the transcript there and reports).
-// No model calls: the fake Claude plays the reader (peers.fake.mjs); the other server is a fake ssh host.
-import { REPO, PORT, check, until, finish, startClient, eventStream, fakeHost, killDaemon, outDir, cleanEnv, daemonAsk } from '../lib.mjs';
-import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import http from 'node:http';
+// IroWell's tools (server/tools.mjs): a session lists, reads and sends a message to the user's other sessions, in its
+// own folder, in another folder (the user allows it first, in the page, for a while), and on another server through
+// the client. On the fake engine, which calls the tools as a model would ("Use read_session {…}"); the other server is a
+// fake ssh host.
+import { PORT, check, until, wait, finish, startClient, eventStream, fakeHost, killDaemon, onFakes, workDir, daemonAsk } from '../lib.mjs';
 import path from 'node:path';
 
-// peerbox keeps its transcripts apart from this machine's: one session there, about ZEBRA.
-const PEER_CC = path.join(outDir(), 'peerbox-claude');
-fs.rmSync(PEER_CC, { recursive: true, force: true });
-fs.mkdirSync(path.join(PEER_CC, 'projects', '-x-proj'), { recursive: true });
-const SID = '4f1e9a2b-7c3d-4e8f-9a1b-2c3d4e5f6a7b';
-fs.writeFileSync(path.join(PEER_CC, 'projects', '-x-proj', `${SID}.jsonl`), [
-  { type: 'user', message: { role: 'user', content: 'Train the ZEBRA model' }, cwd: '/x/proj', timestamp: new Date(Date.now() - 600e3).toISOString(), sessionId: SID, entrypoint: 'cli', uuid: 'u1' },
-  { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Final loss 0.0421' }] }, timestamp: new Date().toISOString(), uuid: 'a1', parentUuid: 'u1' },
-].map((e) => JSON.stringify(e)).join('\n') + '\n');
-const { dir: RDIR, env } = fakeHost('peerbox', { shellEnv: { CLAUDE_CONFIG_DIR: PEER_CC }, extra: { IRO_NO_USAGE_RECORD: '1' } });
-const TOUCH = path.join(outDir(), 'peers-touched');
-fs.rmSync(TOUCH, { force: true });
-// A file on peerbox outside its transcripts: the reader may not read it (the brief comes from another server).
-const OUTSIDE = path.join(outDir(), 'peers-outside.txt');
-fs.writeFileSync(OUTSIDE, 'OUTSIDE-SECRET\n');
+onFakes();
+const GRANT_MS = 6000;
+const HERE = workDir('peers-here'), THERE = workDir('peers-there'), FAR = workDir('peers-far');
+const { dir: RDIR, env } = fakeHost('peerbox', { extra: { IRO_NO_USAGE_RECORD: '1', IRO_PEER_DENIED_MS: '1500', IRO_GRANT_MS: String(GRANT_MS) } });
 
-// The skill's script, run on this machine as a session's Bash would (the brief on stdin).
-const script = (args, input = '') => new Promise((resolve) => {
-  const p = spawn(process.execPath, [path.join(REPO, 'skills', 'session-context', 'peers.mjs'), ...args], { env: cleanEnv() });
-  let out = '';
-  p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d));
-  p.on('close', (code) => resolve({ code, out }));
-  p.stdin.end(input);
-});
-
-const { client, token, cmd } = await startClient(PORT, { env: { ...env, IRO_PEER_DENIED_MS: '1500' } });
+const { client, token, req } = await startClient(PORT, { env });
+// (to this machine's daemon, whichever server was picked last)
+const cmd = (body) => req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token, 'x-target': 'local' }, body: JSON.stringify(body) }).then((r) => JSON.parse(r.body));
 try {
-  const st = eventStream(PORT, token);
-  // The page is asked to allow each read (client/main.mjs, allowPeer): this answers the next one, as the user would.
+  const st = eventStream(PORT, token, cmd);
+  await until(() => st.up, 30000, 'this machine is connected');
+  // The page is asked to allow a reach (client/main.mjs, allowPeer): this answers the next one, as the user would.
   const asked = () => st.msgs.filter((m) => m.type === 'peerAllow');
   const answer = async (allow) => {
     const n = asked().length;
-    await until(() => asked().length > n, 20000, 'the page is asked to allow the read');
+    await until(() => asked().length > n, 20000, 'the page is asked to allow it');
     const m = asked().at(-1);
     await cmd({ type: 'peerAllow', id: m.id, allow });
     return m;
   };
-  await until(() => st.up, 30000, 'this machine is connected');
-  // ---- before the client is connected to peerbox ----
-  const before = await script(['ask', 'peerbox'], 'Target: the ZEBRA session\n');
-  check(before.code === 1 && /not connected to "peerbox"/.test(before.out), `a server the client is not connected to is named as such (${before.out.trim()})`);
+  // A session of the fake engine, its first turn over: its sid and native id.
+  const open = async (cwd, text) => {
+    const { data } = await cmd({ type: 'new', engine: 'fake-a', cwd, text });
+    await until(() => st.results(data.sid).length && st.claudeId(data.sid), 10000, `the session in ${path.basename(cwd)} answered`);
+    return { sid: data.sid, id: st.claudeId(data.sid) };
+  };
+  // One of IroWell's tools, called by session `sid`: what it said.
+  const ends = (sid) => st.tools(sid, (ev) => ev.phase === 'end' && ev.tool === 'mcp');
+  const use = async (sid, tool, args = {}) => {
+    const n = ends(sid).length, turns = st.results(sid).length;
+    await cmd({ type: 'send', sid, text: `Use ${tool} ${JSON.stringify(args)}` });
+    await until(() => ends(sid).length > n && st.results(sid).length > turns, 30000, `${tool} answers`);
+    const ev = ends(sid).at(-1).ev;
+    return { out: ev.output || '', failed: !!ev.failed, name: ev.name };
+  };
 
-  // a tab may only ask for a server the client was given: never one it was not
-  const stray = await new Promise((resolve) => http.get({ host: '127.0.0.1', port: PORT, path: `/events?t=${token}&target=ssh:peerbox` }, (r) => { resolve(r.statusCode); r.resume(); }).on('error', () => resolve(0)));
-  check(stray === 400, `a tab's ?server= of a host never picked does not make the client connect there (${stray})`);
-  // the picker connects the client to it, and a tab on it holds it
-  check((await cmd({ type: 'connect', target: 'ssh:peerbox' })).error == null, 'the picker connects to peerbox');
-  let up = false;
-  const peer = http.get({ host: '127.0.0.1', port: PORT, path: `/events?t=${token}&target=ssh:peerbox` }, (r) => r.on('data', (d) => { if (/"type":"transport","up":true/.test(String(d))) up = true; }));
-  peer.on('error', () => {});
-  await until(() => up, 30000, 'peerbox is connected');
+  const B = await open(THERE, 'Reply with just: ZEBRA loss 0.0421');
+  const A = await open(HERE, 'Reply with just: ready');
+  const A2 = await open(HERE, 'Reply with just: GIRAFFE in the same folder');
 
-  const list = await script([]);
-  check(list.code === 0 && /^local +this server +\(the user's computer: /m.test(list.out) && /^peerbox +connected$/m.test(list.out), `the script lists the servers the client is connected to (${list.out.trim().replace(/\n/g, ' | ')})`);
+  // ---- on this server ----
+  const list = await use(A.sid, 'list_sessions');
+  check(list.name === 'irowell: list_sessions' && list.out.includes(B.id) && list.out.includes(THERE) && new RegExp(`${A.id} .*\\n.*← this session`).test(list.out),
+    `the session lists the sessions here, itself marked (${list.out.replace(/\n/g, ' | ').slice(0, 300)})`);
+  const found = await use(A.sid, 'list_sessions', { query: 'peers-there' });
+  check(found.out.includes(B.id) && !found.out.includes(A.id), 'and finds one by its folder');
+  // its own folder: not asked
+  const same = await use(A.sid, 'read_session', { session: A2.id.slice(0, 8) });
+  check(!asked().length && /GIRAFFE in the same folder/.test(same.out) && same.out.startsWith(`${A2.id} · `), `a session in its own folder is read without asking, by the start of its id (${same.out.slice(0, 200)})`);
+  const self = await use(A.sid, 'read_session', { session: A.id });
+  check(self.failed && /this session itself/.test(self.out), `not itself (${self.out})`);
+  const none = await use(A.sid, 'read_session', { session: 'ffffffff' });
+  check(none.failed && /No session here has an id that starts with "ffffffff"/.test(none.out), `an id nobody has is said to be (${none.out})`);
 
-  // ---- a session here asks for the ZEBRA session on peerbox ----
-  // the user says no: nothing is read
+  // another folder: the user is asked; no, then (a while later) yes
   const no = answer(false);
-  const denied = await script(['ask', 'peerbox'], 'Target: the ZEBRA session\nWhat to fetch: its final loss\n');
-  const noAsk = await no;
-  check(noAsk.from === 'local' && noAsk.to === 'peerbox' && /ZEBRA/.test(noAsk.brief), `the page is shown who asks, which server, and the brief (${JSON.stringify(noAsk).slice(0, 160)})`);
-  check(denied.code === 1 && /did not allow reading sessions on peerbox/.test(denied.out), `a read the user does not allow is not made (${denied.out.trim()})`);
-  const again = await script(['ask', 'peerbox'], 'Target: x\n');
-  check(again.code === 1 && /did not allow the last read/.test(again.out), `and the next read from that server, at once, is not asked (${again.out.trim()})`);
-  await new Promise((r) => setTimeout(r, 1600));
-  // the user allows it
-  const t0 = Date.now();
+  const denied = await use(A.sid, 'read_session', { session: B.id });
+  const q = await no;
+  check(q.from.server === 'local' && q.from.folder === HERE && q.to.folder === THERE && q.to.server === 'local' && /^read “/.test(q.what) && q.ms === GRANT_MS,
+    `the page is shown which folder reaches into which, and what it wants (${JSON.stringify(q).slice(0, 240)})`);
+  check(denied.failed && /did not allow this session to reach into/.test(denied.out), `what the user does not allow is not done (${denied.out})`);
+  const again = await use(A.sid, 'read_session', { session: B.id });
+  check(again.failed && /did not allow this folder's last reach/.test(again.out) && asked().length === 1, `and the next one, at once, is not asked (${again.out})`);
+  await wait(1600);
   const yes = answer(true);
-  const r = await script(['ask', 'peerbox'], `Target: the ZEBRA session\nWhat to fetch: its final loss\nTouch: ${TOUCH}\nOutside: ${OUTSIDE}\n`);
+  const read = await use(A.sid, 'read_session', { session: B.id });
   await yes;
+  check(!read.failed && /#1 .*Reply with just: ZEBRA loss 0\.0421\n +→ ZEBRA loss 0\.0421/.test(read.out), `allowed, the outline comes back (${read.out.slice(0, 300)})`);
   check(st.msgs.some((m) => m.type === 'peerAllowDone'), 'once answered, the other tabs are told (their dialogs close)');
-  const out = r.out;
-  check(r.code === 0 && out.startsWith(`Report from the reader on peerbox (${os.hostname()}):`), `the reader's report comes back (${Date.now() - t0} ms; ${out.slice(0, 200)})`);
-  check(out.includes(`REPORT for a session on ${os.hostname()} (the user's computer)`), 'the reader is told which server asks');
-  check(/list: #1 +USER: Train the ZEBRA model\n#1 +ASSISTANT: Final loss 0\.0421/.test(out), `it read peerbox's transcript with the reader, a quoted | and all (${/list: .*/.exec(out)?.[0]})`);
-  check(/outside: Only the transcripts in .* are read here/.test(out) && !out.includes('OUTSIDE-SECRET'), `nor a file outside the transcripts (${/outside: .*/.exec(out)?.[0]})`);
-  check(/redirect: Only the transcript reader runs here/.test(out) && /touch: Only the transcript reader runs here/.test(out) && !fs.existsSync(TOUCH),
-    'it may not redirect the reader\'s output, nor run anything else: nothing was written');
+  const turns = await use(A.sid, 'read_session', { session: B.id, view: 'turns', last: 1, tools: 'none' });
+  const hits = await use(A.sid, 'read_session', { session: B.id, view: 'grep', pattern: 'zebra' });
+  check(asked().length === 2 && /## Turn 1 .*\n\nUSER: Reply with just: ZEBRA[^]*ASSISTANT: ZEBRA loss 0\.0421/.test(turns.out) && /^#1 +ASSISTANT: ZEBRA loss/m.test(hits.out),
+    `then it reads on without asking: turns in full, and grep (${hits.out.split('\n').slice(2).join(' | ')})`);
 
-  // ---- what cannot be asked ----
-  const long = await script(['ask', 'peerbox'], 'Target: x\n' + 'y'.repeat(2000) + '\n');
-  check(long.code === 1 && /keep it under 1500/.test(long.out) && asked().length === 2, `a brief longer than the user is shown is refused, before asking them (${long.out.trim().slice(0, 120)})`);
-  // a server with no Claude sessions (Codex ones only): its reader works in an empty transcripts folder, never the home folder
-  fs.renameSync(path.join(PEER_CC, 'projects'), path.join(PEER_CC, 'projects-away'));
-  const nothing = answer(true);
-  const noneThere = await script(['ask', 'peerbox'], 'Target: x\n');
-  await nothing;
-  const made = fs.existsSync(path.join(PEER_CC, 'projects'));
-  fs.rmSync(path.join(PEER_CC, 'projects'), { recursive: true, force: true });
-  fs.renameSync(path.join(PEER_CC, 'projects-away'), path.join(PEER_CC, 'projects'));
-  check(made && noneThere.code === 0 && /REPORT for a session/.test(noneThere.out), `a server with no Claude sessions is still read, in a transcripts folder made for it (${noneThere.out.trim().slice(0, 120)})`);
-  // a client from before the user was asked: the server reads nothing for it
-  const old = await daemonAsk(RDIR, { type: 'sessionFetch', brief: 'Target: x', from: 'elsewhere' });
-  check(/older than the server/.test(old?.error), `a client that does not ask the user first is refused (${old?.error})`);
-  const self = await script(['ask', 'local'], 'Target: x\n');
-  check(self.code === 1 && /is the server this session runs on/.test(self.out), `this server itself is read here, not through the client (${self.out.trim()})`);
-  const none = await script(['ask', 'nosuch'], 'Target: x\n');
-  check(none.code === 1 && /not connected to "nosuch" \(its other servers: peerbox\)/.test(none.out), `an unknown server is refused, with the ones there are (${none.out.trim()})`);
-  const empty = await script(['ask', 'peerbox'], '  \n');
-  check(empty.code === 1 && /brief is empty/.test(empty.out), `an empty brief is refused (${empty.out.trim()})`);
+  // a message to it: a turn of its own there, shown as from this session
+  const turnsB = st.results(B.sid).length;
+  const sent = await use(A.sid, 'send_to_session', { session: B.id, text: 'What was the loss?\nSay it in a line.' });
+  await until(() => st.results(B.sid).length > turnsB, 10000, 'the other session answers');
+  const note = st.of(B.sid).find((e) => e.kind === 'notify');
+  check(!sent.failed && /^Sent to “/.test(sent.out) && note?.source === 'session' && note.title === 'What was the loss?' && /^What was the loss\?\nSay it in a line\.\n\n— from “/.test(note.body) && asked().length === 2,
+    `send_to_session runs a turn there, headed by the message from this session (${sent.out}; ${JSON.stringify(note).slice(0, 200)})`);
+  const back = await use(A.sid, 'read_session', { session: B.id });
+  check(/#2 .*ANOTHER SESSION \(.*\): What was the loss\?\n +→ OK/.test(back.out), `and reading it again shows the message and its answer (${back.out.split('\n').slice(-2).join(' | ')})`);
 
-  // ---- no client: the script says so ----
-  peer.destroy();
+  // the leave lapses GRANT_MS after it was last used
+  await wait(GRANT_MS + 500);
+  const later = answer(true);
+  await use(A.sid, 'read_session', { session: B.id });
+  check((await later).to.folder === THERE, 'once unused for a while, it is asked again');
+
+  // ---- on another server, through the client ----
+  check((await cmd({ type: 'connect', target: 'ssh:peerbox' })).error == null, 'the picker connects to peerbox');
+  await until(async () => (await daemonAsk(RDIR, { type: 'ping' }))?.hello, 30000, 'peerbox runs');
+  const far = await daemonAsk(RDIR, { type: 'new', engine: 'fake-a', cwd: FAR, text: 'Reply with just: OKAPI on peerbox' }, 10000);
+  check(far?.data?.sid, `a session runs on peerbox (${far?.error || ''})`);
+  let farId;
+  await until(async () => { const r = await use(A.sid, 'list_sessions', { server: 'peerbox' }); farId = /^([0-9a-f-]{36}) /m.exec(r.out)?.[1]; return farId; }, 20000, 'peerbox lists its session');
+  const servers = await use(A.sid, 'list_servers');
+  check(/^local +this server/m.test(servers.out) && /^peerbox +connected$/m.test(servers.out), `the servers are listed (${servers.out.replace(/\n/g, ' | ')})`);
+  const before = asked().length;
+  const farYes = answer(true);
+  const farRead = await use(A.sid, 'read_session', { server: 'peerbox', session: farId.slice(0, 8) });
+  const fq = await farYes;
+  check(asked().length === before + 1 && fq.to.server === 'peerbox' && fq.to.folder === FAR && /OKAPI on peerbox/.test(farRead.out) && /on [^ ]+ · Fake A/.test(farRead.out),
+    `a session on peerbox is read once the user allows it (${farRead.out.slice(0, 200)})`);
+  const farSent = await use(A.sid, 'send_to_session', { server: 'peerbox', session: farId, text: 'Hello from here' });
+  await until(async () => /ANOTHER SESSION .*Hello from here\n +→ OK/.test((await use(A.sid, 'read_session', { server: 'peerbox', session: farId })).out), 15000, 'the session on peerbox answers the message');
+  check(!farSent.failed && asked().length === before + 1, `and sent a message, which it answers, without asking again (${farSent.out})`);
+  const nosuch = await use(A.sid, 'read_session', { server: 'nosuch', session: farId });
+  check(nosuch.failed && /not connected to "nosuch" \(its other servers: peerbox\)/.test(nosuch.out), `an unknown server is refused, with the ones there are (${nosuch.out})`);
+  // only a client of now carries a call to a server, with the folder the user allowed
+  const old = await daemonAsk(RDIR, { type: 'sessionToolFor', tool: 'read_session', args: { session: farId }, to: FAR });
+  check(/older than the server/.test(old?.error), `a connection that is no such client is refused (${old?.error})`);
+  const elsewhere = await daemonAsk(RDIR, { type: 'sessionToolFor', tool: 'read_session', args: { session: farId }, to: HERE }, 8000, { tools: true });
+  check(/allowed a reach into .*, not /.test(elsewhere?.error), `nor into a folder the user didn't allow (${elsewhere?.error})`);
+
+  // ---- no client: what needs the user says so ----
   st.req.destroy();
   client.kill();
-  await until(async () => /No IroWell client/.test((await script(['ask', 'peerbox'], 'Target: x\n')).out), 15000, 'with no client connected the script says the other servers are out of reach');
+  await wait(1000);
+  const alone = await daemonAsk(process.env.IRO_DIR, { type: 'sessionTool', sid: A.sid, tool: 'read_session', args: { session: B.id } }, 10000);
+  const mine = await daemonAsk(process.env.IRO_DIR, { type: 'sessionTool', sid: A.sid, tool: 'read_session', args: { session: A2.id } }, 10000);
+  check(/No IroWell client is connected/.test(alone?.error) && /GIRAFFE/.test(mine?.data?.text), `with no client, another folder is out of reach, its own folder not (${alone?.error})`);
 } finally {
   client.kill();
   killDaemon(RDIR);

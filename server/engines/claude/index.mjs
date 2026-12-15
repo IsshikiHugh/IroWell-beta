@@ -41,7 +41,7 @@ function modelsOf(raw, cwd) {
 const accessIn = (cwd) => ({ groups: [{ id: 'mode', label: 'Permissions', options: MODES }], default: { mode: defaultMode(cwd || os.homedir()) } });
 
 // What a CLI of a conversation is started with, besides the conversation: Claude Code's own system prompt with
-// IroWell's after it, IroWell's skills (the plugins they are in), the permission mode from the settings (the SDK would
+// IroWell's after it, IroWell's skills (the plugins they are in) and tools (an MCP server of its own), the permission mode from the settings (the SDK would
 // force "default"), Stop sparing background tasks (they are stopped one by one), and Bypass permissions allowed.
 // A side question's CLI is started with the same: the API's cache of the conversation only serves a request that
 // begins exactly alike.
@@ -54,7 +54,9 @@ function baseOptions(a, { model, effort, mode } = {}) {
     // A comment sent to Claude on an artifact is first checked against the permission to reply. In auto mode that
     // check asks the classifier, which a headless CLI reports as unavailable, and the comment is then dropped without
     // a word: allowing the tool by rule lets the comment start a turn, as in the terminal.
-    allowedTools: ['ArtifactComments'],
+    // IroWell's tools ask the user themselves where they must: they run without Claude Code asking too.
+    allowedTools: ['ArtifactComments', `mcp__${a.tools.name}`],
+    mcpServers: { [a.tools.name]: { type: 'stdio', command: a.tools.command, args: a.tools.args, env: a.tools.env } },
     // Not offered here, for any engine: plan mode, and the engine's own to-do list.
     disallowedTools: ['EnterPlanMode', 'ExitPlanMode', 'TodoWrite', 'TaskCreate', 'TaskGet', 'TaskUpdate', 'TaskList'],
     // (the Artifact tools and forked subagents, which a headless CLI leaves out, unless the environment says otherwise)

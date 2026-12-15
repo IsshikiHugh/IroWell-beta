@@ -171,7 +171,7 @@ function onControl(request_id, r) {
       return reply(request_id, { commands: COMMANDS, agents: [{ name: 'general-purpose', description: 'General-purpose agent' }], output_style: 'default',
         available_output_styles: ['default', 'Explanatory', 'Learning'], models: MODELS,
         account: { email: 'test@example.com', organization: 'Test', subscriptionType: 'Claude Max', apiProvider: 'firstParty' },
-        pending_permission_requests: [], pending_user_dialog_requests: [], ...script.init });
+        pending_permission_requests: [], pending_user_dialog_requests: [], ...(r.mcpServers ? { mcp_servers_applied: true } : {}), ...script.init }); // (the SDK sends the session's own MCP servers here: IroWell's tools)
     case 'interrupt': interrupt(); return reply(request_id, {});
     case 'set_model': S.model = r.model || 'default'; return reply(request_id, { model: S.model });
     case 'set_permission_mode':

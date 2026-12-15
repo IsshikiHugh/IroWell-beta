@@ -56,6 +56,7 @@ None.
 | `session.start` | Start a conversation, with IroWell’s system prompt (message format, output style) and skills | ✓ | ✓ | not an engine |
 | `session.resume` | Continue one by its native id, with the same | ✓ | ✓ | not an engine |
 | `session.stop` | End one | ✓ | ✓ | not an engine |
+| `session.tools` | IroWell’s own tools (the user’s other sessions: list, read, send to), as an MCP server the model can call without asking | ✓ | ✓ | not an engine |
 | `turn.send` | Send a text, with what IroWell has to tell the engine (your change to the progress list…), and get a turn | ✓ | ✓ | not an engine |
 | `turn.interrupt` | Stop the running turn (ending the process is allowed) | ✓ | ✓ | not an engine |
 | `item.text` | The reply’s text (in one piece is enough) | ✓ | ✓ | not an engine |

@@ -1,10 +1,8 @@
-// A Codex session read from elsewhere: by the session-context skill, through the daemon, and forwarded to Slack, where its
+// A Codex session read from elsewhere: by IroWell's tools, through the daemon, and forwarded to Slack, where its
 // question is answered. And the daemon's level of Codex's limits. No model calls.
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import { check, cleanEnv, finish, REPO, tempDaemon, until, workDir } from '../lib.mjs';
+import { check, finish, REPO, tempDaemon, until, workDir } from '../lib.mjs';
 import { fakeSlack } from '../fakeslack.mjs';
 
 const work = workDir('codex-context');
@@ -26,10 +24,11 @@ try {
   const evs = type => events('ev').filter(e => e.ev.type === type && !e.past).map(e => e.ev);
   await until(() => evs('turn.end').length === 1, 5000, 'first Codex turn');
   const cid = daemon.evs.find(e => e.sid === sid && e.nativeSessionId)?.nativeSessionId;
-  const { stdout } = await promisify(execFile)(process.execPath,
-    [path.join(REPO, 'skills/session-context/sessions.mjs'), 'show', cid, '--last', '1'],
-    { env: cleanEnv({ IRO_DIR: daemon.dir }) });
-  check(stdout.includes('context fixture') && stdout.includes('Answer: context fixture'), 'session reader fetches native Codex history through the daemon');
+  // (another session in the same folder reads it with IroWell's tools: as the tools' process asks the daemon)
+  const { sid: other } = await ask('new', { engine: 'codex', cwd: work, text: 'another' });
+  await until(() => daemon.evs.some(e => e.sid === other && e.kind === 'ev' && e.ev.type === 'turn.end'), 5000, 'the second Codex turn');
+  const { text } = await ask('sessionTool', { sid: other, tool: 'read_session', args: { session: cid, view: 'turns', last: 1 } });
+  check(text.includes('USER: context fixture') && text.includes('ASSISTANT: Answer: context fixture'), `IroWell's tools read a Codex conversation (${text.slice(0, 160)})`);
   const user = 'U0USER0001';
   await ask('slackSet', { appToken: 'xapp-1-A0TEST-1234567890-abcdef', botToken: 'xoxb-1234567890-abcdefghij', userId: user });
   const forward = await ask('forwardStart', { sid });

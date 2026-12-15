@@ -96,7 +96,7 @@ const SAYS = {
   // (what the model is given besides the message)
   given(t, turn, p) {
     const skills = roots.flatMap((r) => { try { return fs.readdirSync(r).map((n) => path.join(r, n, 'SKILL.md')).filter((f) => fs.existsSync(f)); } catch { return []; } });
-    reply(t.id, JSON.stringify({ instructions: t.instructions, skills, notes: Object.values(p.additionalContext || {}).map((x) => x.value), images: p.input.filter((x) => x.type === 'localImage' && fs.existsSync(x.path)).length }));
+    reply(t.id, JSON.stringify({ instructions: t.instructions, skills, tools: t.tools, notes: Object.values(p.additionalContext || {}).map((x) => x.value), images: p.input.filter((x) => x.type === 'localImage' && fs.existsSync(x.path)).length }));
   },
   think(t, turn) {
     const item = { id: `${turn.id}-thought`, type: 'reasoning', summary: [], content: [] };
@@ -248,6 +248,7 @@ const ANSWERS = {
     const t = read(p.threadId);
     loaded.add(t.id);
     t.instructions = p.developerInstructions;
+    t.tools = Object.keys(p.config || {}).filter((k) => k.startsWith('mcp_servers.')).map((k) => k.slice('mcp_servers.'.length));
     save(t);
     if (t.usage) setTimeout(() => notify('thread/tokenUsage/updated', { threadId: t.id, turnId: t.turns.at(-1).id, tokenUsage: { last: t.usage, total: t.usage, modelContextWindow: 400000 } }));
     return response(t);
@@ -304,7 +305,7 @@ const ANSWERS = {
 function opened(p, source) {
   let turns = source?.turns || [];
   if (p.lastTurnId) turns = turns.slice(0, turns.findIndex((t) => t.id === p.lastTurnId) + 1);
-  const t = { id: randomUUID(), sessionId: source?.sessionId || 'tree-id', cwd: p.cwd, historyMode: 'paginated', preview: 'Fixture conversation', name: null, createdAt: Date.now() / 1000, updatedAt: Date.now() / 1000, status: { type: 'idle' }, turns, instructions: p.developerInstructions, ...(p.ephemeral ? { ephemeral: true } : {}), ...(p.approvalPolicy ? { policy: p.approvalPolicy } : {}) };
+  const t = { id: randomUUID(), sessionId: source?.sessionId || 'tree-id', cwd: p.cwd, historyMode: 'paginated', preview: 'Fixture conversation', name: null, createdAt: Date.now() / 1000, updatedAt: Date.now() / 1000, status: { type: 'idle' }, turns, instructions: p.developerInstructions, tools: Object.keys(p.config || {}).filter((k) => k.startsWith('mcp_servers.')).map((k) => k.slice('mcp_servers.'.length)), ...(p.ephemeral ? { ephemeral: true } : {}), ...(p.approvalPolicy ? { policy: p.approvalPolicy } : {}) };
   save(t);
   loaded.add(t.id);
   return !p.permissions && is('sandbox-only') ? { ...response(t), activePermissionProfile: undefined, sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: true } } : response(t);

@@ -40,7 +40,7 @@ try {
   const skill = (await engine.commands({ cwd: root })).commands.find((c) => c.name === 'iro-fixture');
   assert.equal(skill?.path, fs.realpathSync(path.join(skillDir, 'SKILL.md')), 'skills/list finds a newly created enabled skill');
 
-  const run = await engine.start({ sid: 's1', cwd: root, instructions: 'Test instructions.', skills: [], settings: { access: { profile: 'auto-review' } } });
+  const run = await engine.start({ sid: 's1', cwd: root, instructions: 'Test instructions.', skills: [], tools: { name: 'irowell', command: process.execPath, args: [path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'server', 'tools.mjs')], env: {} }, settings: { access: { profile: 'auto-review' } } });
   await run.stop();
   assert(!wrong.length, `breaks the contract: ${wrong.join('; ')}`);
   console.log('PASS pinned schema, runtime, models, permissions, account, MCP, skills, start and stop (no model calls)');

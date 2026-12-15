@@ -22,6 +22,8 @@ const MAX_TEXT = 20000; // (of one tool's output or diff: the log is replayed on
 const clip = (t, n = MAX_TEXT) => (typeof t === 'string' && t.length > n ? `${t.slice(0, n)}\n… (${t.length - n} more chars)` : t);
 const IMAGE = /^image\/(png|jpeg|gif|webp)$/;
 const OBJ = '\uFFFC'; // (where an image stands in a message's text)
+// (what goes with a report that a background job ended; one of another kind says what it is itself)
+const ENDED = 'This message was not written by the user: IroWell reports that something this session left running in the background has ended. Go on from it as the work needs; with nothing to do, say so in a line.';
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 // What the page may ask of an engine itself, by the contract's names; the rest IroWell asks for it.
 const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' && !['start', 'resume', 'fork', 'agent', 'ownerOf', 'history', 'read', 'rename'].includes(name)).map(([name]) => name);
@@ -31,6 +33,7 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //   resetEvents(sid, seqs)                        takes events out of the log
 //   resolveDir, addFolder, saveMedia, shownOf, workOf
 //   instructions(), skills()                      what every conversation is told, IroWell's skills
+//   toolsOf(sid)                                  IroWell's tools for that session (the contract's TOOLS_SERVER)
 //   turnNotes(s)                                  [text] to go with a message (the user's changes to the progress list…)
 //   toolRan(s, item)                              what there is to say about a tool that ran ('' for nothing)
 //   suggests()                                    whether anyone wants a guess at the next message
@@ -39,7 +42,7 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //   notesOf(text)                                 the notes of a report that IroWell sent as a message ([]: it is the user's)
 //   defaultsOf(engine)                            what its new sessions start with here (Settings): for one reopened that chose nothing
 export function createCore({ dir, hostName = '', engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, signinMs = 15000, onAccount = () => {}, resetEvents, resolveDir, addFolder = () => {},
-  saveMedia = () => ({}), shownOf = () => undefined, workOf = () => null, instructions = () => '', skills = () => [], turnNotes = () => [], toolRan = () => '', suggests = () => false,
+  saveMedia = () => ({}), shownOf = () => undefined, workOf = () => null, instructions = () => '', skills = () => [], toolsOf = () => null, turnNotes = () => [], toolRan = () => '', suggests = () => false,
   procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [], defaultsOf = () => null }) {
   const declared = new Map(engines.map((e) => [e.id, e]));
   const running = new Map(); // engine id -> its operations
@@ -236,7 +239,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     s.done = new Promise((resolve) => { s.finished = resolve; });
     sessions.set(sid, s);
     try {
-      s.run = await engine[op]({ sid, cwd, instructions: instructions(), skills: skills(), ...(Object.keys(choice).length ? { settings: choice } : {}), ...(args.env ? { env: args.env } : {}),
+      s.run = await engine[op]({ sid, cwd, instructions: instructions(), skills: skills(), tools: toolsOf(sid), ...(Object.keys(choice).length ? { settings: choice } : {}), ...(args.env ? { env: args.env } : {}),
         ...(args.id ? { id: args.id } : {}), ...(args.at ? { at: args.at } : {}) });
     } catch (e) { sessions.delete(sid); s.finished(); throw e; }
     addFolder(cwd);
@@ -364,7 +367,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       if (!reports) showQueue(s);
       if (compact) await s.run.compact({ text: m.text.trim().slice('/compact'.length).trim() || undefined });
       else {
-        const notes = [...turnNotes(s), ...s.notes.splice(0), ...(reports ? ['This message was not written by the user: IroWell reports that something this session left running in the background has ended. Go on from it as the work needs; with nothing to do, say so in a line.'] : [])];
+        const notes = [...turnNotes(s), ...s.notes.splice(0), ...new Set((reports || []).map((r) => r.note || ENDED))];
         const { model, effort } = missing(s, 'model.switch') ? {} : s.choice;
         // (the images placed in the text last, in their order: the contract's k last images stand at the text's k marks)
         const images = [...m.images.filter((im) => !im.placed), ...m.images.filter((im) => im.placed)].map((im) => ({ type: im.media_type, data: im.data }));
@@ -640,6 +643,52 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       return null;
     },
     report(s) { s.reportsHeld = false; void drain(s); },
+    // ---- the conversations here, for IroWell's tools (daemon.mjs: sessionTool) ----
+    // Every engine's past conversations ({ engine, id, title, cwd, at, inUse, open: the session that runs it here }), the
+    // newest first. (`query`: of the id, folder or title)
+    async conversations({ query = '', limit = 400 } = {}) {
+      const q = String(query).toLowerCase(), out = [];
+      for (const [engine, e] of declared) {
+        if (e.supports.history !== true) continue;
+        let list = [];
+        try { list = (await api(engine).history({ limit: 400 })).sessions; } catch (err) { log(`[${engine}] its conversations: ${err.message}`); continue; }
+        for (const x of list) out.push({ engine, ...x });
+      }
+      // (one that runs here and is too new for its engine's list yet)
+      for (const s of own()) if (s.nativeSessionId && !s.closed && !out.some((x) => x.engine === s.engine && x.id === s.nativeSessionId)) out.push({ engine: s.engine, id: s.nativeSessionId, title: s.title, cwd: s.cwd, at: s.lastMsgAt || s.created });
+      for (const x of out) { const s = own().find((y) => y.engine === x.engine && y.nativeSessionId === x.id && !y.closed); if (s) Object.assign(x, { open: s, title: s.named ? s.title : x.title || s.title }); }
+      return out.filter((x) => !q || [x.id, x.cwd, x.title].some((v) => String(v || '').toLowerCase().includes(q))).sort((a, b) => b.at - a.at).slice(0, limit);
+    },
+    // The conversation an id (or its start) names: one of conversations(), or it throws.
+    async find(prefix) {
+      const p = String(prefix || '').trim();
+      if (p.length < 4) throw new Error('Give a session’s id, or at least its first 8 characters (list_sessions shows them)');
+      const hits = (await this.conversations()).filter((x) => x.id.startsWith(p));
+      if (hits.length > 1 && !hits.some((x) => x.id === p)) throw new Error(`"${p}" is the start of ${hits.length} sessions’ ids: ${hits.map((x) => x.id).join(', ')}`);
+      if (!hits.length) throw new Error(`No session here has an id that starts with "${p}"`);
+      return hits.find((x) => x.id === p) || hits[0];
+    },
+    // Its events (the contract's `read`).
+    async read(x) {
+      if (missing({ engine: x.engine, id: null }, 'history')) throw new Error(`${declared.get(x.engine).label} can’t read its conversations`);
+      return (await api(x.engine).read({ id: x.id, cwd: x.cwd })).events;
+    },
+    // A report to that conversation (`{ text, note }`: the message, and what the engine is told it is), as a turn of its
+    // own once it is free: opened here first if it isn't. Gives the session it went to.
+    async deliver(x, report) {
+      let s = own().find((y) => y.engine === x.engine && y.nativeSessionId === x.id && !y.closed);
+      if (!s) {
+        if (x.inUse === 'yes') throw new Error('That session is open in another program (a terminal, say): IroWell can’t send to it');
+        const { sid } = await resume({ engine: x.engine, nativeSessionId: x.id, cwd: x.cwd });
+        s = sessions.get(sid);
+        if (!mine(s)) throw new Error('That session runs on the daemon before this one: try again once the update is over');
+      }
+      if (s.leaving) throw new Error('That session is closing');
+      s.reports.push(report);
+      s.reportsHeld = false;
+      void drain(s);
+      return s;
+    },
     // What a session runs in the background (its tasks, as the Tasks tab lists them), and the tab told again of them
     // and of its processes (`s.procs`, `s.units`: set by the process scan).
     tasksOf, showTasks,

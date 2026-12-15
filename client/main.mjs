@@ -10,7 +10,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { listSkills, savePrompt, saveSkill, newSkill, skillFile, writeAtomic } from './skills.mjs';
 import { onHost, ownRoot, shq } from './root.mjs';
-import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS, PROTOCOL } from '../server/shared.mjs';
+import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS, GRANT_MS, PROTOCOL } from '../server/shared.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(HERE, '..', 'server');
@@ -928,9 +928,9 @@ function onLine(c, l) {
     c.pipe.write(JSON.stringify({ type: 'sync', since: c.lastSeq, boot: c.boot }) + '\n');
     // How the user reaches this daemon: its sessions are told (skills/remote/prompt.md), and one of them
     // can then ask for a port (portRequest below). A daemon from before this ignores it.
-    // `peers`: its sessions can read sessions on the other servers we are connected to (peersAsk below); `asks`:
-    // the user is asked first (allowPeer), and Slack's settings go one way (slackFrom).
-    c.pipe.write(JSON.stringify({ type: 'reach', remote: !c.local, ssh: c.host || '', ports: !c.local, peers: true, asks: true }) + '\n');
+    // `tools`: IroWell's tools of its sessions reach the other servers we are connected to, and other folders there, the
+    // user asked first (peersAsk below); `asks`: Slack's settings go one way (slackFrom).
+    c.pipe.write(JSON.stringify({ type: 'reach', remote: !c.local, ssh: c.host || '', ports: !c.local, peers: true, asks: true, tools: true }) + '\n');
     // A new daemon's whole history comes after the reset: the pages hear it is up once it is in (the daemon
     // answers in order, so a ping's answer follows the last of it), not before, or they take the history
     // for news as it arrives. (Back on the same daemon only what came meanwhile follows: up at once.)
@@ -1379,35 +1379,43 @@ function request(c, cmd, part, ms = 30000) {
 }
 let nextId = 1;
 
-// ---- a session on one server reads a session on another (skills/session-context/peers.mjs) ----
-// Server `c` asks for the servers we are connected to (`list`), or (`ask`) for a reader on `server`: its
-// daemon starts one where that session is (sessionFetch), and its report goes back to `c`. A server is
-// named as the sidebar names it: its ssh host, or "local" for this computer (its hostname works too).
+// ---- IroWell's tools: a session reaches the user's other sessions (server/tools.mjs) ----
+// Server `c` asks for the servers we are connected to (`list`); for the user's leave for one of its sessions to reach
+// into another folder there (`grant`); or for a tool's call on `server` (`tool`), which that server's daemon answers
+// (sessionToolFor). A server is named as the sidebar names it: its ssh host, or "local" for this computer (its hostname
+// works too).
 const peerName = (o) => (o.local ? 'local' : o.host);
-// A session's reader on another server reads that server's transcripts, and its report comes back here: the user
-// allows each one, in a page of this client (any tab). Without it, anything running as the user on one server could
-// read the others and this computer. One at a time from each server (so none can bury the page in questions), and
-// a brief no longer than the dialog shows in full.
-const peerAllows = new Map(); // id -> { from, to, brief, done(allowed) }
+// A session's folder reaching into another folder, or onto another server, is allowed by the user, in a page of this
+// client (any tab): the first time, then for GRANT_MS after each use (IRO_GRANT_MS: shorter in the tests). Without it,
+// anything running as the user on one server could read the others, and this computer. One question at a time from each
+// folder (so none can bury the page in questions).
+const peerAllows = new Map(); // id -> { from, to, what, done(allowed) }
+const grants = new Map(); // `from server\nfolder\nto server\nfolder` -> when it was last used
+const GRANT = Number(process.env.IRO_GRANT_MS) || GRANT_MS;
 const pagesOpen = () => [...conns.values()].some((o) => o.sse.size);
 const toPages = (obj) => { for (const o of conns.values()) broadcast(o, obj); };
-// A brief as the user is shown it and the reader is given it: no control, invisible or blank-drawing characters
-// (nothing in it the user can't see), no runs of blanks, at most PEER_BRIEF_LINES lines (the dialog stays short).
-const PEER_BRIEF_MAX = 1500, PEER_BRIEF_LINES = 30;
-const plainBrief = (b) => String(b || '').replace(/\r\n?/g, '\n').replace(/[\u034F\u180B-\u180F\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu, '')
-  .replace(/[^\P{C}\n]|[\u115F\u1160\u2800\u3164\uFFA0]/gu, ' ').replace(/[^\S\n]+/g, ' ')
-  .split('\n').map((l) => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
-// After the user says no to a server's read, its next one waits a while (it can't keep a dialog up on the page).
+// Text as the user is shown it: no control, invisible or blank-drawing characters (nothing in it they can't see), no runs
+// of blanks, at most `lines` lines and `max` characters (the dialog stays short).
+const plainText = (b, max = 600, lines = 12) => {
+  const t = String(b || '').replace(/\r\n?/g, '\n').replace(/[͏᠋-᠏︀-️\u{E0100}-\u{E01EF}]/gu, '')
+    .replace(/[^\P{C}\n]|[ᅟᅠ⠀ㅤﾠ]/gu, ' ').replace(/[^\S\n]+/g, ' ')
+    .split('\n').map((l) => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const cut = t.split('\n').slice(0, lines).join('\n');
+  return cut.length > max ? `${cut.slice(0, max - 1)}…` : cut === t ? t : `${cut}\n…`;
+};
+// After the user says no to a folder's reach, its next one waits a while (it can't keep a dialog up on the page).
 const PEER_DENIED_MS = Number(process.env.IRO_PEER_DENIED_MS) || 60e3; // (shorter in the tests)
-const peerDenied = new Map(); // from -> until when its reads are not asked
-function allowPeer(from, to, brief) {
+const peerDenied = new Map(); // from key -> until when its reaches are not asked
+// `from`, `to`: { server, folder } (and from's title); `what`: what it wants to do first.
+function allowPeer(from, to, what) {
+  const key = [from.server, from.folder, to.server, to.folder].join('\n'), fromKey = `${from.server}\n${from.folder}`;
+  if (Date.now() - (grants.get(key) || 0) < GRANT) { grants.set(key, Date.now()); return Promise.resolve(); }
+  grants.delete(key);
+  const where = (x) => `${x.folder} on ${x.server === 'local' ? 'this computer' : x.server}`;
   // (no page here: another client of that server may have one, so it is asked next)
-  if (!pagesOpen()) return Promise.reject(Object.assign(new Error('The user allows each read of another server in the IroWell page, and none with a server is open now: ask them to open it, then ask again'), { elsewhere: true }));
-  if (peerDenied.get(from) > Date.now()) return Promise.reject(new Error(`The user did not allow the last read for ${from} (or did not answer): ask again only if they want it, in a minute or more`));
-  if ([...peerAllows.values()].some((a) => a.from === from)) return Promise.reject(new Error(`A read for ${from} is already waiting for the user's answer: ask again once they have answered it`));
-  if (brief.length > PEER_BRIEF_MAX) return Promise.reject(new Error(`The brief is ${brief.length} characters: the user reads it before allowing the read, so keep it under ${PEER_BRIEF_MAX}`));
-  const n = brief.split('\n').length;
-  if (n > PEER_BRIEF_LINES) return Promise.reject(new Error(`The brief is ${n} lines: the user reads it before allowing the read, so keep it under ${PEER_BRIEF_LINES}`));
+  if (!pagesOpen()) return Promise.reject(Object.assign(new Error(`The user allows a session in ${where(from)} to reach into ${where(to)} in the IroWell page, and none with a server is open now: ask them to open it, then ask again`), { elsewhere: true }));
+  if (peerDenied.get(fromKey) > Date.now()) return Promise.reject(new Error(`The user did not allow this folder's last reach into another (or did not answer): ask again only if they want it, in a minute or more`));
+  if ([...peerAllows.values()].some((a) => `${a.from.server}\n${a.from.folder}` === fromKey)) return Promise.reject(new Error('A reach from this folder is already waiting for the user\'s answer: ask again once they have answered it'));
   const id = randomUUID().slice(0, 8);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => done(null), PEER_ALLOW_MS);
@@ -1415,36 +1423,41 @@ function allowPeer(from, to, brief) {
       clearTimeout(timer);
       peerAllows.delete(id);
       toPages({ type: 'peerAllowDone', id });
-      if (!allowed) peerDenied.set(from, Date.now() + PEER_DENIED_MS); // (not answered either: no dialog kept up all the time)
-      if (allowed) resolve();
+      if (allowed) { grants.set(key, Date.now()); return resolve(); }
+      peerDenied.set(fromKey, Date.now() + PEER_DENIED_MS); // (not answered either: no dialog kept up all the time)
       // (not answered: the user may be at another computer, whose client is asked next)
-      else reject(allowed === false ? new Error(`The user did not allow reading sessions on ${to}`)
-        : Object.assign(new Error(`The user did not answer in ${PEER_ALLOW_MS / 1000} s whether to allow reading sessions on ${to} (a page opened before the client was updated does not ask: they reload it)`), { elsewhere: true }));
+      reject(allowed === false ? new Error(`The user did not allow this session to reach into ${where(to)}`)
+        : Object.assign(new Error(`The user did not answer in ${PEER_ALLOW_MS / 1000} s whether this session may reach into ${where(to)} (a page opened before the client was updated does not ask: they reload it)`), { elsewhere: true }));
     };
-    peerAllows.set(id, { from, to, brief, done });
-    toPages({ type: 'peerAllow', id, from, to, brief });
+    const shown = { from: { server: from.server, folder: from.folder, title: plainText(from.title, 120, 1) }, to, what: plainText(what) };
+    peerAllows.set(id, { ...shown, done });
+    toPages({ type: 'peerAllow', id, ...shown, ms: GRANT });
   });
 }
-const FETCH_WAIT = 9 * 60e3; // (the reader there has 8 minutes)
-async function peersAsk(c, { op, server, brief }) {
+const TOOL_WAIT = 5 * 60e3; // (a call on the other server: a session opened there for a message, say)
+async function peersAsk(c, { op, server, tool, args, from = {}, to, what }) {
   const all = [...conns.values()].filter((o) => !o.gone);
   if (op === 'list') return { self: peerName(c), servers: all.map((o) => ({ name: peerName(o), up: !!(o.up && o.pipe), self: o === c, ...(o.local && { host: os.hostname() }) })) };
+  const me = { server: peerName(c), folder: String(from.folder || ''), title: String(from.title || '') };
+  if (op === 'grant') return void await allowPeer(me, { server: me.server, folder: String(to?.folder || '') }, what);
+  if (op !== 'tool') throw new Error(`No such question: ${op}`);
   const name = String(server || '').replace(/^ssh:/, '');
   const o = all.find((x) => peerName(x) === name || (x.local && name === os.hostname()));
   const names = all.filter((x) => x !== c).map(peerName).join(', ') || 'none';
   if (!o) throw Object.assign(new Error(`The user's IroWell client is not connected to "${name}" (its other servers: ${names})`), { elsewhere: true });
-  if (o === c) throw new Error(`"${name}" is the server this session runs on: read its sessions there directly`);
   if (!o.up || !o.pipe) throw Object.assign(new Error(`The user's IroWell client has no connection to ${name} right now`), { elsewhere: true });
-  // (a daemon from before 2026-12-10 lets its reader read any file there: not asked)
-  if (o.lastHello?.peerReader !== 'transcripts') throw new Error(`${peerName(o)} runs an older IroWell, whose reader is not limited to the transcripts: the user updates it (Reconnect to update) first`);
-  const plain = plainBrief(brief);
-  await allowPeer(peerName(c), peerName(o), plain);
-  // (the connection may have gone while the user was asked)
-  if (o.gone || !o.up || !o.pipe) throw new Error(`The user's IroWell client lost its connection to ${name} while they were asked: ask again`);
-  const r = await request(o, { type: 'sessionFetch', brief: plain, from: c.local ? `${os.hostname()} (the user's computer)` : c.host }, null, FETCH_WAIT);
-  if (r.error == null) return r.data;
-  if (/doesn't know "sessionFetch"/.test(r.error)) throw new Error(`${name} runs an older IroWell, which cannot read its sessions for another server: the user updates it (Reconnect to update) first`);
-  throw new Error(`${name}: ${r.error}`);
+  if (o !== c && !o.lastHello?.sessionTools) throw new Error(`${name} runs an older IroWell, without IroWell's tools: the user updates it (Reconnect to update) first`);
+  const call = async (cmd) => {
+    // (the connection may have gone while the user was asked)
+    if (o.gone || !o.up || !o.pipe) throw new Error(`The user's IroWell client lost its connection to ${name}: ask again`);
+    const r = await request(o, { type: 'sessionToolFor', ...cmd, from: { ...from, server: me.server === 'local' ? `${os.hostname()} (the user's computer)` : me.server } }, null, TOOL_WAIT);
+    if (r.error == null) return r.data;
+    throw new Error(`${name}: ${r.error}`);
+  };
+  if (tool === 'list_sessions') return call({ tool, args });
+  const at = await call({ tool: 'locate', args: { session: args?.session } });
+  if (o !== c || at.cwd !== me.folder) await allowPeer(me, { server: peerName(o), folder: at.cwd }, tool === 'read_session' ? `read “${at.title}”` : `send “${at.title}” a message:\n${args?.text ?? ''}`);
+  return call({ tool, args: { ...args, session: at.id }, to: at.cwd });
 }
 
 // ---- Slack's settings, the same on every server ----
@@ -1915,7 +1928,7 @@ function streamTo(out, id, onClose) {
   if (!c) return send(out, NO_TARGET); // its picker connects, and the tab reopens the stream
   sendLog(out, c);
   send(out, { type: 'partial', op: 'usageSync', sync: syncNow() }); // (a round under way, or none: the page's sync bar)
-  for (const [rid, { from, to, brief }] of peerAllows) send(out, { type: 'peerAllow', id: rid, from, to, brief }); // (still waiting for the user)
+  for (const [rid, { from, to, what }] of peerAllows) send(out, { type: 'peerAllow', id: rid, from, to, what, ms: GRANT }); // (still waiting for the user)
   c.sse.add(out);
   clearTimeout(c.dropTimer);
   onClose(() => { c.sse.delete(out); idleCheck(c); });

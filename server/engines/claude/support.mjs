@@ -11,6 +11,7 @@ export default defineEngine({
     'session.start': true,
     'session.resume': true,
     'session.stop': true,
+    'session.tools': true,
     'turn.send': true,
     'turn.interrupt': true,
     'item.text': true,

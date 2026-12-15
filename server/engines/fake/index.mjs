@@ -15,6 +15,8 @@
 //   { self: [ steps ], ms? }           a turn the engine begins by itself, `ms` after this one (another session's message,
 //                                      a schedule firing: begin it with a note)
 //   { write: { path, text } }          a file written for real (in the session's folder; show it with an edit step)
+//   { use: { tool, args } }            one of IroWell's tools called, as the model would: its MCP server (the session's
+//                                      `tools`) started, asked, stopped; its card shows what it said
 //   { fail: 'why' }  { crash: 'why' }  the turn fails; the engine's side dies
 // A folder may have defaults of its own, as an engine's settings there: `.fake-engine.json` in it, { access }.
 // A command run for real carries FAKE_SESSION, the conversation's id, as a real engine's tools carry theirs: what it
@@ -58,10 +60,35 @@ const RULES = [
   { match: /^Crash/, steps: () => [{ text: 'Trying.' }, { crash: 'the engine’s process ended' }] },
   { match: /^Show a notice/, steps: () => [{ event: { type: 'notice', code: 'retry', level: 'warn', text: 'Overloaded; trying again' } }, { text: 'It worked the second time.' }] },
   // (all the engine was given, for the tests that want to know whether it arrived)
-  { match: /^What were you given/, steps: (m, ctx) => [{ text: JSON.stringify({ instructions: ctx.instructions, skills: ctx.skills, env: ctx.env, notes: ctx.message.notes, images: (ctx.message.images || []).map((i) => i.type), named: ctx.message.skills, model: ctx.model, effort: ctx.effort, access: ctx.access }) }] },
+  { match: /^What were you given/, steps: (m, ctx) => [{ text: JSON.stringify({ instructions: ctx.instructions, skills: ctx.skills, tools: ctx.tools, env: ctx.env, notes: ctx.message.notes, images: (ctx.message.images || []).map((i) => i.type), named: ctx.message.skills, model: ctx.model, effort: ctx.effort, access: ctx.access }) }] },
+  { match: /^Use (list_servers|list_sessions|read_session|send_to_session)\b\s*([^]*)$/, steps: (m) => [{ use: { tool: m[1], args: m[2].trim() ? JSON.parse(m[2]) : {} } }, { text: 'Used it.' }] },
   { match: /^How many turns/, steps: (m, ctx) => [{ text: `${ctx.turns.length} before this one` }] },
   { match: /./s, steps: () => [{ text: 'OK' }] },
 ];
+
+// One call of a tool of an MCP server run over stdio (`server`: the contract's TOOLS_SERVER): { text, failed }.
+function callTool(server, name, args, signal) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(server.command, server.args, { env: { ...process.env, ...server.env }, stdio: ['pipe', 'pipe', 'ignore'] });
+    let buf = '';
+    const stop = () => { p.kill(); reject(signal.reason); };
+    signal?.addEventListener('abort', stop, { once: true });
+    const done = (r) => { signal?.removeEventListener('abort', stop); p.stdin.end(); p.kill(); resolve(r); };
+    const write = (m) => p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+    p.on('error', (e) => done({ text: `The tools could not start: ${e.message}`, failed: true }));
+    p.on('close', () => done({ text: 'The tools ended without an answer', failed: true }));
+    p.stdout.on('data', (d) => {
+      buf += d;
+      for (let i; (i = buf.indexOf('\n')) >= 0;) {
+        const m = JSON.parse(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+        if (m.id === 1) { write({ method: 'notifications/initialized' }); write({ id: 2, method: 'tools/call', params: { name, arguments: args } }); }
+        else if (m.id === 2) done(m.error ? { text: m.error.message, failed: true } : { text: (m.result.content || []).map((x) => x.text || '').join('\n'), failed: !!m.result.isError });
+      }
+    });
+    write({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fake', version: '1' } } });
+  });
+}
 
 const tokens = (text) => Math.max(1, Math.ceil(String(text).length / 4));
 const folderOwn = (cwd) => { try { return JSON.parse(fs.readFileSync(path.join(cwd, '.fake-engine.json'), 'utf8')) || {}; } catch { return {}; } };
@@ -96,9 +123,9 @@ function create(host, can, { script, pace }) {
   const signedIn = (next) => { who = next; if (can('account')) host.event(null, { type: 'account', account: who }); };
   const live = new Map(); // native id -> the session that runs it
 
-  function open(c, { sid, instructions, skills, settings = {}, env = {} }) {
+  function open(c, { sid, instructions, skills, tools, settings = {}, env = {} }) {
     const S = {
-      sid, instructions, skills, env, access: accessIn(c.cwd), effort: 'medium', model: 'large', ...settings,
+      sid, instructions, skills, tools, env, access: accessIn(c.cwd), effort: 'medium', model: 'large', ...settings,
       c, get turns() { return c.turns; }, get cwd() { return c.cwd; }, run: null, asks: new Map(), tasks: [], timers: new Set(), stops: new Map(), over: false, allowed: new Set(),
     };
     // An event goes out only if the engine has the features for it; a subagent's steps stand among the others then.
@@ -209,6 +236,12 @@ function create(host, can, { script, pace }) {
           else if (s.note) item('end', { id: randomUUID(), kind: 'note', ...s.note, ...inside });
           else if (s.self) later(s.self, s.ms);
           else if (s.write) fs.writeFileSync(path.resolve(S.cwd, s.write.path), s.write.text);
+          else if (s.use) {
+            const i = { id: randomUUID(), kind: 'tool', tool: 'mcp', name: `${S.tools.name}: ${s.use.tool}`, server: S.tools.name, input: s.use.args || {}, ...inside };
+            item('start', i);
+            const r = await callTool(S.tools, s.use.tool, s.use.args || {}, abort.signal);
+            item('end', { ...i, output: r.text, ...(r.failed ? { failed: true } : {}) });
+          }
           else if (s.fail) throw new Error(s.fail);
           else if (s.crash) { dead = s.crash; throw new Error(s.crash); }
           else throw new Error(`the fake engine has no such step: ${JSON.stringify(s)}`);

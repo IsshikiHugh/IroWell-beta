@@ -7,7 +7,8 @@
 //   home, cwd    folders of its own
 //   env          the sessions' environment
 //   say          what to send for it to do a thing: { text, thinking, tool, images, question, … } (SAY below)
-//   given        (reply text) → what the model was given, after `say.given`: { instructions, skills, notes, images }
+//   given        (reply text) → what the model was given, after `say.given`: { instructions, skills, tools (the names of
+//                its MCP servers IroWell gave it, in a line), notes, images }
 //   taskEnv      (native id) → the environment of a process the session left running
 //   skill        a skill of its own, when it has to be on disk ({ name, description, path }; none: a made-up one)
 //   signIn       the answers the sign-in wants, one per step: { method } or { answer }
@@ -23,6 +24,8 @@ export const SAY = {
 };
 const IMAGE = { type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' };
 const SKILL = { name: 'ports', description: 'Opens a port of this machine', path: '/skills/ports/SKILL.md' };
+// IroWell's tools (no daemon answers them here: the model is only given them).
+const TOOLS = { name: 'irowell', command: process.execPath, args: [new URL('../server/tools.mjs', import.meta.url).pathname], env: { IRO_SID: 'none' } };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 export async function conformance(engine, { home, cwd, env, say, words, given, taskEnv, signIn, install, check, skill = SKILL, ms = 10000 }) {
@@ -35,7 +38,7 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
   };
   const api = openEngine(engine, host, (text) => problems.push(text));
   let n = 0;
-  const NEW = () => ({ sid: `s${++n}`, cwd, instructions: 'Write in blocks, says IroWell.', skills: [skill], ...(env ? { env } : {}) });
+  const NEW = () => ({ sid: `s${++n}`, cwd, instructions: 'Write in blocks, says IroWell.', skills: [skill], tools: TOOLS, ...(env ? { env } : {}) });
   const of = (sid) => events.filter((x) => x.sid === sid).map((x) => x.e);
   const until = (test, what) => new Promise((resolve, reject) => {
     const look = () => { let v; try { v = test(); } catch (e) { v = null; stop(); return reject(e); } if (v) { stop(); resolve(v); } };
@@ -83,6 +86,10 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
   await test('session.start', 'the model is given the instructions, the skills and the notes', async () => {
     const r = given(textOf((await ask(s, A.sid, say.given, { notes: ['mind the gap'] })).items));
     return needs(r.instructions.includes(A.instructions), 'no instructions') || needs(r.skills.includes(skill.path), 'no skills') || needs(r.notes.includes('mind the gap'), 'no notes');
+  });
+  await test('session.tools', 'the model is given IroWell’s tools', async () => {
+    const r = given(textOf((await ask(s, A.sid, say.given)).items));
+    return needs(String(r.tools || '').split(/[\s,]+/).includes(TOOLS.name), `it was given ${JSON.stringify(r.tools)}`);
   });
   await test('turn.send', 'the next message is taken the moment the turn before it ends', async () => {
     const { turn } = await s.send({ text: say.text });
