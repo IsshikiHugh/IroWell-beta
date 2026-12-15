@@ -1,9 +1,11 @@
 // A session's states on the page: the status dot (busy / background / idle / unseen, its rings, the logo
 // that turns meanwhile), the activity line and the Tasks tab, Detach / Reattach, Ctrl+C, a daemon restart,
-// and the rail's width.
+// and the rail's width. On the fake engine; Claude's Bash, background Bash and transcript: test/suites/claude-feed.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, startSuite, startSession, killDaemon, check, until, wait, hold, turn, waitResults, workDir, expectSoon, command, reloadPage, eventStream, endSuite } from '../lib.mjs';
+import { PORT, startSuite, startSession, killDaemon, check, until, wait, hold, turn, waitResults, workDir, expectSoon, command, reloadPage, eventStream, endSuite, onFakes } from '../lib.mjs';
+
+onFakes();
 
 const WORK = workDir('work-states');
 const { client, token, browser, page, errors } = await startSuite(PORT);
@@ -25,7 +27,7 @@ await startSession(page, WORK, 'Run a four-second command, then reply with just:
 // (the row's green dot shows already for the draft's stand-in; the activity line comes with the server's session)
 await expectSoon(() => page.locator('#busy').isVisible(), 'the activity line shows as soon as the turn starts', 3000);
 {
-  const label = await expectSoon(async () => { const l = await page.locator('#act-label').textContent(); return /^Running Bash.* · \d+s$/.test(l) && l; }, 'it names the running tool and how long it has run');
+  const label = await expectSoon(async () => { const l = await page.locator('#act-label').textContent(); return /^Running Shell.* · \d+s$/.test(l) && l; }, 'it names the running tool and how long it has run');
   const m1 = await page.locator('#act-meta').textContent();
   await until(async () => (await page.locator('#act-meta').textContent()) !== m1, 2500);
   const m2 = await page.locator('#act-meta').textContent();
@@ -168,7 +170,7 @@ check(await until(async () => !/st-detached/.test(await dotClass()) && await wor
 check(isGreen(await colours()), `and with its colour (${JSON.stringify(await colours())})`);
 check((await page.locator('#closeSess').textContent()) === 'Detach', 'and the button is Detach again');
 const sent2 = await sentTime();
-// (the transcript has the time the CLI took the message in: after the page's clock at the send, before the turn ended)
+// (the engine's history has the time it took the message in: after the page's clock at the send, before the turn ended)
 check(sent2.at >= sent1.at - 2000 && sent2.at <= turnDone, `the earlier conversation keeps the time it was sent, not when it was reopened (${new Date(sent1.at).toISOString()} → ${new Date(sent2.at).toISOString()})`);
 // Detach, then just send a message: it reattaches first
 await hold(page, '#closeSess');
@@ -180,14 +182,14 @@ check(!/st-detached/.test(await dotClass()) && await workRows.count() === 1, 'it
 await page.fill('#input', 'Run sleep 30, then reply with just: slept');
 await page.press('#input', 'Enter');
 check(await page.waitForFunction(() => !document.getElementById('stop').disabled, null, { timeout: 5000 }).then(() => true, () => false), 'Stop is enabled while the turn runs');
-await expectSoon(() => T.msgs.some((m) => m.type === 'event' && m.kind === 'ev' && m.ev.type === 'item' && m.ev.tool === 'command' && m.ev.command === 'sleep 30'), 'the turn is under way (its Bash started)');
+await expectSoon(() => T.msgs.some((m) => m.type === 'event' && m.kind === 'ev' && m.ev.type === 'item' && m.ev.tool === 'command' && m.ev.command === 'sleep 30'), 'the turn is under way (its command started)');
 const tStop = Date.now();
 await page.keyboard.press('Control+c');
 check(await page.waitForFunction(() => document.getElementById('stop').disabled, null, { timeout: 10000 }).then(() => true, () => false), `Ctrl+C stops the running turn (${Date.now() - tStop} ms)`);
 check(await until(async () => (await dotClass()) === 'dot st-idle', 3000) && await page.locator('.detached-note').count() === 0, `and the session lives on, idle (${await dotClass()})`);
 
 // ---- a daemon restart: still listed, detached, with its colour and conversation; sending reattaches ----
-// Without recent.json (a daemon from before it existed) the session is found again from its transcript.
+// Without recent.json (a daemon from before it existed) the session is found again in the engine's history.
 fs.rmSync(path.join(process.env.IRO_DIR, 'recent.json'), { force: true });
 killDaemon();
 await page.waitForFunction(() => /reconnecting/.test(document.getElementById('conn').textContent), null, { timeout: 10000 }).catch(() => {});

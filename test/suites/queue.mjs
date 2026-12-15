@@ -1,10 +1,13 @@
-// Messages sent while Claude is busy: queued (not slipped into the running turn), per session, each its own
+// Messages sent while the engine is busy: queued (not slipped into the running turn), per session, each its own
 // turn in order, removable (back into the input); "Send now" interrupts the turn to send one next; a /branch
 // typed during a turn waits its turn too. (A queued /clear and /detach, and the held message: test/suites/turns.mjs.)
-// A busy turn here waits for a file the suite creates (queue.fake.mjs), so nothing depends on how long it runs.
+// A busy turn here waits for a file the suite creates (queue.engine.mjs), so nothing depends on how long it runs. On the
+// fake engine.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, startSuite, startSession, check, until, hold, waitResults, workDir, endSuite } from '../lib.mjs';
+import { PORT, startSuite, startSession, check, until, hold, waitResults, workDir, endSuite, onFakes } from '../lib.mjs';
+
+onFakes();
 
 const WORK = workDir('work-queue');
 const FOLDER = `.folder[data-dir="${WORK}"]`;
@@ -62,7 +65,7 @@ check(await until(async () => (await queued()) === 2, 5000), '✕ takes a messag
 check((await page.$eval('#input', (e) => e.value)) === 'half typed\n\nReply with just: third', `the removed message is back in the input, after what was there (${JSON.stringify(await page.$eval('#input', (e) => e.value))})`);
 await page.fill('#input', '');
 
-// (the CLI reports idle only after the result: that late idle must not hand the CLI the next queued
+// (an engine may report idle only after the result: that late idle must not hand it the next queued
 // message while the one sent at the result is still running)
 release('gate1');
 check(await waitResults(page, 3, { timeout: 15000, approve: false }), 'the queued messages run once the turn is done');

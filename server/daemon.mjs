@@ -1673,10 +1673,10 @@ const handlers = {
   serverCode() { return code(true); },
   // This server's CPU, memory, GPUs and (`procs`) processes: the machine plugin's (machine.mjs).
   machine(c, { procs }) { return machine({ procs: !!procs }); },
-  // The defaults for new sessions of `engine` ({ model, effort, access }; null/'' clears one), the usage sampling interval,
+  // The defaults for new sessions of `engine` ({ model, effort, access }; null/'' clears one; `engine` named with them), the usage sampling interval,
   // and the page's theme colour on this machine (a colour name or #rrggbb; null/'' for the built-in one).
-  async setSettings(c, { engine = 'claude', cwd, defaults, defaultEngine, usageInterval, color }) {
-    if (!core.has(engine)) throw new Error('Unknown engine');
+  async setSettings(c, { engine, cwd, defaults, defaultEngine, usageInterval, color }) {
+    if (defaults && !core.has(engine)) throw new Error('Unknown engine');
     if (defaults) {
       // ({ model, effort, access }: checked by the engine when a session starts with them)
       const next = { ...settings.engineDefaults?.[engine], ...defaults };

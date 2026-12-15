@@ -1,13 +1,17 @@
-// Settings: the defaults of a new session, the theme colour, the sampling interval; the UI skills and Output style
-// pages; the folder's past sessions dialog, the folder picker, removing a folder, Detach. No model.
+// Settings: the defaults of a new session, how General is grouped; the UI skills page; the folder's past sessions
+// dialog, the folder picker, removing a folder, Detach. On the fake engine. (The Output style page, Claude Code's own,
+// and a folder's Claude settings: test/suites/claude-sidebar.mjs. So are the theme colour and the sampling interval for
+// now: a server without Claude refuses them, see there.)
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, check, until, startClient, openPage, endSuite, addFolder, hold, outDir, routeCmd, workDir, MODE } from '../lib.mjs';
-import { autoFolder, editsFolder, skillsCopy, stylesHome, openSettings, answered, soon, drop400s, dropNotice } from './_qb.mjs';
+import { PORT, check, until, startClient, openPage, endSuite, addFolder, hold, outDir, routeCmd, workDir, onFakes, MODE } from '../lib.mjs';
+import { skillsCopy, openSettings, answered, soon, drop400s, dropNotice } from './_qb.mjs';
 
-const WORK = autoFolder(), REM = editsFolder(); // (drafts in WORK start in Auto mode, in REM in Accept edits)
+onFakes();
+// (drafts in WORK start in Auto mode, in REM in Everything: the folders' own defaults)
+const WORK = workDir('settings-work', { '.fake-engine.json': JSON.stringify({ access: { mode: 'auto' } }) });
+const REM = workDir('settings-edits', { '.fake-engine.json': JSON.stringify({ access: { mode: 'open' } }) });
 const SKILLS = skillsCopy();
-const STYLES_HOME = stylesHome();
 // (the folders registered before the page opens: one added in the moment the page connects can be lost to the
 // page's own first look at the list, answered after it)
 const { client, cmd: rpc } = await startClient(PORT);
@@ -16,7 +20,8 @@ const { browser, page, errors } = await openPage(PORT);
 const FOLDER = `.folder[data-dir="${WORK}"]`, REMF = `.folder[data-dir="${REM}"]`;
 const save = () => page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s');
 const newDraft = async (folder) => { await page.locator(`${folder} .folder-head`).hover(); await page.click(`${folder} .folder-new`); };
-const draftNow = async () => ({ mode: await page.inputValue(MODE), effort: ((await page.locator('#modelBtn .dd-effort .dd-label').textContent().catch(() => '')) || '').toLowerCase(), model: await page.locator('#modelBtn .mb-name').textContent() });
+// (a model without efforts shows none: not waited for)
+const draftNow = async () => ({ mode: await page.inputValue(MODE), effort: ((await page.locator('#modelBtn .dd-effort .dd-label').textContent({ timeout: 300 }).catch(() => '')) || '').toLowerCase(), model: await page.locator('#modelBtn .mb-name').textContent() });
 
 // a blank session in WORK, open (and the page has the model list: a draft names the model it will run)
 await rpc({ type: 'new', cwd: WORK, blank: true });
@@ -25,7 +30,7 @@ await page.waitForFunction(() => !document.getElementById('input').disabled, nul
 const liveTitle = await page.evaluate(() => document.querySelector('.sess.active .sess-title')?.textContent);
 await page.waitForFunction(() => !/^(Model|Default)?$/.test(document.querySelector('#modelBtn .mb-name')?.textContent || ''), null, { timeout: 10000 });
 
-// ---- Settings: the defaults of a new session, the theme colour, and the usage sampling interval ----
+// ---- Settings: the defaults of a new session ----
 await newDraft(FOLDER);
 await page.waitForFunction((m) => document.querySelector(m)?.value === 'auto', MODE, { timeout: 5000 });
 { // the model panel starts on the model the button names (it used to start on the first one while a draft had not chosen)
@@ -42,19 +47,20 @@ const picker = (label) => page.locator(`.modal .set-row:has(.set-label:text-is("
 await picker('Permissions').waitFor({ timeout: 8000 });
 const labels = await page.locator('.modal .set-row:has(select) .set-label').allTextContents();
 check(labels.join() === 'Model,Effort,Permissions' && (await page.locator('.modal-title').textContent()) === 'Settings',
-  `the Settings button below the usage card opens the panel on Claude's tab: model, effort, permissions (${labels})`);
-check((await picker('Permissions').locator('option').evaluateAll((os) => os.map((o) => o.value))).includes('bypassPermissions'), 'Bypass permissions can be the default mode');
-const modelOpts = await picker('Model').locator('option').evaluateAll((os) => os.map((o) => [o.value, o.textContent]));
-const [wantModel, wantModelName] = modelOpts.find(([v]) => v === 'opus') || [];
+  `the Settings button below the usage card opens the panel on the session's engine's tab: model, effort, permissions (${labels})`);
+check((await picker('Permissions').locator('option').evaluateAll((os) => os.map((o) => o.value))).includes('open'), 'Everything (never asks) can be the default mode');
+// (the engine's own model is Large: Small first, to see the draft follow a model; then Large, which has efforts)
+await picker('Model').selectOption('small');
+await soon(draftNow, (d) => d.model === 'Small', 'the open, untouched draft follows a new default model');
+const wantModel = 'large', wantModelName = 'Large';
 await picker('Model').selectOption(wantModel);
 await picker('Effort').locator('option[value="max"]').waitFor({ state: 'attached', timeout: 5000 });
 await picker('Effort').selectOption('max');
-await picker('Permissions').selectOption('default');
+await picker('Permissions').selectOption('ask');
 await page.locator('.modal .set-tab[data-tab="general"]').click();
 await picker('Sampling interval').selectOption('60');
 { // the theme colour: the page's where a session has none of its own, kept on the server (each machine its own)
   const base = () => page.evaluate(() => ({ base: getComputedStyle(document.documentElement).getPropertyValue('--base-accent').trim(), side: getComputedStyle(document.querySelector('aside')).getPropertyValue('--accent').trim() }));
-  await page.locator('.modal .set-tab[data-tab="general"]').click();
   await picker('Theme colour').waitFor({ timeout: 5000 });
   const before = await base();
   await picker('Theme colour').selectOption('blue');
@@ -67,12 +73,12 @@ await picker('Sampling interval').selectOption('60');
   const groups = await page.locator('.settings h4').allTextContents();
   check(groups.join() === 'On this host (local),Across hosts', `General groups its settings by where they hold: this machine (named), or every server (${groups})`);
 }
-await soon(async () => (await rpc({ type: 'getSettings' })).data || {}, (st) => st.engineDefaults?.claude?.model === wantModel && st.engineDefaults.claude.effort === 'max' && st.engineDefaults.claude.access?.mode === 'default' && st.usageInterval === 60,
+await soon(async () => (await rpc({ type: 'getSettings' })).data || {}, (st) => st.engineDefaults?.['fake-a']?.model === wantModel && st.engineDefaults['fake-a'].effort === 'max' && st.engineDefaults['fake-a'].access?.mode === 'ask' && st.usageInterval === 60,
   'the defaults and the interval are kept on the server');
 {
   const bad = await rpc({ type: 'setSettings', usageInterval: 7 });
   check(/must be one of/.test(bad.error || '') && (await rpc({ type: 'getSettings' })).data?.usageInterval === 60, `an interval the clock cannot keep is refused (${bad.error})`);
-  await soon(draftNow, (d) => d.effort === 'max' && d.mode === 'default' && d.model === wantModelName, 'the open, untouched draft follows the new defaults');
+  await soon(draftNow, (d) => d.effort === 'max' && d.mode === 'ask' && d.model === wantModelName, 'the open, untouched draft follows the new defaults');
 }
 await page.locator('.modal-head button').click();
 
@@ -133,81 +139,10 @@ await page.locator('.modal-head button').click();
   await sk('.usage-bar > button').click();
 }
 
-{ // Settings → Output style: Claude Code's output styles (here STYLES_HOME stands for ~/.claude), to pick, and the user's own to make, edit and delete
-  const st = (sel) => page.locator(`#stylesView ${sel}`);
-  const dir = path.join(STYLES_HOME, 'output-styles');
-  const settingsNow = () => JSON.parse(fs.readFileSync(path.join(STYLES_HOME, 'settings.json'), 'utf8'));
-  const state = () => st('.sk-state').textContent();
-  await openSettings(page, 'Output style');
-  await st('.sk-item').first().waitFor({ timeout: 5000 });
-  const names = await st('.sk-item .sk-name').allTextContents();
-  check(names.join() === 'Default,Explanatory,Learning,Mine' && await page.locator('.modal').count() === 0 && await page.locator('#content').isHidden(),
-    `Settings → Output style opens a page with the built-in styles and the user's own (${names.join(', ')})`);
-  check((await st('.sk-item.on .sk-name').textContent()) === 'Default' && (await st('.sk-item.on .sk-tag').textContent()) === 'in use' && await st('.sk-tag').count() === 1 && await st('.sk-foot button:has-text("In use")').isDisabled(),
-    'with none set, Default is in use and shown first');
-  await st('.sk-item:has-text("Explanatory")').click();
-  check(await st('.sk-area').count() === 0 && await st('.sk-foot button:has-text("Use this style")').isEnabled() && await st('.sk-foot button:has-text("Delete")').count() === 0, 'a built-in style can be picked, not edited');
-  await st('.sk-item:has-text("Mine")').click();
-  check((await st('.sk-desc').inputValue()) === 'A style of my own' && (await st('.sk-area').inputValue()).trim() === 'Answer in haiku.' && !await st('.hall input').isChecked(),
-    'a style of the user\'s shows its description, its text, and keep-coding-instructions (off when not set)');
-  await st('.sk-add').click();
-  await st('.sk-new input').fill('Quick Style');
-  await st('.sk-new input').press('Enter');
-  await st('.sk-item.on:has-text("Quick Style")').waitFor({ timeout: 5000 });
-  const made = path.join(dir, 'Quick Style.md');
-  check(fs.existsSync(made) && /^name: "Quick Style"$/m.test(fs.readFileSync(made, 'utf8')) && await st('.hall input').isChecked(), 'New style makes a file of that name, empty, keeping the coding instructions');
-  await st('.sk-desc').fill('For the quick suite');
-  await st('.sk-area').fill('QUICK-STYLE-TEXT: answer in one line.');
-  await st('.hall input').uncheck();
-  check((await state()) === 'Not saved' && await st('.sk-item.dirty').count() === 1 && !fs.readFileSync(made, 'utf8').includes('QUICK-STYLE-TEXT'), 'an edit is a draft until it is saved');
-  await st('.usage-bar > button').click();
-  check(await page.locator('#stylesView').isHidden() && await page.locator('#content').isVisible(), 'Back returns to the session');
-  await openSettings(page, 'Output style');
-  await st('.sk-area').waitFor({ timeout: 5000 });
-  check((await st('.sk-area').inputValue()) === 'QUICK-STYLE-TEXT: answer in one line.' && (await state()) === 'Not saved', 'and the draft is still there when the page is opened again');
-  await save();
-  await page.waitForFunction(() => /^Saved/.test(document.querySelector('#stylesView .sk-state')?.textContent || ''), null, { timeout: 5000 });
-  let text = fs.readFileSync(made, 'utf8');
-  check(text.includes('description: "For the quick suite"') && text.includes('keep-coding-instructions: false') && text.endsWith('---\n\nQUICK-STYLE-TEXT: answer in one line.\n'), 'Save (⌘S) writes the front matter and the text');
-  await st('.sk-foot button:has-text("Use this style")').click();
-  await soon(async () => ({ style: settingsNow().outputStyle, model: settingsNow().model, tags: await st('.sk-tag').allTextContents(), inUse: await st('.sk-foot button:has-text("In use")').isDisabled({ timeout: 500 }) }),
-    (v) => v.style === 'Quick Style' && v.model === 'opus' && v.tags.length === 1 && v.inUse,
-    'Use this style sets outputStyle in settings.json (the rest of it kept), and the list follows');
-  // (the file changed on disk meanwhile, by the terminal or an editor: not written over)
-  await st('.sk-area').fill('changed in the page');
-  fs.appendFileSync(made, 'changed on disk\n');
-  const reread = answered(page, 'outputStyles'); // (refused, the page reads the styles again and draws them)
-  await st('.sk-foot .primary').click(); // refused: the notice says so (answered by answerDialogs)
-  await reread;
-  await dropNotice(page, st('.sk-area'));
-  text = fs.readFileSync(made, 'utf8');
-  check(text.includes('changed on disk') && !text.includes('changed in the page') && (await st('.sk-area').inputValue()) === 'changed in the page', 'a style changed on disk since is not written over, and the edit stays as a draft');
-  await hold(page, st('.sk-foot button:has-text("Revert")'));
-  await soon(async () => ({ dirty: await st('.sk-item.dirty').count(), text: await st('.sk-area').inputValue() }), (v) => !v.dirty && v.text.includes('changed on disk'), 'Revert goes back to the file as it is now');
-  await hold(page, st('.sk-foot button:has-text("Delete")'));
-  await st('.sk-item.on:has-text("Default")').waitFor({ timeout: 5000 });
-  check(!fs.existsSync(made) && !('outputStyle' in settingsNow()) && (await st('.sk-item.on .sk-tag').textContent()) === 'in use', 'Delete (held) removes the file; it was in use, so Default is again');
-  await st('.sk-item:has-text("Mine")').click();
-  await st('.sk-foot button:has-text("Use this style")').click();
-  await soon(() => settingsNow().outputStyle, (v) => v === 'Mine' && fs.readFileSync(path.join(dir, 'mine.md'), 'utf8').includes('color: blue'), 'a style of the user\'s, untouched, is picked as it is');
-  await st('.sk-item:has-text("Default")').click();
-  await st('.sk-foot button:has-text("Use this style")').click();
-  await soon(() => 'outputStyle' in settingsNow(), (v) => !v, 'Default again: outputStyle is taken out of settings.json');
-  await st('.usage-bar > button').click();
-  // a server from before the page answers 400 through the client: the page says to update it
-  const unroute = await routeCmd(page, 'outputStyles', (route) => route.fulfill({ status: 400, body: '' }));
-  await openSettings(page, 'Output style');
-  await st('.sk-error').waitFor({ timeout: 5000 });
-  check(/update it \(Update server\)/.test(await st('.sk-error').textContent()) && await page.locator('.dlg, .toast.note', { hasText: /\b400\b|Command failed/ }).count() === 0, 'an older server: the page says to update it, no bare 400');
-  await unroute();
-  drop400s(errors);
-  await st('.usage-bar > button').click();
-}
-
 // a draft opened later starts with the defaults from Settings too, over its folder's own mode
 await newDraft(REMF);
-await soon(draftNow, (d) => d.mode === 'default' && d.effort === 'max' && d.model === wantModelName, 'a new draft starts with the defaults from Settings, over its folder\'s own mode');
-await rpc({ type: 'setSettings', engine: 'claude', defaults: { model: null, effort: null, access: null }, usageInterval: 30 });
+await soon(draftNow, (d) => d.mode === 'ask' && d.effort === 'max' && d.model === wantModelName, 'a new draft starts with the defaults from Settings, over its folder\'s own mode');
+await rpc({ type: 'setSettings', engine: 'fake-a', defaults: { model: null, effort: null, access: null }, usageInterval: 30 });
 
 // ---- the folder's past sessions; its filter and checkbox wear the theme, not the browser's blue focus ring and stock checkbox ----
 await page.locator(`${FOLDER} .sess`).first().click();
@@ -252,7 +187,7 @@ check(await page.locator(OTHERF).count() === 0, 'right-click removes a folder');
   check(/st-idle/.test(await page.locator('.sess.active .dot').getAttribute('class')), 'it runs there');
   await removeFolder();
   check(await page.locator('.sess.active').count() === 0, 'its sessions are hidden with it');
-  check(await until(async () => /not running/.test((await rpc({ type: 'context', sid: hid })).error || ''), 10000), 'and detached: its Claude process is not left running out of sight');
+  check(await until(async () => /not running/.test((await rpc({ type: 'context', sid: hid })).error || ''), 10000), 'and detached: its engine\'s session is not left running out of sight');
   await addFolder(page, OTHER);
   await soon(() => page.locator(`${OTHERF} .sess .dot`).getAttribute('class', { timeout: 1000 }), (c) => /st-detached/.test(c), 'adding the folder back shows them again, detached');
 }

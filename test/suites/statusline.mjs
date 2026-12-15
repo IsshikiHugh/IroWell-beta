@@ -1,23 +1,27 @@
 // The status line under the composer and the header above the feed: what they show (mode, model and effort,
 // folder and branch, tokens, cost, context, plan limits, session id, title), the model/effort panel (button and
-// ⌥M), the mode picker and ⇧Tab, menus closing on a click outside, and copying the session id.
+// ⌥M), the mode picker and ⇧Tab, menus closing on a click outside, and copying the session id. On the fake engine
+// (its models Large and Small, its modes Ask, Auto and Everything); Claude's own: test/suites/claude-feed.mjs.
 import { execSync } from 'node:child_process';
-import { PORT, startSuite, startSession, check, until, expectSoon, waitResults, eventStream, workDir, endSuite, MODE } from '../lib.mjs';
+import { PORT, startSuite, startSession, check, until, expectSoon, waitResults, eventStream, workDir, endSuite, MODE, onFakes } from '../lib.mjs';
+
+onFakes();
 
 const WORK = workDir('statusline');
 execSync('git init -q -b feature-x && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init', { cwd: WORK });
 const suite = await startSuite(PORT, { clipboard: true });
 const { page, token } = suite;
 const T = eventStream(PORT, token);
-// The daemon confirming a mode change, for the `n`th time (the conversation has no line for it).
-const modeSet = (mode, n = 1) => until(() => T.events.filter((e) => e.kind === 'meta' && e.choice?.access?.mode === mode).length >= n, 10000, `the daemon setting mode ${mode}`);
+// The daemon confirming a mode change, from now on (the conversation has no line for it).
+const modeSets = (mode) => T.events.filter((e) => e.kind === 'meta' && e.choice?.access?.mode === mode).length;
+const modeSet = async (mode, act) => { const n = modeSets(mode); await act(); return until(() => modeSets(mode) > n, 10000, `the daemon setting mode ${mode}`); };
 const txt = async (id) => ((await page.locator('#' + id).textContent()) || '').trim();
 const tip = async (id) => (await page.locator('#' + id).getAttribute('title')) || '';
 // The effort the model button shows, and the one the daemon last recorded for the next message.
 const effortShown = async () => ((await page.locator('#modelBtn .dd-effort .dd-label').textContent().catch(() => '')) || '').trim();
 const effortSet = () => T.events.filter((e) => e.kind === 'meta' && e.choice).at(-1)?.choice.effort;
 
-await startSession(page, WORK, 'Remember the codeword PELICAN. Reply with just: ok', { mode: 'default' });
+await startSession(page, WORK, 'Remember the codeword PELICAN. Reply with just: ok', { mode: 'ask' });
 check(await waitResults(page, 1, { timeout: 30000 }), 'first turn');
 await expectSoon(async () => /\d%/.test(await txt('sb-5h')) && /\d%/.test(await txt('sb-7d')) && !(await page.locator('#sb-ctx').isHidden()), 'the plan limits and the context meter come in');
 
@@ -33,16 +37,16 @@ check(await page.locator('header .head-sub #sb-sid').count() === 1 && await page
 check(await page.evaluate(() => [...document.querySelectorAll('#statusbar select')].every((s) => getComputedStyle(s).opacity === '0' || !s.offsetParent)), 'the native selects are hidden');
 check(await page.locator('#statusbar .dd-btn').count() === 2, 'two pickers: mode, and model with effort');
 check(await page.locator('#statusbar .dd-modepick .mode-dot').count() === 1, 'the mode picker shows a coloured dot');
-check(await page.locator('#modelBtn .bars > span').count() === 5 && /Sonnet|Opus/.test(await page.locator('#modelBtn').textContent()), 'one button shows the model and the effort');
+check(await page.locator('#modelBtn .bars > span').count() === 5 && /Large/.test(await page.locator('#modelBtn').textContent()), 'one button shows the model and the effort');
 
 // ---- what it shows ----
-check(await page.inputValue(MODE) === 'default', `the mode (${await page.inputValue(MODE)})`);
+check(await page.inputValue(MODE) === 'ask', `the mode (${await page.inputValue(MODE)})`);
 check((await txt('sb-dir')).includes('statusline') && (await txt('sb-dir')).includes('feature-x'), `the folder and its git branch (${await txt('sb-dir')})`);
 check(/↑\S+ ↓\S+/.test(await txt('sb-tokens')), `tokens (${await txt('sb-tokens')})`);
 check(/^\$\d/.test(await txt('sb-cost')), `cost (${await txt('sb-cost')})`);
 check(/\d[\d.]*[kM]? \/ \d[\d.]*[kM]?/.test(await txt('sb-ctx')), `the context meter: used / window beside its bar (${await txt('sb-ctx')})`);
-check(/5-hour window12%/.test(await txt('sb-5h')) && /resets in \d\dh\d\dm/.test(await tip('sb-5h')), `the 5-hour limit in the usage card, its countdown on hover (${await txt('sb-5h')} / ${await tip('sb-5h')})`);
-check(/Weekly34%/.test(await txt('sb-7d')) && /resets in \d\dd\d\dh/.test(await tip('sb-7d')), `the weekly limit in the usage card, its countdown on hover (${await txt('sb-7d')} / ${await tip('sb-7d')})`);
+check(/5-hour window20%/.test(await txt('sb-5h')) && /resets in \d\dh\d\dm/.test(await tip('sb-5h')), `the 5-hour limit in the usage card, its countdown on hover (${await txt('sb-5h')} / ${await tip('sb-5h')})`);
+check(/Weekly45%/.test(await txt('sb-7d')) && /resets in \d\dd\d\dh/.test(await tip('sb-7d')), `the weekly limit in the usage card, its countdown on hover (${await txt('sb-7d')} / ${await tip('sb-7d')})`);
 {
   const sep = await page.evaluate(() => { const e = document.getElementById('sb-sid'), r = e.getBoundingClientRect(), prev = document.getElementById('sb-time').getBoundingClientRect(); const b = getComputedStyle(e, '::before'); return { content: b.content, abs: b.position === 'absolute', gap: r.left - prev.right }; });
   check(sep.content === '"·"' && sep.abs && sep.gap > 12, `the separator before the session id sits outside its hover box (${JSON.stringify(sep)})`);
@@ -81,18 +85,17 @@ check(await page.locator('.model-pop').count() === 0, 'Esc closes it too');
 
 // ---- the mode: ⇧Tab cycles it, the picker's menu sets it ----
 await page.click('#input');
-await page.keyboard.press('Shift+Tab');
-await modeSet('acceptEdits');
-check(await page.inputValue(MODE) === 'acceptEdits', '⇧Tab: Ask before edits → Accept edits');
+await modeSet('auto', () => page.keyboard.press('Shift+Tab'));
+check(await page.inputValue(MODE) === 'auto', '⇧Tab: Ask → Auto');
 check(await page.locator('.toast').waitFor({ timeout: 5000 }).then(() => true, () => false) && await page.locator('.toast').count() === 1, '⇧Tab shows a toast');
-await page.keyboard.press('Shift+Tab');
-await modeSet('auto');
-check(await page.inputValue(MODE) === 'auto', '⇧Tab again: → Auto mode');
+await modeSet('ask', () => page.keyboard.press('Shift+Tab'));
+check(await page.inputValue(MODE) === 'ask', `⇧Tab again: → Ask, Everything not being one ⇧Tab goes to (${await page.inputValue(MODE)})`);
 check(await page.evaluate(() => document.activeElement.id) === 'input', 'the focus stays in the input');
-await page.locator('#statusbar .dd-modepick').click();
-await page.locator('.dd-menu .dd-item', { hasText: 'Accept edits' }).click();
-await modeSet('acceptEdits', 2);
-check(await page.inputValue(MODE) === 'acceptEdits', 'the mode menu picks Accept edits');
+await modeSet('auto', async () => {
+  await page.locator('#statusbar .dd-modepick').click();
+  await page.locator('.dd-menu .dd-item', { hasText: 'Auto' }).click();
+});
+check(await page.inputValue(MODE) === 'auto', 'the mode menu picks Auto');
 await page.locator('#statusbar .dd-modepick').click();
 await page.locator('.dd-menu').waitFor({ timeout: 3000 });
 await page.mouse.click(1300, 400);

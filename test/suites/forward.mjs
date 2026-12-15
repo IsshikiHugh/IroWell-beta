@@ -1,23 +1,24 @@
 // Forward mode (server/forward.mjs): a session's conversation in a Slack thread, on a stand-in Slack (test/fakeslack.mjs)
-// and the fake Claude (forward.fake.mjs: real turns, no model). On the daemon alone, and on the page.
+// and the fake engine (forward.engine.mjs: real turns, no model). On the daemon alone, and on the page.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, check, until, cleanEnv, startSuite, addFolder, workDir, daemonAsk, tempDaemon, endSuite } from '../lib.mjs';
+import { PORT, check, until, cleanEnv, startSuite, addFolder, workDir, daemonAsk, tempDaemon, endSuite, onFakes } from '../lib.mjs';
 import { fakeSlack } from '../fakeslack.mjs';
 import { toSlack, parseAnswers, fromSlack, chunks } from '../../server/forward.mjs';
 
+onFakes(); // (the daemon alone gets the same engines: tempDaemon passes this environment on)
 const ME = 'U0USER0001', APP = 'xapp-1-A0TEST-1234567890-abcdef', BOT = 'xoxb-1234567890-abcdefghij';
 const files = workDir('forward-files');
 const PLOT = path.join(files, 'plot.png');
 fs.writeFileSync(PLOT, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]));
-process.env.IRO_TEST_PLOT = PLOT; // (the fake Claude links to it: forward.fake.mjs)
+process.env.IRO_TEST_PLOT = PLOT; // (the fake engine links to it: forward.engine.mjs)
 
-// ---- what Claude writes, as Slack shows it; what the user writes, as the session gets it ----
+// ---- what the session writes, as Slack shows it; what the user writes, as the session gets it ----
 function formats() {
   const t = toSlack(':::log\n\nsteps\n\n:::\n\n:::reply\n\n**Bold** and *it*, `a<b`, [docs](https://x.org/d), [p.png](/tmp/p.png), [train.py:3-9](/x/train.py:3-9).\n\n# Head\n- one\n\n| a | b |\n|---|---|\n| 中文 | 2 |\n\n```mermaid\ngraph TD\n```\n\n:::\n\n:::ask[2]\n\nDelete it?\n\n:::');
   check(t.text === '*Bold* and _it_, `a&lt;b`, <https://x.org/d|docs>, `p.png`, `train.py:3-9`.\n\n*Head*\n• one\n\n```\na     b\n中文  2\n```\n\n_(diagram: open in IroWell)_\n\n🙋 *2.*\n> Delete it?'
     && t.files.length === 1 && t.files[0] === '/tmp/p.png' && toSlack(':::log\n\nonly a log\n\n:::').text === '' && toSlack('No marker: a reply.').text === 'No marker: a reply.',
-    `Claude's text in Slack's markup: logs left out, a question in a quote under its number, a table aligned, a picture to upload (${JSON.stringify(t)})`);
+    `the session's text in Slack's markup: logs left out, a question in a quote under its number, a table aligned, a picture to upload (${JSON.stringify(t)})`);
   const qs = [{ question: 'A?', options: [{ label: 'x' }, { label: 'y' }] }, { question: 'B?', options: [{ label: 'p' }, { label: 'q' }] }];
   check(JSON.stringify(parseAnswers(qs, '1a 2b').answers) === '{"A?":"x","B?":"q"}' && parseAnswers(qs, '1b 2 use sqlite').answers['B?'] === 'use sqlite'
     && /Answer each/.test(parseAnswers(qs, 'a').error) && parseAnswers([qs[0]], 'b').answers['A?'] === 'y' && parseAnswers([qs[0]], 'Y').answers['A?'] === 'y'
@@ -51,7 +52,7 @@ async function daemonOnly() {
   const settled = () => evs.findLast((e) => e.sid === sid && e.kind === 'ev' && e.ev.type === 'ask.done');
 
   // A message in the thread goes to the session (from Slack), with 👀; the turn's last message says it works, then
-  // holds what Claude wrote (its log left out), and the picture follows
+  // holds what the session wrote (its log left out), and the picture follows
   const env1 = slack.message(ME, 'Start the work', root.ts);
   check(await until(() => toldUser().some((e) => e.text === 'Start the work' && e.via === 'slack'), 5000) && await until(() => slack.reactions().some((r) => r.name === 'eyes'), 3000),
     'what the user writes in the thread reaches the session, as from Slack, and gets 👀');
@@ -78,22 +79,22 @@ async function daemonOnly() {
   slack.message(ME, '1b 2 use 9090', root.ts);
   await ended(4);
   const qDone = settled()?.ev;
-  check(qDone?.answers?.['0']?.[0] === 'SQLite' && qDone.answers['1']?.[0] === 'use 9090' && await until(() => edits(q2.ts).some((u) => /✅ Answered: SQLite; use 9090/.test(u.text) && u.blocks.length === 1), 3000),
+  check(qDone?.answers?.db?.[0] === 'sqlite' && qDone.answers.port?.[0] === 'use 9090' && await until(() => edits(q2.ts).some((u) => /✅ Answered: SQLite; use 9090/.test(u.text) && u.blocks.length === 1), 3000),
     `the reply answers them, and the message says how (${JSON.stringify(qDone?.answers)})`);
   slack.message(ME, 'Ask me one', root.ts);
   const q1 = await until(() => [...slack.updates(), ...inThread()].some((p) => /Retry or fix\?/.test(p.text) && p.blocks?.[1]), 8000) && [...slack.updates(), ...inThread()].find((p) => /Retry or fix\?/.test(p.text));
   const fix = q1?.blocks[1].elements.find((b) => b.text.text === 'Fix');
   slack.click(ME, fix.action_id, JSON.parse(fix.value), q1.ts);
   await ended(5);
-  check(settled()?.ev.answers?.['0']?.[0] === 'Fix', 'one question: a click on an option answers it');
+  check(settled()?.ev.answers?.flaky?.[0] === 'fix', 'one question: a click on an option answers it');
 
-  // A tool permission: the user's words in the thread deny it, and Claude is told them
+  // A tool permission: the user's words in the thread deny it, and the session is told them
   slack.message(ME, 'Clean the build', root.ts);
-  const perm = await until(() => [...slack.updates(), ...inThread()].some((p) => /^🙋 \*Bash\* `rm -rf build`/.test(p.text)), 8000) && [...slack.updates(), ...inThread()].find((p) => /^🙋 \*Bash\*/.test(p.text));
+  const perm = await until(() => [...slack.updates(), ...inThread()].some((p) => /^🙋 \*Shell\* `rm -rf build`/.test(p.text)), 8000) && [...slack.updates(), ...inThread()].find((p) => /^🙋 \*Shell\*/.test(p.text));
   check(!!perm && perm.blocks[1].elements.map((b) => b.action_id).join() === 'fwd_allow,fwd_deny', 'a tool permission: Allow and Deny');
   slack.message(ME, 'no, keep the build', root.ts);
   await ended(6);
-  check(settled()?.ev.choice === 'deny' && await until(() => edits(perm.ts).some((u) => /✋ Denied: “no, keep the build”/.test(u.text)), 3000)
+  check(settled()?.ev.choice === 'no' && await until(() => edits(perm.ts).some((u) => /✋ Denied: “no, keep the build”/.test(u.text)), 3000)
     && !toldUser().some((e) => e.text === 'no, keep the build'), 'words in the thread while it waits deny it (they are not a new message), and the message says so');
 
   // Stop: the turn is interrupted, its message says so

@@ -1,7 +1,9 @@
 // The composer and what sits around it, on a blank session: the rail, menus, the input's growth, pasting,
-// /color, ⌥M's dead key, /keybindings, and @ completion.
-import { check, wait, seen, expectSoon, endSuite, command, reloadPage } from '../lib.mjs';
+// /color, ⌥M's dead key, /keybindings, and @ completion. On the fake engine.
+import { check, wait, seen, expectSoon, endSuite, command, reloadPage, onFakes } from '../lib.mjs';
 import { start, work, openBlank } from './_qa.mjs';
+
+onFakes();
 
 const WORK = work('input-work');
 const S = await start({ clipboard: true });
@@ -80,7 +82,7 @@ check(await page.evaluate(() => { const w = document.querySelector('.input-wrap'
 }
 
 // pasting: text wins over the picture of it an app adds (Excel, Feishu, Typeless); images attach when there
-// is no text, or the text is only their file names (Finder); a type Claude can't take says so
+// is no text, or the text is only their file names (Finder); a type the engine can't take says so
 {
   const thumbs = () => page.locator('#attach .thumb').count();
   const pastePng = (text, name) => page.evaluate(async ([text, name]) => {
@@ -114,7 +116,7 @@ check(await page.evaluate(() => { const w = document.querySelector('.input-wrap'
     dt.items.add(new File([new Uint8Array(8)], 'a.tiff', { type: 'image/tiff' }));
     document.getElementById('input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   });
-  check(await seen(page.locator('.toast.note', { hasText: "can't be attached" }), 3000) && await thumbs() === 0, 'an image of a type Claude can\'t take says so');
+  check(await seen(page.locator('.toast.note', { hasText: "can't be attached" }), 3000) && await thumbs() === 0, 'an image of a type the engine can\'t take says so');
   await page.fill('#input', '');
 }
 

@@ -1,35 +1,36 @@
 // Archiving live sidebar sessions (right-click → Archive): an archived row stays gone across a page reload
 // and a daemon restart, the rows left keep their own conversations, and reopening one from Past sessions
 // brings it back. (Archiving a remembered, detached row: test/suites/sidebar.mjs.) The three conversations are
-// transcripts written here, reopened: no turns.
+// the fake engine's, written here, reopened: no turns. (Claude's transcripts read back: test/suites/claude-sidebar.mjs.)
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { PORT, check, until, wait, startSuite, addFolder, killDaemon, openFolderHistory, hold, workDir, reloadPage, endSuite } from '../lib.mjs';
+import { PORT, check, until, wait, startSuite, addFolder, killDaemon, openFolderHistory, hold, workDir, reloadPage, endSuite, onFakes } from '../lib.mjs';
 
+onFakes();
 const DIR = workDir('work-archive');
 const WORDS = ['ALPHA', 'BRAVO', 'CHARLIE'];
-// A transcript as Claude Code writes it (test/fakeclaude/claude.mjs writes the same): one question, its answer.
-function transcript(word, i) {
-  const id = randomUUID(), q = randomUUID(), a = randomUUID(), t = Date.now() - (10 - i) * 60e3;
-  const base = { isSidechain: false, userType: 'external', entrypoint: 'sdk-ts', cwd: DIR, sessionId: id, version: '2.1.310' };
-  const lines = [
-    { ...base, parentUuid: null, type: 'user', message: { role: 'user', content: `Reply with just the word ${word}.` }, uuid: q, timestamp: new Date(t).toISOString(), promptId: randomUUID() },
-    { ...base, parentUuid: q, type: 'assistant', uuid: a, timestamp: new Date(t + 1000).toISOString(), message: { id: `msg_${a.slice(0, 8)}`, type: 'message', role: 'assistant', model: 'claude-sonnet-5-5',
-      content: [{ type: 'text', text: word }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
+// A conversation as the fake engine keeps it in its home (server/engines/fake): one question, its answer.
+function conversation(word, i) {
+  const id = randomUUID(), turn = randomUUID(), t = Date.now() - (10 - i) * 60e3;
+  const events = [
+    { type: 'turn.start', turn, by: 'user', at: t },
+    { type: 'item', turn, phase: 'end', at: t, id: randomUUID(), kind: 'user', text: `Reply with just the word ${word}.` },
+    { type: 'item', turn, phase: 'end', at: t + 1000, id: randomUUID(), kind: 'text', text: word },
+    { type: 'turn.end', turn, how: 'done', tokens: { input: 10, output: 10 }, at: t + 1000 },
   ];
-  const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', DIR.replace(/[^a-zA-Z0-9]/g, '-'));
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const home = path.join(process.env.IRO_DIR, 'engines', 'fake-a');
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, `${id}.json`), JSON.stringify({ id, cwd: DIR, title: '', at: t + 1000, turns: [{ turn, events }] }));
   return id;
 }
-const ids = WORDS.map(transcript);
+const ids = WORDS.map(conversation);
 
 const { client, cmd, browser, page, pageErrors: errors } = await startSuite(PORT);
 await addFolder(page, DIR);
 const opened = [];
-for (const id of ids) opened.push(await cmd({ type: 'resume', engine: 'claude', nativeSessionId: id, cwd: DIR }));
-check(opened.every((r) => r.data?.sid), `the three sessions reopen from their transcripts (${opened.map((r) => r.error || 'ok')})`);
+for (const id of ids) opened.push(await cmd({ type: 'resume', engine: 'fake-a', nativeSessionId: id, cwd: DIR }));
+check(opened.every((r) => r.data?.sid), `the three sessions reopen from their conversations (${opened.map((r) => r.error || 'ok')})`);
 const rows = () => page.locator(`.folder[data-dir="${DIR}"] .sess`);
 await until(async () => (await page.locator(`.folder[data-dir="${DIR}"] .sess.idle`).count()) === 3, 15000, 'all three live');
 await openFolderHistory(page, DIR);

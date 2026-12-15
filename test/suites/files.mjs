@@ -1,11 +1,13 @@
 // Files a reply points at: which links are file references, what a click / ⌘-click does, the viewer (lines a
 // link names), big files fetched in chunks and kept in memory, images (zoom and pan), SVG, and videos (converted
-// on this computer, stepped frame by frame).
+// on this computer, stepped frame by frame). On the fake engine.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { check, wait, seen, expectSoon, endSuite, showMarkdown } from '../lib.mjs';
+import { check, wait, seen, expectSoon, endSuite, showMarkdown, onFakes } from '../lib.mjs';
 import { start, work, openBlank } from './_qa.mjs';
+
+onFakes();
 
 const WORK = work('files-work');
 fs.mkdirSync(path.join(WORK, 'img'));

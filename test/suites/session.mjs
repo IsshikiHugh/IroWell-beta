@@ -1,9 +1,12 @@
-// A session in the page, end to end on the fake Claude: a missing folder refused; a question card (bell in the
+// A session in the page, end to end on the fake engine: a missing folder refused; a question card (bell in the
 // tab's title, steady options, own answer, folding); Always allow; two sessions and a reload; Enter sends; the
-// logo under the feed while Claude works; a dropped transport shown in the page.
-import { PORT, startSuite, startSession, workDir, check, expectSoon, until, wait, seen, reloadPage, endSuite } from '../lib.mjs';
+// logo under the feed while the engine works; a dropped transport shown in the page. (What Claude is told of an
+// answer and of Always allow: test/suites/claude-feed.mjs.)
+import { PORT, startSuite, startSession, workDir, check, expectSoon, until, wait, seen, reloadPage, endSuite, onFakes } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+
+onFakes();
 
 const WORK = workDir('session-work');
 const { client, browser, page, errors } = await startSuite(PORT, { viewport: { width: 1300, height: 900 }, dialog: 'dismiss' });
@@ -53,17 +56,17 @@ check(!(await answered.locator('.approval').isVisible()), 'an answered question 
 await answered.locator('.tool-head').click();
 check(await answered.locator('.approval').isVisible(), 'and unfolds again');
 
-// ---- Always allow: the Write that follows asks, the next one does not ----
+// ---- Always allow: the edit that follows asks, the next one does not ----
 const always = page.locator('.approval button', { hasText: 'Always allow' });
-check(await seen(always, 15000), 'the Write asks, with Always allow offered');
+check(await seen(always, 15000), 'the edit asks, with Always allow offered');
 await always.click();
 await page.getByText('✓ always allowed').waitFor({ state: 'attached', timeout: 10000 });
 await page.locator('.meta.result').first().waitFor({ timeout: 15000 });
-check(fs.readFileSync(path.join(WORK, 'color.txt'), 'utf8') === 'Blue', 'the answer reached Claude: color.txt = Blue');
+check(fs.readFileSync(path.join(WORK, 'color.txt'), 'utf8') === 'Blue', 'the answer reached the engine: color.txt = Blue');
 await page.fill('#input', 'Write b.txt');
 await page.press('#input', 'Enter');
 await page.locator('.meta.result').nth(1).waitFor({ timeout: 15000 });
-check(await page.locator('.approval:not(:has(.q))').count() === 1 && fs.existsSync(path.join(WORK, 'b.txt')), 'the second Write is not asked again');
+check(await page.locator('.approval:not(:has(.q))').count() === 1 && fs.existsSync(path.join(WORK, 'b.txt')), 'the second edit is not asked again');
 
 // ---- a second session, then a reload ----
 await startSession(page, WORK, 'Reply with just: second');
@@ -77,7 +80,7 @@ check(await page.locator('.sess').count() === 2, 'sessions survive a page reload
 await page.locator('.sess', { hasText: 'Ask me which color' }).click();
 check(await seen(page.locator('.tool.answered label:has-text("Blue") input:checked')), 'its history is replayed after the reload (the answer still selected)');
 
-// ---- Enter sends; the logo turns under the latest message while Claude works ----
+// ---- Enter sends; the logo turns under the latest message while the engine works ----
 await page.locator('.sess', { hasText: 'second' }).click();
 await page.fill('#input', 'Reply with just: third');
 await page.press('#input', 'Enter');
@@ -87,7 +90,7 @@ await page.locator('.md.assistant:not(.live)', { hasText: 'third' }).waitFor({ t
 check(await page.$eval('#input', (e) => e.value) === '', 'Enter sends and clears the input');
 // (it hides, keeping its place: the feed does not jump)
 const gone = await page.waitForFunction(() => getComputedStyle(document.querySelector('.feed-thinking')).visibility === 'hidden', null, { timeout: 10000 }).then(() => true, () => false);
-check(thinking && gone, `while Claude works the logo turns under the latest message, and it hides once the turn is over (${thinking}, ${gone})`);
+check(thinking && gone, `while the engine works the logo turns under the latest message, and it hides once the turn is over (${thinking}, ${gone})`);
 
 // ---- a dropped transport shows in the page ----
 process.kill(client.pid, 'SIGUSR2'); // the client drops its connection to the daemon

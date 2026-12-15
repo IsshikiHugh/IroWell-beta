@@ -1,15 +1,17 @@
 // Quoting the conversation and naming attachments in the text: the conversation's right-click menu, > on a
 // selection, the row above the input (q1, p1), their chips in the box (<q1>, <p1>: typed, or dragged in), and what
-// goes to Claude (a quote and an image where the text names them, the others first).
+// goes to the engine (a quote and an image where the text names them, the others first). On the fake engine; how
+// Claude gets the picture in its place: test/suites/claude-feed.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, seen, expectSoon, endSuite, startSession, outDir } from '../lib.mjs';
+import { check, seen, expectSoon, endSuite, startSession, outDir, onFakes } from '../lib.mjs';
 import { start, work } from './_qa.mjs';
 
+onFakes();
 const WORK = work('quote-work');
 const S = await start({ clipboard: true });
 const { page } = S;
-const REPLY = 'The page keeps the clock skew. Every replayed event carries the server time'; // (the fake Claude drops a last full stop)
+const REPLY = 'The page keeps the clock skew. Every replayed event carries the server time';
 await startSession(page, WORK, `Reply with just: ${REPLY}`);
 // (typed out first: the reply's own block shows once that is done)
 await expectSoon(() => seen(page.locator('.md.assistant:not(.live) p', { hasText: 'Every replayed event' }), 1000), 'the reply comes', 15000);
@@ -78,20 +80,15 @@ const select = (what) => page.evaluate((what) => {
   await page.screenshot({ path: path.join(outDir(), 'quote-sent.png') });
 }
 
-// what Claude got: the quote where it was named, the picture between the words around it
+// what the engine got: the quote where it was named, the picture's mark (OBJ) where it was named in the text
 {
-  // (the transcripts the fake Claude keeps: what it got, as it got it)
-  const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects');
-  const lines = () => fs.readdirSync(dir).flatMap((d) => fs.readdirSync(path.join(dir, d)).filter((f) => f.endsWith('.jsonl')).map((f) => fs.readFileSync(path.join(dir, d, f), 'utf8'))).join('\n');
-  let content = null;
-  await expectSoon(async () => {
-    const users = lines().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.type === 'user' && Array.isArray(m.message?.content) && m.message.content.some((b) => b.type === 'image'));
-    content = users.at(-1)?.message.content;
-    return !!content;
-  }, 'the message with the picture reaches Claude', 10000);
-  const kinds = content.map((b) => b.type).join(',');
-  check(kinds === 'text,image,text' && content[0].text === '> Every replayed event carries the server time\nWhat does this mean, next to ' && content[2].text === '?',
-    `Claude gets the quote as a quote block, and the picture where it was named (${JSON.stringify(content.map((b) => b.type === 'text' ? b.text : b.type))})`);
+  // (the conversations the fake engine keeps: each message as it got it)
+  const dir = path.join(process.env.IRO_DIR, 'engines', 'fake-a');
+  const got = () => fs.readdirSync(dir).filter((f) => f.endsWith('.json')).flatMap((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).turns)
+    .flatMap((t) => t.events).filter((e) => e.type === 'item' && e.kind === 'user' && e.images?.length);
+  const m = await expectSoon(() => got().at(-1), 'the message with the picture reaches the engine', 10000);
+  check(m?.text === '> Every replayed event carries the server time\nWhat does this mean, next to \uFFFC?' && m.images.length === 1 && m.images[0].type === 'image/png',
+    `the engine gets the quote as a quote block, and the picture's mark where it was named (${JSON.stringify(m && { text: m.text, images: m.images.map((i) => i.type) })})`);
 }
 
 // > on a selection quotes it too; a quote the text doesn't name goes first
@@ -165,7 +162,7 @@ const select = (what) => page.evaluate((what) => {
 {
   await page.fill('#input', 'Wait for go.txt. Then reply with just: done');
   await page.keyboard.press('Enter');
-  await expectSoon(async () => !(await page.locator('#stop').isDisabled()), 'a turn that keeps Claude busy', 10000);
+  await expectSoon(async () => !(await page.locator('#stop').isDisabled()), 'a turn that keeps the engine busy', 10000);
   await select('Every replayed event');
   await page.keyboard.press('Shift+Period');
   await page.fill('#input', '<q1>\nWhat about this?');

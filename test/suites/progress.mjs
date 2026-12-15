@@ -1,12 +1,13 @@
 // The progress list (irowell:progress): a session starts one with the skill's script; from then on it sits at the
-// rail's foot, the user edits it there, and the script reports what they changed. The script runs here as the
-// session's Bash runs it: the session's Claude session id (from its first turn, on the fake) and a live CLI's pid
-// in its environment.
+// rail's foot, the user edits it there, and the script reports what they changed. On the fake engine. The script runs
+// here as a session's command runs it: the session's id in its environment (in CLAUDE_CODE_SESSION_ID, one of the two
+// names the script reads it from), with a live CLI's pid.
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { REPO, PORT, check, until, wait, expectSoon, startSuite, addFolder, workDir, logNow, reloadPage, endSuite } from '../lib.mjs';
+import { REPO, PORT, check, until, wait, expectSoon, startSuite, addFolder, workDir, logNow, reloadPage, endSuite, onFakes } from '../lib.mjs';
 import { rpcOf, stageFeed, sidePage, blankSession } from './_qc.mjs';
 
+onFakes();
 const WORK = workDir('progress-work');
 const api = await startSuite(PORT);
 const { page, errors, token } = api;
@@ -19,34 +20,34 @@ const other = await sidePage(page, errors);
 await blankSession(rpc, WORK, 'another task', other);
 
 const sid = await blankSession(rpc, WORK, 'long task', page);
-// The session's first turn tells the page its Claude session id, and the page asks for its list (none yet: that
-// answer must not land after the first add's).
+// The page knows the session's id, and asks for its list (none yet: that answer must not land after the first add's).
 const asked = page.waitForResponse((r) => r.url().endsWith('/cmd') && JSON.parse(r.request().postData() || '{}').type === 'progress', { timeout: 10000 }).catch(() => {});
 await rpc({ type: 'send', sid, text: 'hello' });
-const ID = await expectSoon(async () => (await logNow(PORT, token)).find((e) => e.sid === sid && e.kind === 'init')?.nativeSessionId, 'the session has its Claude session id');
+const ID = await expectSoon(async () => (await logNow(PORT, token)).find((e) => e.sid === sid && e.kind === 'init')?.nativeSessionId, 'the session has its id');
 await asked;
 
-// (CLAUDE_PID: a CLI that runs, as a live session's Bash tool has it; without one every daemon here lists the script as left running)
+// (CLAUDE_PID: a CLI that runs, as a live Claude session's Bash tool has it; without one, any daemon here that runs Claude
+// (another suite's, the user's own) lists the script as left running)
 const cli = (...args) => {
   try { return execFileSync(process.execPath, [path.join(REPO, 'skills', 'progress', 'progress.mjs'), ...args], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: ID, CLAUDE_PID: String(process.pid) }, stdio: 'pipe' }).toString(); }
   catch (e) { return String(e.stdout) + String(e.stderr); }
 };
 const items = () => page.evaluate(() => [...document.querySelectorAll('#progress .pg-item')].map((r) => `${r.className.replace('pg-item ', '')}:${r.querySelector('.pg-text').textContent}`).join(' | '));
 const item = (text) => page.locator('#progress .pg-item', { hasText: text });
-const listOnServer = async () => (await rpc({ type: 'progress', claudeSessionId: ID })).data;
+const listOnServer = async () => (await rpc({ type: 'progress', nativeSessionId: ID })).data;
 
 check(/no progress list yet/.test(cli()), 'progress: a session has no list until it starts one');
 check((await rpc({ type: 'progressCli', session: ID, op: 'add', texts: ['x'] })).status === 400, 'the page can\'t write to a list as the session');
-check(/no progress list/.test((await rpc({ type: 'progressEdit', claudeSessionId: ID, op: 'add', texts: ['x'] })).error || '') && await listOnServer() === null,
+check(/no progress list/.test((await rpc({ type: 'progressEdit', nativeSessionId: ID, op: 'add', texts: ['x'] })).error || '') && await listOnServer() === null,
   'nor start one: only the session does (the skill)');
-check(/No such session/.test((await rpc({ type: 'progress', claudeSessionId: '../folders' })).error || ''), 'a list is named by a session id, never a path');
+check(/No such session/.test((await rpc({ type: 'progress', nativeSessionId: '../folders' })).error || ''), 'a list is named by a session id, never a path');
 check(await page.locator('#progress').isHidden(), 'the rail shows no progress list before there is one');
 const started = cli('add', 'Load the data', 'Train the baseline', 'Write it up');
 check(started === 'Progress list (0 of 3 done)\n  1 [ ] Load the data\n  2 [ ] Train the baseline\n  3 [ ] Write it up\n', `the script's first add starts the list and prints it (${JSON.stringify(started)})`);
 await item('Write it up').waitFor({ timeout: 5000 }).catch(() => {});
 cli('done', '1'); cli('doing', '2');
 await until(async () => await items() === 'done:Load the data | doing:Train the baseline | todo:Write it up', 5000); // (two changes: two lists sent)
-check(await items() === 'done:Load the data | doing:Train the baseline | todo:Write it up', `it shows in the rail as Claude changes it (${await items()})`);
+check(await items() === 'done:Load the data | doing:Train the baseline | todo:Write it up', `it shows in the rail as the session changes it (${await items()})`);
 check(await other.locator('#progress').isHidden(), 'only for the session it belongs to');
 const place = () => page.evaluate(() => {
   const r = document.getElementById('rail').getBoundingClientRect(), b = document.getElementById('progress').getBoundingClientRect();
@@ -69,10 +70,10 @@ const accent = await page.evaluate(() => { const d = document.createElement('i')
 check(field.on && field.outline === 'none' && field.edge.includes(accent), `a click on an item's text makes it a field with the accent on its edge, not the browser's ring (${JSON.stringify(field)})`);
 await page.keyboard.press('End');
 await page.keyboard.type(' twice');
-const meanwhile = cli('add', 'Check the numbers'); // Claude adds one meanwhile: the field keeps its text and its focus
+const meanwhile = cli('add', 'Check the numbers'); // the session adds one meanwhile: the field keeps its text and its focus
 check(/\n\nThe user changed the list since you last read it:\n +\d\d-\d\d \d\d:\d\d  marked 3 done \(was todo\): "Write it up"\n$/.test(meanwhile), `whatever the script is run for, its output ends with what the user changed since (${JSON.stringify(meanwhile)})`);
-await wait(300); // (the list Claude changed reaches the page meanwhile)
-check(await item('Train the baseline twice').locator('.pg-text').evaluate((t) => document.activeElement === t) && await item('Check the numbers').count() === 0, 'a change from Claude meanwhile waits for the field');
+await wait(300); // (the list the session changed reaches the page meanwhile)
+check(await item('Train the baseline twice').locator('.pg-text').evaluate((t) => document.activeElement === t) && await item('Check the numbers').count() === 0, 'a change from the session meanwhile waits for the field');
 await page.keyboard.press('Enter');
 await item('Check the numbers').waitFor({ timeout: 5000 }).catch(() => {});
 await page.fill('#progress .pg-add', 'Report GPU hours');
@@ -92,7 +93,7 @@ const told = cli();
 check(told.startsWith('Progress list (1 of 4 done)\n  5 [ ] Report GPU hours\n  2 [~] Train the baseline twice\n  3 [x] Write it up\n  4 [ ] Check the numbers\n\nThe user changed the list since you last read it:\n')
   && ['reworded 2: "Train the baseline" -> "Train the baseline twice"', 'added 5 "Report GPU hours" below 4', 'moved 5 below 1: "Report GPU hours"', 'removed 1 (was done): "Load the data"']
     .every((l, i, all) => told.includes(l) && (!i || told.indexOf(all[i - 1]) < told.indexOf(l))) && !/Check the numbers"|Write it up"/.test(told),
-  `the next time, the changes after that, in order: not Claude's own, nor one it was told already (${JSON.stringify(told)})`);
+  `the next time, the changes after that, in order: not the session's own, nor one it was told already (${JSON.stringify(told)})`);
 check(!/The user changed/.test(cli()), 'each change is told once');
 const all = cli('log');
 check(/you +added 1 "Load the data" at the top/.test(all) && /user +removed 1 \(was done\): "Load the data"/.test(all), 'the log keeps every change with who made it');
@@ -140,7 +141,7 @@ await page.locator('#progress').waitFor({ state: 'hidden', timeout: 5000 }).catc
 await page.mouse.up();
 await until(async () => await listOnServer() === null, 5000); // (it is hidden before the server has it)
 check(await page.locator('#progress').isHidden() && await listOnServer() === null, 'held, End ends the list: it leaves the rail');
-check(/no progress list/.test((await rpc({ type: 'progressEdit', claudeSessionId: ID, op: 'add', texts: ['x'] })).error || ''), 'and the page can\'t write to it any more');
+check(/no progress list/.test((await rpc({ type: 'progressEdit', nativeSessionId: ID, op: 'add', texts: ['x'] })).error || ''), 'and the page can\'t write to it any more');
 const ended = cli();
 check(/^Progress list: ended\. `add` starts a new one\.\n\nThe user changed the list since you last read it:\n +\d\d-\d\d \d\d:\d\d  ended the list \(1 of 44 done\)\n$/.test(ended), `the session is told the user ended it (${JSON.stringify(ended)})`);
 check(/user +ended the list \(1 of 44 done\)/.test(cli('log')), 'the log keeps it');
@@ -154,22 +155,22 @@ check(/^Progress list: ended\. `add` starts a new one\.\n$/.test(cli('end')), 't
 await page.locator('#progress').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 check(await page.locator('#progress').isHidden() && /The list has no item 46|no progress list/.test(cli('done', '46')), 'and it leaves the rail too');
 
-// the Todo tab: the user's own list for the session, kept by hand, which Claude never sees
+// the Todo tab: the user's own list for the session, kept by hand, which the session never sees
 const todos = (pg = page) => pg.evaluate(() => [...document.querySelectorAll('#todo .pg-item')].map((r) => `${r.className.replace('pg-item ', '')}:${r.querySelector('.pg-text').textContent}`).join(' | '));
 await page.click('#railtabs button[data-tab="todo"]');
 check(await page.locator('#todo .pg-add').isEnabled() && await todos() === '', 'Todo: a session\'s to-do list is there from the start, empty');
 for (const t of ['Read the paper', 'Ask about the GPUs']) { await page.fill('#todo .pg-add', t); await page.press('#todo .pg-add', 'Enter'); }
-await until(async () => (await rpc({ type: 'todo', claudeSessionId: ID })).data?.items.length === 2, 5000);
+await until(async () => (await rpc({ type: 'todo', nativeSessionId: ID })).data?.items.length === 2, 5000);
 await page.locator('#todo .pg-item', { hasText: 'Read the paper' }).locator('.pg-state').click();
-await until(async () => (await rpc({ type: 'todo', claudeSessionId: ID })).data?.items[0].state === 'done', 5000);
+await until(async () => (await rpc({ type: 'todo', nativeSessionId: ID })).data?.items[0].state === 'done', 5000);
 check(await todos() === 'done:Read the paper | todo:Ask about the GPUs', `added and marked by hand, as a progress list's items (${await todos()})`);
-const toClaude = cli() + cli('log');
-check(!/Read the paper|Ask about the GPUs/.test(toClaude) && await page.locator('#progress').isHidden(), 'Claude is never shown it, and it is not the progress list');
+const toSession = cli() + cli('log');
+check(!/Read the paper|Ask about the GPUs/.test(toSession) && await page.locator('#progress').isHidden(), 'the session is never shown it, and it is not the progress list');
 await other.click('#railtabs button[data-tab="todo"]');
 check(await todos(other) === '', 'only for the session it belongs to');
 await reloadPage(page, 'long task');
 await page.locator('#todo .pg-item').nth(1).waitFor({ timeout: 5000 }).catch(() => {});
 check(await todos() === 'done:Read the paper | todo:Ask about the GPUs', `it is kept on the server (${await todos()})`);
-check(/No such session/.test((await rpc({ type: 'todoEdit', claudeSessionId: '../folders', op: 'add', texts: ['x'] })).error || ''), 'a to-do list is named by a session id, never a path');
+check(/No such session/.test((await rpc({ type: 'todoEdit', nativeSessionId: '../folders', op: 'add', texts: ['x'] })).error || ''), 'a to-do list is named by a session id, never a path');
 
 await endSuite(api);

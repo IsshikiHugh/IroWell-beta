@@ -1,9 +1,13 @@
 // Around a turn: the event log's trim; /clear and /detach waiting in the queue; the moment (1 s) a message is held
-// before Claude gets it, and what Stop, a rewind, Detach and Ctrl+C do in it; where a dialog opens, and press and
+// before the engine gets it, and what Stop, a rewind, Detach and Ctrl+C do in it; where a dialog opens, and press and
 // hold; a new session and a branch shown before the server answers; streamed text typed out; text with no marker;
-// request cards. Claude is the fake (its built-in replies: "ok", and the codeword it was told, if it was).
-import { PORT, check, until, wait, startSuite, addFolder, eventStream, workDir, transcript, logNow, routeCmd, endSuite } from '../lib.mjs';
+// request cards. On the fake engine (turns.engine.mjs: the codeword it was told, if it was).
+import fs from 'node:fs';
+import path from 'node:path';
+import { PORT, check, until, wait, startSuite, addFolder, eventStream, workDir, logNow, routeCmd, endSuite, onFakes } from '../lib.mjs';
 import { rpcOf, stageFeed, sidePage, blankSession, openSession } from './_qc.mjs';
+
+onFakes();
 
 delete process.env.IRO_HOLD_MS; // the held moment as the daemon has it (5 s): the other suites send at once (test/lib.mjs)
 process.env.IRO_COMPACT_MS = '500'; // the event log is trimmed every half second (else every minute)
@@ -28,6 +32,12 @@ const results = (sid) => of(sid).filter(isResult);
 const texts = (sid) => of(sid).filter((e) => e.kind === 'user_text');
 const logOf = async (sid) => (await logNow(PORT, token)).filter((e) => e.sid === sid);
 const active = () => page.evaluate(() => document.querySelector('.sess.active .sess-title')?.textContent);
+// What the engine got in session `sid`: the messages in the conversation the fake engine keeps.
+const engineGot = (sid) => {
+  const id = T.claudeId(sid), file = id && path.join(process.env.IRO_DIR, 'engines', 'fake-a', `${id}.json`);
+  if (!file || !fs.existsSync(file)) return [];
+  return JSON.parse(fs.readFileSync(file, 'utf8')).turns.flatMap((t) => t.events).filter((e) => e.type === 'item' && e.kind === 'user').map((e) => e.text);
+};
 
 // ---- the event log keeps only what a gone session's row needs; an archived one goes entirely ----
 {
@@ -100,7 +110,7 @@ const active = () => page.evaluate(() => document.querySelector('.sess.active .s
   for (const sid of [A, D, next.sid]) await rpc({ type: 'archive', sid });
 }
 
-// ---- a message that starts a turn is held a moment (5 s) before the CLI gets it: Stop then takes it back ----
+// ---- a message that starts a turn is held a moment (5 s) before the engine gets it: Stop then takes it back ----
 {
   // Stop right away: out of the conversation (for a page that opens later too), its text returned, never sent
   const A = await blankSession(rpc, WORK, 'hold-stop');
@@ -112,13 +122,13 @@ const active = () => page.evaluate(() => document.querySelector('.sess.active .s
     'the pages are told it is gone, and the session is idle again');
   check(!(await logOf(A)).some((e) => e.kind === 'user_text'), 'the log no longer has it');
 
-  // not stopped: it goes after the moment, and Claude answers it (and never heard the one taken back)
+  // not stopped: it goes after the moment, and the engine answers it (and never heard the one taken back)
   await rpc({ type: 'send', sid: A, text: 'What is the codeword?' });
   await until(() => results(A).length === 1, 15000, 'the answer to the codeword question');
   const sent = texts(A).at(-1);
   check(results(A).length === 1 && results(A)[0].ts - sent.ts >= 4950 && of(A).filter((e) => e.kind === 'unsent').length === 1,
-    `a message not stopped goes to Claude a moment later (answered ${results(A)[0]?.ts - sent.ts} ms after it was sent)`);
-  check(T.lastText(A) === 'I don\'t know the codeword.', `the message taken back never reached Claude (${T.lastText(A)})`);
+    `a message not stopped goes to the engine a moment later (answered ${results(A)[0]?.ts - sent.ts} ms after it was sent)`);
+  check(T.lastText(A) === 'I don\'t know the codeword.', `the message taken back never reached the engine (${T.lastText(A)})`);
 
   // a second message in the moment: the first goes at once, the second waits its turn in the queue
   await rpc({ type: 'send', sid: A, text: 'first' });
@@ -135,13 +145,13 @@ const active = () => page.evaluate(() => document.querySelector('.sess.active .s
   check(!old && of(A).filter((e) => e.kind === 'unsent').length === 1 && (await logOf(A)).filter((e) => e.kind === 'user_text').length === 4,
     `a Stop that doesn't ask for the message back leaves it sent (${JSON.stringify(old)})`);
 
-  // Detach in the moment: the message comes back with the reply (its CLI stops)
+  // Detach in the moment: the message comes back with the reply (the engine's session stops)
   const answered = results(A).length;
   await rpc({ type: 'send', sid: A, text: 'Remember the codeword BRAVO' });
   const closed = (await rpc({ type: 'close', sid: A, reclaim: true })).data;
   await until(() => has(A, 'closed'), 5000);
   check(closed?.unsent?.text === 'Remember the codeword BRAVO' && of(A).filter((e) => e.kind === 'unsent').length === 2 && results(A).length === answered
-    && !transcript(T.claudeId(A)).includes('BRAVO'), `Detach in the moment takes the message back too (${JSON.stringify(closed)})`);
+    && engineGot(A).length && !engineGot(A).some((t) => t.includes('BRAVO')), `Detach in the moment takes the message back too (${JSON.stringify(closed)})`);
 
   // rewound to in the moment: it is simply taken back; the session stays
   const B = await blankSession(rpc, WORK, 'hold-rewind');
@@ -402,7 +412,7 @@ const p3 = await sidePage(page, errors);
 const requestsSid = await blankSession(rpc, WORK, 'requests');
 const unmarkedSid = await blankSession(rpc, WORK, 'unmarked', p3);
 
-// ---- text Claude leaves without a marker: the reply while it is the last thing written, a log once more follows in the turn ----
+// ---- text an engine leaves without a marker: the reply while it is the last thing written, a log once more follows in the turn ----
 {
   const sid = unmarkedSid;
   const seen = await p3.evaluate(async (sid) => {
@@ -416,7 +426,7 @@ const unmarkedSid = await blankSession(rpc, WORK, 'unmarked', p3);
     const out = [];
     feed({ kind: 'user_text', text: 'first' });
     say('Now the config dataclasses.'); await tick(); out.push(kinds());
-    item({ kind: 'tool', tool: 'command', name: 'Bash', command: 'ls', phase: 'start' }); await tick(); out.push(kinds());
+    item({ kind: 'tool', tool: 'command', name: 'Shell', command: 'ls', phase: 'start' }); await tick(); out.push(kinds());
     say(':::reply\nMarked.\n:::\n\nAnd the answer, unmarked.'); await tick(); out.push(kinds());
     feed({ kind: 'user_text', text: 'second' }); turn = 't2';
     say('Next turn.'); await tick(); out.push(kinds());

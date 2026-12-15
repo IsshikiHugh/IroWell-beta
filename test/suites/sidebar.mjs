@@ -1,25 +1,33 @@
 // The sidebar: sessions remembered from before a daemon restart (/color, /rename, reattach), the rows of a
-// folder, drafts (+ on a folder), each session's own input, and archiving.
+// folder, drafts (+ on a folder), each session's own input, and archiving. On the fake engine. (Claude's own: the
+// sidebar list of an older IroWell, a folder's Claude settings: test/suites/claude-sidebar.mjs.)
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { check, expectSoon, endSuite, command, addFolder, hold, newDraft, workDir, routeCmd, seen, MODE } from '../lib.mjs';
-import { start, work, openBlank } from './_qa.mjs';
+import { check, expectSoon, endSuite, command, addFolder, hold, newDraft, workDir, routeCmd, seen, onFakes, MODE } from '../lib.mjs';
+import { start, openBlank } from './_qa.mjs';
 
+onFakes();
 const IRO_DIR = process.env.IRO_DIR;
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(path.join(IRO_DIR, f), 'utf8')); } catch { return null; } };
-// What the daemon keeps of a Claude session (server/core: sessions/<engine>/<hash of its id>.json).
-const record = (id) => readJson(path.join('sessions', 'claude', `${createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`));
+// What the daemon keeps of a session (server/core: sessions/<engine>/<hash of its id>.json).
+const recordFile = (id) => path.join('sessions', 'fake-a', `${createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`);
+const record = (id) => readJson(recordFile(id));
 // Sessions remembered from before a daemon restart: 10 in one folder, of which the newest 8 are listed. (The
 // folder sorts before the work folder.)
-const REM = workDir('sidebar-rem', { '.claude/settings.local.json': JSON.stringify({ permissions: { defaultMode: 'acceptEdits' } }) }); // a draft here shows Accept edits
-const WORK = work('sidebar-work'); // (its settings start Claude in plan mode)
+const REM = workDir('sidebar-rem', { '.fake-engine.json': JSON.stringify({ access: { mode: 'open' } }) }); // a draft here starts in Everything
+const WORK = workDir('sidebar-work');
 const NINE = '00000000-0000-4000-8000-000000000009';
-fs.writeFileSync(path.join(IRO_DIR, 'recent.json'), JSON.stringify({
-  [REM]: Array.from({ length: 10 }, (_, i) => ({ id: `00000000-0000-4000-8000-00000000000${i}`, title: `remembered ${i}`, t: Date.now() - (10 - i) * 60e3 })),
-}));
+// (the core's records of them, and the engine's conversations: empty)
+fs.mkdirSync(path.join(IRO_DIR, 'sessions', 'fake-a'), { recursive: true });
+fs.mkdirSync(path.join(IRO_DIR, 'engines', 'fake-a'), { recursive: true });
+for (let i = 0; i < 10; i++) {
+  const id = `00000000-0000-4000-8000-00000000000${i}`, title = `remembered ${i}`, t = Date.now() - (10 - i) * 60e3;
+  fs.writeFileSync(path.join(IRO_DIR, recordFile(id)), JSON.stringify({ engine: 'fake-a', id, cwd: REM, title, color: null, t }));
+  fs.writeFileSync(path.join(IRO_DIR, 'engines', 'fake-a', `${id}.json`), JSON.stringify({ id, cwd: REM, title, at: t, turns: [] }));
+}
 const S = await start();
 const { page, cmd } = S;
 const REMF = `.folder[data-dir="${REM}"]`, FOLDER = `.folder[data-dir="${WORK}"]`;
@@ -104,17 +112,16 @@ await newDraft(page, WORK);
 check(await page.locator('.draft-intro').isVisible() && await page.locator('.sess.active').count() === 0 && await page.locator(`${FOLDER} .sess`).count() === 1,
   '+ opens a draft session in the folder, with no row of its own until it starts');
 check(!(await page.locator('#input').isDisabled()) && await page.locator('#closeSess').isDisabled(), 'the draft takes input; nothing to detach');
-await expectSoon(async () => { const name = await page.locator('#modelBtn .mb-name').textContent(); return /^[A-Z][a-z]+ \d/.test(name) && name; },
+await expectSoon(async () => { const name = await page.locator('#modelBtn .mb-name').textContent(); return name === 'Large' && name; },
   'a draft names the model it will run, not "Model"', 5000);
-await expectSoon(async () => await page.inputValue(MODE) === 'default', 'a draft in a folder whose settings start in plan mode asks before edits: plan mode is not offered', 5000);
+await expectSoon(async () => await page.inputValue(MODE) === 'ask', 'a draft starts in the engine\'s own default mode', 5000);
 await page.click('#input');
-await page.keyboard.press('Shift+Tab');
 await page.keyboard.press('Shift+Tab');
 check(await page.inputValue(MODE) === 'auto', '⇧Tab sets the draft\'s mode locally');
 // a new session elsewhere does not inherit what another draft was changed to: it starts from its own defaults
 await newDraft(page, REM);
-await expectSoon(async () => await page.locator('.draft-intro').isVisible() && await page.inputValue(MODE) === 'acceptEdits',
-  'a new draft starts in its folder\'s default mode, not the one picked in another draft (acceptEdits)', 5000);
+await expectSoon(async () => await page.locator('.draft-intro').isVisible() && await page.inputValue(MODE) === 'open',
+  'a new draft starts in its folder\'s default mode, not the one picked in another draft (Everything)', 5000);
 await newDraft(page, WORK); // (the empty draft left behind is gone: open it again)
 await page.fill('#input', 'half-written');
 await page.locator(`${FOLDER} .sess`).first().click();

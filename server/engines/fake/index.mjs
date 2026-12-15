@@ -11,6 +11,7 @@
 //   { wait: ms }  { event: { … } }     a pause; any event of the contract
 //   { task: 'text', ms? }              a background task that outlives the turn, and wakes the session when it is done
 //   { fail: 'why' }  { crash: 'why' }  the turn fails; the engine's side dies
+// A folder may have defaults of its own, as an engine's settings there: `.fake-engine.json` in it, { access }.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -53,6 +54,8 @@ const RULES = [
 ];
 
 const tokens = (text) => Math.max(1, Math.ceil(String(text).length / 4));
+const folderOwn = (cwd) => { try { return JSON.parse(fs.readFileSync(path.join(cwd, '.fake-engine.json'), 'utf8')) || {}; } catch { return {}; } };
+const accessIn = (cwd) => ({ ...ACCESS.default, ...folderOwn(cwd).access });
 
 export function fakeEngine({ id = 'fake-a', label = 'Fake A', vendor = 'Nobody', without = [], script = [], pace = 2 } = {}) {
   const off = Array.isArray(without) ? Object.fromEntries(without.map((f) => [f, 'switched off'])) : { ...without };
@@ -85,7 +88,7 @@ function create(host, can, { script, pace }) {
 
   function open(c, { sid, instructions, skills, settings = {}, env = {} }) {
     const S = {
-      sid, instructions, skills, env, access: ACCESS.default, effort: 'medium', model: 'large', ...settings,
+      sid, instructions, skills, env, access: accessIn(c.cwd), effort: 'medium', model: 'large', ...settings,
       c, get turns() { return c.turns; }, get cwd() { return c.cwd; }, run: null, asks: new Map(), tasks: [], timers: new Set(), over: false, allowed: new Set(),
     };
     // An event goes out only if the engine has the features for it; a subagent's steps stand among the others then.
@@ -313,7 +316,7 @@ function create(host, can, { script, pace }) {
       return { rows: ends.map((e) => ({ at: e.at, model: 'large', tokens: e.tokens, ...(e.cost != null ? { cost: e.cost } : {}) })) };
     },
     async models() { return { models: MODELS, default: 'large' }; },
-    async access() { return ACCESS; },
+    async access({ cwd } = {}) { return cwd ? { ...ACCESS, default: accessIn(cwd) } : ACCESS; },
     async mcp() { return { servers: [...servers].map(([name, s]) => ({ name, ...s })) }; },
     async mcpSave({ name }) { servers.set(name, { state: 'connected', tools: [] }); },
     async mcpRemove({ name }) { server(name); servers.delete(name); },

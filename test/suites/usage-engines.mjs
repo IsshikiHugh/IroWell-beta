@@ -77,7 +77,8 @@ for (const [engine, want] of [['claude', `${last.five.pct}% ${last.week.pct}%`],
   await soon(tiles, (t) => t === want, `${LABELS[engine]}: its own level on the tiles`);
   await soon(lines, (n) => n >= 2, `${LABELS[engine]}: both level curves are drawn`);
   check(await page.locator('.usage-page .chart-est').count() === 1, `${LABELS[engine]}: with the estimate for the week`);
-  check(await page.locator('.tok-svg path.k-in').count() > 0 && await page.locator('.week-cell.b5').count() > 0, `${LABELS[engine]}: its tokens by day, and the half hours that cost`);
+  // (the charts are drawn once laid out, when their box is measured: a moment after the page)
+  await soon(async () => [await page.locator('.tok-svg path.k-in').count(), await page.locator('.week-cell.b5').count()], ([k, b]) => k > 0 && b > 0, `${LABELS[engine]}: its tokens by day, and the half hours that cost`);
 }
 {
   const rows = await ask('usageCost', { engine: 'codex' }), sum = (i) => rows.reduce((a, r) => a + r[i], 0);
