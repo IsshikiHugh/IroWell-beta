@@ -10,7 +10,7 @@ import { accessValueProblem } from '../contract.mjs';
 import { mcpForm } from '../forms.mjs';
 import { defineEngine } from '../registry.mjs';
 import support from './support.mjs';
-import { AUTH_BIN, CLAUDE_BIN, CLAUDE_DIR, HAIKU_TURN, checkCli, defaultMode, getSessionMessages, inbox, listSessions, oneShot, query, renameSession, setting, thinkingArgs } from './cli.mjs';
+import { AUTH_BIN, CLAUDE_BIN, CLAUDE_DIR, HAIKU_TURN, checkCli, newerSdk, defaultMode, getSessionMessages, inbox, listSessions, oneShot, query, renameSession, setting, thinkingArgs } from './cli.mjs';
 import { PROJECTS, readRange, transcriptEntries, transcriptEntry, transcriptIndex, transcriptMeta, withSchedules } from './transcripts.mjs';
 import { PRICES_VERSION, fromApi, fromMessage, spendRows, windowsOf as limitWindows } from './usage.mjs';
 import { byOf, commandOutput, createReader, endOf, limitNotice, noticeOf, originNote, parseNotifications, placeImages, pointOf, readEvents, some, sumTokens, taskNote, textOf, toolItem } from './translate.mjs';
@@ -762,9 +762,9 @@ function create(host, { suggests = () => false } = {}) {
   }
 
   return {
-    async runtime() {
-      const r = await checkCli();
-      return { ok: !r.why, ...(r.version ? { version: r.version } : {}), ...(CLAUDE_BIN ? { path: CLAUDE_BIN } : {}), ...(r.why ? { why: r.why } : {}) };
+    async runtime({ newer = false } = {}) {
+      const [r, out] = await Promise.all([checkCli(), newer && newerSdk().catch(() => null)]);
+      return { ok: !r.why, ...(r.version ? { version: r.version } : {}), ...(CLAUDE_BIN ? { path: CLAUDE_BIN } : {}), ...(r.why ? { why: r.why } : {}), ...(out ? { newer: out } : {}) };
     },
     account,
     async login({ method, id, answer }) {

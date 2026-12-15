@@ -74,13 +74,6 @@ function code(fresh = false) {
   codeTaken = { at: Date.now(), code: fingerprint(SOURCE, SKILLS_DIR || null) };
   return codeTaken.code;
 }
-// The SDK ships its own Claude Code; it doesn't auto-update like the terminal's `claude`. The daemon
-// compares it with the newest SDK on npm, and the UI offers "Update server" when it falls behind.
-const SDK = { version: null, cc: null, latest: null, latestCc: null };
-try {
-  const pkg = JSON.parse(fs.readFileSync(new URL('./node_modules/@anthropic-ai/claude-agent-sdk/package.json', import.meta.url), 'utf8'));
-  Object.assign(SDK, { version: pkg.version, cc: pkg.claudeCodeVersion || null });
-} catch {}
 // `node daemon.mjs --check-cli` (install.sh): exits 0 when this release's Claude Code runs, else 1 with what
 // is wrong. Nothing else of the daemon runs.
 if (process.argv[2] === '--check-cli') {
@@ -2327,10 +2320,10 @@ setInterval(() => {
 }, 5000).unref();
 // Commands between client.mjs and daemons only: the page can't send these (client.mjs forwards the
 // page only what `hello` lists).
-const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'sessionTool', 'sessionToolFor', 'peersReply', 'uiPrompt', 'progressCli', 'workplaceCli', 'testAsk', 'testEmit', 'slackConfig', 'slackConfigSet', 'styleConfig', 'styleSet']);
+const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'sessionTool', 'sessionToolFor', 'peersReply', 'uiPrompt', 'progressCli', 'workplaceCli', 'slackConfig', 'slackConfigSet', 'styleConfig', 'styleSet']);
 function serve(c) {
   if (c.destroyed) return;
-  reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), dir: DIR, sdk: SDK, signins: core.signins(), user: USER_NAME, release: RELEASE,
+  reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), dir: DIR, runtimes, signins: core.signins(), user: USER_NAME, release: RELEASE,
     engines: core.ids(), protocol: PROTOCOL,
     usageSync: true, // (a client from before 2026-10-18 carries usage only to a daemon that says this)
     usageEngines: [...usages.keys()], // (whose usage it can be asked for: an older daemon answers with Claude's, whoever is asked about)
@@ -2344,28 +2337,26 @@ function serve(c) {
   }));
 }
 
-// Newest SDK, checked at start and every 6 hours (quietly skipped when offline). Asked of npm, from this
-// release's folder: the registry Update server installs from (a mirror in ~/.npmrc can lag behind
-// registry.npmjs.org, and a version it doesn't have yet would keep the button up after every update).
-async function checkSdk() {
-  try {
-    let pkg;
-    if (process.env.IRO_TEST_SDK_LATEST) pkg = { version: process.env.IRO_TEST_SDK_LATEST }; // tests: no network
-    else {
-      const out = await new Promise((resolve, reject) => execFile('npm', ['view', '@anthropic-ai/claude-agent-sdk@latest', 'version', 'claudeCodeVersion', '--json'],
-        { cwd: path.dirname(fileURLToPath(import.meta.url)), timeout: 60000 }, (e, stdout) => (e ? reject(e) : resolve(stdout))));
-      const v = JSON.parse(out);
-      pkg = typeof v === 'string' ? { version: v } : v; // (just the version when the other field is missing)
-      if (!pkg?.version) return;
-    }
-    if (pkg.version === SDK.latest) return;
-    Object.assign(SDK, { latest: pkg.version, latestCc: pkg.claudeCodeVersion || null });
-    partial('', { op: 'sdk', sdk: SDK });
-  } catch {}
+// An engine that comes with the server's own packages (Claude Code, in the Agent SDK): whether updating the server would
+// bring a newer one (its runtime's `newer`). Asked at start and every 6 hours (quietly skipped when offline); the client
+// offers the update while one is. { engine id: { name, version: what runs here, newer: what the update brings } }
+let runtimes = {};
+async function checkRuntimes() {
+  const next = {};
+  for (const e of core.handlers.engines()) {
+    if (e.supports.runtime !== true) continue;
+    try {
+      const r = await core.handlers.engine(null, { engine: e.id, op: 'runtime', args: { newer: true } });
+      if (r.newer) next[e.id] = { name: r.newer.name, version: r.version || '', newer: r.newer.version };
+    } catch {}
+  }
+  if (JSON.stringify(next) === JSON.stringify(runtimes)) return;
+  runtimes = next;
+  partial('', { op: 'runtimes', runtimes });
 }
-setTimeout(checkSdk, 3000);
-core.checkSignins(); // (each engine's sign-in, before a page asks: Claude's account is what its usage is kept by)
-setInterval(checkSdk, 6 * 3600 * 1000).unref?.();
+setTimeout(checkRuntimes, 3000);
+core.checkSignins(); // (each engine's sign-in, before a page asks: an engine's account is what its usage is kept by)
+setInterval(checkRuntimes, 6 * 3600 * 1000).unref?.();
 
 // ---- start: refuse to run twice, clean up a stale socket ----
 try { privateDir(DIR); } catch (e) { fs.mkdirSync(DIR, { recursive: true }); log(`could not make ${DIR} private: ${e.message}`); } // (see shared.mjs)

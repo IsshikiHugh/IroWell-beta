@@ -1,10 +1,11 @@
 // Claude Code itself: the Agent SDK that runs it, the binary it starts, and its settings files. Shared by the engine
-// (./index.mjs) and by what the daemon still asks of Claude Code by itself (plan usage, a reader for another server).
+// (./index.mjs) and by what the daemon still asks of Claude Code by itself (whether a release's runs, its settings).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { query as sdkQuery, listSessions, getSessionMessages, getSessionInfo, renameSession } from '../../claude.mjs';
 
 export { listSessions, getSessionMessages, getSessionInfo, renameSession };
@@ -40,6 +41,29 @@ export function checkCli() {
     if (v) return resolve({ version: v[1] });
     resolve({ why: `Claude Code at ${CLAUDE_BIN} does not run (--version: ${`${out}\n${err}`.trim().split('\n').pop() || e?.message || 'no answer'})` });
   }));
+}
+
+// The Agent SDK ships its own Claude Code, which doesn't update itself like the terminal's `claude`: updating the server
+// installs the newest SDK (client/main.mjs, install.sh). Whether a newer one is out: { name, version: its Claude Code's },
+// or null. Asked of npm from the server's folder: the registry the update installs from (a mirror in ~/.npmrc can lag
+// behind registry.npmjs.org, and a version it doesn't have yet would keep the update offered after every update).
+// (IRO_TEST_SDK_LATEST: the tests' newest, with no network.)
+const SERVER_DIR = fileURLToPath(new URL('../../', import.meta.url));
+const later = (a, b) => {
+  const x = a.split('.').map(Number), y = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
+export async function newerSdk() {
+  const had = JSON.parse(fs.readFileSync(path.join(SERVER_DIR, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'package.json'), 'utf8'));
+  let pkg = { version: process.env.IRO_TEST_SDK_LATEST };
+  if (!pkg.version) {
+    const out = await new Promise((resolve, reject) => execFile('npm', ['view', '@anthropic-ai/claude-agent-sdk@latest', 'version', 'claudeCodeVersion', '--json'],
+      { cwd: SERVER_DIR, timeout: 60000 }, (e, stdout) => (e ? reject(e) : resolve(stdout))));
+    const v = JSON.parse(out);
+    pkg = typeof v === 'string' ? { version: v } : v; // (just the version when the other field is missing)
+  }
+  return pkg?.version && later(pkg.version, had.version) ? { name: 'Claude Code', version: pkg.claudeCodeVersion || pkg.version } : null;
 }
 
 // An async-iterable queue: the messages a query reads (streaming input mode).

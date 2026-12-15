@@ -574,7 +574,7 @@ const sdkFetchError = (out) => {
 // This machine: the newest Agent SDK into server/node_modules (package.json and the lock file stay as
 // they are), when a newer one is out.
 async function updateLocalSdk(c) {
-  if (!sdkBehind(c)) return '';
+  if (!runtimeBehind(c)) return '';
   // (--prefer-offline: `fetchLocalSdk` has downloaded it already, so this only unpacks it)
   try { await run('npm', ['install', '--no-save', '--no-audit', '--no-fund', '--prefer-offline', `${SDK_PKG}@latest`], { cwd: SERVER_DIR }); return ''; }
   catch (e) { return `could not fetch the newest Claude Code: ${e.message}`; }
@@ -625,7 +625,7 @@ async function switchOver(c, rel) {
 // the daemon code must parse first. `tried`: what was prepared last. A failure (preparing, or the
 // switch) is tried again later, less and less often; a newest SDK the host can't fetch is not.
 const AUTO_MS = Number(process.env.IRO_AUTO_UPDATE_MS) || 3000;
-const ready = (c) => !!c.ready && c.ready.code === shipCode(c) && (stale(c) || sdkBehind(c));
+const ready = (c) => !!c.ready && c.ready.code === shipCode(c) && (stale(c) || runtimeBehind(c));
 const failed = (c) => { c.failures++; c.failedAt = Date.now(); };
 const RETRY_MS = Number(process.env.IRO_UPDATE_RETRY_MS) || AUTO_MS * 20; // (IRO_UPDATE_RETRY_MS: shorter in the tests)
 const retryDue = (c) => c.failures > 0 && Date.now() - c.failedAt >= Math.min(RETRY_MS * 2 ** (c.failures - 1), 30 * 60e3);
@@ -641,11 +641,11 @@ async function checkParses(dir) {
 }
 async function prepare(c) {
   const code = shipCode(c);
-  c.tried = { code, sdk: c.sdk?.latest || '' };
+  c.tried = { code, runtimes: whatsOut(c) };
   if (c.local) {
     await checkParses(SERVER_DIR); // (a release from another host checks its own: install)
     await run(process.execPath, [path.join(SERVER_DIR, 'daemon.mjs'), '--prepare-codex']);
-    if (sdkBehind(c)) await fetchLocalSdk();
+    if (runtimeBehind(c)) await fetchLocalSdk();
     c.ready = { code, rel: null }; c.failures = 0; c.deployError = '';
     return;
   }
@@ -659,7 +659,7 @@ async function prepare(c) {
 // An error of an update (preparing it, or the switch) is over once the server runs what an update would bring
 // (the edit that would not parse was undone, a switch that seemed to fail took over after all): no more on show.
 function settled(c) {
-  if (c.deploying || c.preparing || !c.up || stale(c) || sdkBehind(c) || !(c.deployError || c.prepareError)) return;
+  if (c.deploying || c.preparing || !c.up || stale(c) || runtimeBehind(c) || !(c.deployError || c.prepareError)) return;
   if (/^(Updated|Installed), but /.test(c.deployError)) return; // (a note on an update that went through: it stays)
   c.deployError = ''; c.prepareError = ''; c.failures = 0;
   broadcast(c, status(c));
@@ -668,7 +668,7 @@ function autoPrepare(c) {
   if (c.gone || c.preparing || c.deploying || c.stopped || !c.installed || !c.up) return;
   const code = shipCode(c);
   const again = retryDue(c);
-  if (!(stale(c) && (code !== c.tried.code || again)) && !(sdkBehind(c) && (c.sdk.latest !== c.tried.sdk || again))) return;
+  if (!(stale(c) && (code !== c.tried.code || again)) && !(runtimeBehind(c) && (whatsOut(c) !== c.tried.runtimes || again))) return;
   console.log(`preparing an update for ${c.host || 'the local daemon'}…`);
   c.prepareError = '';
   c.preparing = prepare(c)
@@ -710,7 +710,7 @@ async function deploy(c) {
   if (c.deploying) return;
   const fresh = !c.installed;
   c.deploying = true; c.deployError = ''; c.prepareError = '';
-  c.steps = fresh ? null : [!ready(c) && !c.local && 'install', c.local && sdkBehind(c) && 'sdk', 'start', 'connect'].filter(Boolean);
+  c.steps = fresh ? null : [!ready(c) && !c.local && 'install', c.local && runtimeBehind(c) && 'sdk', 'start', 'connect'].filter(Boolean);
   c.step = c.steps?.[0];
   broadcast(c, status(c));
   console.log(`${fresh ? 'installing IroWell on' : 'updating'} ${c.host || 'the local daemon'}…`);
@@ -791,7 +791,7 @@ function getConn(id) {
     sse: new Set(), cache: [], boot: null, lastSeq: 0,
     pipe: null, up: false, lastError: '', retry: 1000, now: false, reconnectTimer: null, dropTimer: null, gone: false,
     stopped: false, // the daemon was told to stop: don't reconnect (that would start a new one) until Start server
-    sdk: null, // { version, cc, latest, latestCc } of the server's Agent SDK (and the Claude Code it ships)
+    runtimes: {}, // { engine: { name, version, newer } }: an engine that comes with the server's packages, when its update brings a newer one (server/daemon.mjs, checkRuntimes)
     home: null, user: '', // the name behind the avatar on your messages
     lastHello: null, forwarded: new Set(), // what the page may ask its daemon: the commands its hello lists
     pending: new Map(), // request id -> { done, timer, part }
@@ -799,7 +799,7 @@ function getConn(id) {
     packaged: false, // (this machine) its config.json and the packages of server/ are in place: see connect
     autoInstalled: false, // the first install happens on its own; a failed one waits for the button
     deploying: false, deployError: '', steps: null, step: '', // (steps: of a switch under way, see deploy)
-    ready: null, preparing: null, prepareError: '', tried: { code: '', sdk: '' }, failures: 0, failedAt: 0, // an update installed ahead (above)
+    ready: null, preparing: null, prepareError: '', tried: { code: '', runtimes: '' }, failures: 0, failedAt: 0, // an update installed ahead (above)
     fwd: null, fwdTimer: null, fwdRetry: 1000, // the ssh that holds the host's forwards (keepForwards)
     ctl: path.join(CTL_DIR, `iro-${process.pid}-${nextCtl++}.ctl`), // its control socket
     ports: new Map(), configPorts: [], config: null, // the host's ports this computer reaches as localhost (see "ports")
@@ -847,7 +847,11 @@ function selectTarget(id) {
 }
 
 const stale = (c) => !!c.lastHello && c.lastHello.code !== shipCode(c); // the server runs other daemon code than an update would install
-const sdkBehind = (c) => !!c.sdk && newer(c.sdk.latest, c.sdk.version);
+const newerOut = (c) => Object.values(c.runtimes || {}).filter((r) => r?.newer);
+const runtimeBehind = (c) => newerOut(c).length > 0;
+const whatsOut = (c) => newerOut(c).map((r) => `${r.name} ${r.newer}`).join(', ');
+// (a daemon from before 2026-12-15 says how its Agent SDK stands, and the Claude Code it ships)
+const fromSdk = (sdk) => (sdk && newer(sdk.latest, sdk.version) ? { claude: { name: 'Claude Code', version: sdk.cc || sdk.version, newer: sdk.latestCc || sdk.latest } } : {});
 // The daemon speaks an older protocol than this page understands (its sessions' events, its commands): the page shows
 // none of it and offers only the update (server/shared.mjs PROTOCOL).
 const older = (c) => !!c.lastHello && (c.lastHello.protocol || 1) < PROTOCOL;
@@ -855,7 +859,7 @@ const send = (res, obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
 const broadcast = (c, obj) => { for (const res of c.sse) send(res, obj); };
 const NO_TARGET = { type: 'transport', up: false, target: null, host: null, error: '', stale: '' };
 const why = (c) => !c.up ? '' : stale(c) ? (c.local ? 'The local daemon runs older code than this checkout.' : 'The server runs an older IroWell than this client.')
-  : sdkBehind(c) ? `Claude Code ${c.sdk.latestCc || c.sdk.latest} is out (the server runs ${c.sdk.cc || c.sdk.version}).` : '';
+  : runtimeBehind(c) ? newerOut(c).map((r) => `${r.name} ${r.newer} is out (the server runs ${r.version || 'an older one'}).`).join(' ') : '';
 const status = (c) => ({
   type: 'transport', up: c.up, older: c.up && older(c), target: c.id, host: c.local ? 'local' : c.host, error: c.deployError || c.prepareError || (c.up ? (older(c) ? 'It runs an older IroWell than this page can show: update it to see its sessions.' : '') : c.lastError), home: c.home, user: c.user,
   // ready: an update is prepared, and Reconnect (or reloading the page) switches to it; `stale` says why.
@@ -863,7 +867,7 @@ const status = (c) => ({
   // (not while the connection is down: a switch then failed and threw the release away. A server stopped is started by it)
   ready: !c.deploying && (c.up || c.stopped) && ready(c), stale: c.up && ready(c) ? why(c) : '',
   // An update that failed (preparing it, or the switch): the button stays, and a click tries it again.
-  retry: !c.deploying && !c.preparing && !ready(c) && !!(c.deployError || c.prepareError) && c.installed && (stale(c) || sdkBehind(c)),
+  retry: !c.deploying && !c.preparing && !ready(c) && !!(c.deployError || c.prepareError) && c.installed && (stale(c) || runtimeBehind(c)),
   // The button in the UI for a host without IroWell: Install (an update needs none: see `ready`).
   // Whether each engine with an account is signed in there ({ id: { label, signedIn, command? } }): the page's notice.
   signins: c.up ? c.signins || {} : {},
@@ -913,7 +917,7 @@ function onLine(c, l) {
     c.user = m.user || '';
     c.lastHello = m;
     c.forwarded = new Set(Array.isArray(m.commands) ? m.commands : []);
-    c.sdk = m.sdk || null;
+    c.runtimes = m.runtimes || fromSdk(m.sdk);
     c.signins = m.signins || {};
     warnLogin(c);
     if (stale(c) && !c.local) console.error(`warning: ${c.host} runs different daemon code (${m.code || 'old'} vs ${shipCode(c)}); the page offers Reconnect once the update is ready`);
@@ -944,8 +948,8 @@ function onLine(c, l) {
   } else if (m.type === 'shutdown') { // the daemon is stopping (asked to, by us or by another client)
     c.stopped = true;
     console.log(`the server on ${c.host || 'this machine'} was stopped; Start server in the UI starts it again`);
-  } else if (m.type === 'partial' && m.op === 'sdk') {
-    c.sdk = m.sdk;
+  } else if (m.type === 'partial' && (m.op === 'runtimes' || m.op === 'sdk')) {
+    c.runtimes = m.op === 'sdk' ? fromSdk(m.sdk) : m.runtimes || {};
     broadcast(c, status(c));
   } else if (m.type === 'partial' && m.op === 'signin') { // an engine signed in or out: maybe to another account
     const { type, op, sid, engine, ...now } = m;

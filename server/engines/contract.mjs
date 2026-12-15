@@ -284,7 +284,9 @@ const DONE = 'any'; // (nothing is read from the result)
 const HANDLE = 'any'; // (an object with the session operations, checked by name)
 const SERVER = { name: 'str' };
 export const OPS = {
-  runtime: op('engine', ['runtime'], {}, { ok: 'bool', 'version?': 'str', 'path?': 'str', 'why?': 'str' }),
+  // (`newer`, asked for: of an engine that comes with IroWell's own packages, the newer one an update of the server brings,
+  // if one is out: its name and version)
+  runtime: op('engine', ['runtime'], { 'newer?': 'bool' }, { ok: 'bool', 'version?': 'str', 'path?': 'str', 'why?': 'str', 'newer?': { name: 'str', version: 'str' } }),
   install: op('engine', ['runtime.install'], {}, DONE),
   account: op('engine', ['account'], {}, ACCOUNT),
   // One step of signing in: what to show next. `answer` is what the user put in the step before.
