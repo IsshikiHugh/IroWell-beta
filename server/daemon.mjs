@@ -190,13 +190,15 @@ function emit(sid, ev, replay = false) {
 const sessions = new Map();
 const HOLD_MS = Number(process.env.IRO_HOLD_MS ?? 5000);
 // The sessions of every engine (server/engines), run by the core: Claude's, Codex's, and those IRO_TEST_ENGINES names, a
-// module with the tests' own (a list of declarations, its default export). Claude's guesses at the next message while a
-// page is open and Settings lets it, and takes the plan's windows from IroWell's own record when no session runs.
-// (Claude's login changing, as its engine tells: the notice on every page asks again whether it is logged in)
+// module with the tests' own (a list of declarations, its default export; with IRO_TEST_ENGINES_ONLY, those alone: the
+// page's suites). Claude's guesses at the next message while a page is open and Settings lets it, and takes the plan's
+// windows from IroWell's own record when no session runs. Claude's account, as the core hears it, is what Claude's plan
+// usage is kept by.
 const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: () => remote, emit, partial, log, holdMs: HOLD_MS,
   signinMs: Number(process.env.IRO_AUTH_POLL_MS) || 15000, // (shorter in the tests)
   onAccount: (engine, a) => { if (engine === 'claude' && !process.env.IRO_TEST_ACCOUNT) ACCOUNT = a.signedIn ? accountKey(...(a.id || '').split('\n')) : ''; }, resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf, defaultsOf: (engine) => settings.engineDefaults?.[engine] || null,
-  engines: [claudeEngine({ suggests: () => settings.suggest && subscribers.size > 0, limits: () => planWindows() }), codexEngine, ...(process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [])],
+  engines: [...(process.env.IRO_TEST_ENGINES_ONLY ? [] : [claudeEngine({ suggests: () => settings.suggest && subscribers.size > 0, limits: () => planWindows() }), codexEngine]),
+    ...(process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [])],
   resetEvents: (sid, seqs) => forgetEvents(seqs), workOf: (s) => workplace(s),
   instructions: () => uiPrompt(), skills: () => skillList(),
   turnNotes: (s) => [progressNews(s.nativeSessionId).hookSpecificOutput?.additionalContext].filter(Boolean),

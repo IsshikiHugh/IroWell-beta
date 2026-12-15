@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { CLIENT, killDaemon, freePort } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const list = (dir) => { try { return fs.readdirSync(path.join(HERE, dir)).filter((f) => f.endsWith('.mjs') && !f.endsWith('.fake.mjs') && !f.startsWith('_')).map((f) => f.slice(0, -4)).sort(); } catch { return []; } };
+const list = (dir) => { try { return fs.readdirSync(path.join(HERE, dir)).filter((f) => f.endsWith('.mjs') && !f.endsWith('.fake.mjs') && !f.endsWith('.engine.mjs') && !f.startsWith('_')).map((f) => f.slice(0, -4)).sort(); } catch { return []; } };
 let args = process.argv.slice(2);
 let shard = null;
 const si = args.indexOf('--shard');

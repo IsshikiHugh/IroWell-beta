@@ -5,7 +5,8 @@
 // the path of a module with one as its default export, read afresh each turn), then the built-in ones (RULES). A rule is
 // { match: RegExp or (text, ctx) => bool, steps: [ … ] or (match, ctx) => [ … ] }. The steps (see STEP):
 //   { text }  { thinking }             said in pieces
-//   { tool: 'command', command, output, name?, ms?, ask?, failed?, steps? }   a card; ask: needs a yes first; steps: a subagent's
+//   { tool: 'command', command, output, name?, ms?, ask?, failed?, steps?, run? }   a card; ask: needs a yes first; steps: a
+//                                      subagent's; run: the command really runs (sh, in the session's folder, with its env)
 //   { question: [ … ] }  { form: { … } }   asks, and goes on with { then: (answer) => [ steps ] }
 //   { wait: ms }  { event: { … } }     a pause; any event of the contract
 //   { task: 'text', ms? }              a background task that outlives the turn, and wakes the session when it is done
@@ -13,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { FEATURES, OPS, accessValueProblem, featuresOf, no } from '../contract.mjs';
 import { defineEngine, supports } from '../registry.mjs';
@@ -105,6 +107,16 @@ function create(host, can, { script, pace }) {
     const max = () => MODELS.find((m) => m.id === S.model)?.context || 200000;
     const own = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !['model', 'effort'].includes(k) || can('model.list')).filter(([k]) => k !== 'access' || can('access')));
     const say = () => emit({ type: 'settings', settings: own({ model: S.model, ...(MODELS.find((m) => m.id === S.model)?.efforts ? { effort: S.effort } : {}), access: S.access }) });
+    // A command run for real: its output and exit code (Stop ends it).
+    const sh = (command, signal) => new Promise((resolve, reject) => {
+      const p = spawn('sh', ['-c', command], { cwd: S.cwd, env: { ...process.env, ...S.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let output = '';
+      p.stdout.on('data', (d) => (output += d));
+      p.stderr.on('data', (d) => (output += d));
+      const stop = () => { p.kill('SIGTERM'); reject(signal.reason); };
+      signal?.addEventListener('abort', stop, { once: true });
+      p.on('close', (code) => { signal?.removeEventListener('abort', stop); resolve({ output, exit: code ?? 1 }); });
+    });
     const pause = (ms, signal) => new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
       const t = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
@@ -164,6 +176,12 @@ function create(host, can, { script, pace }) {
               if (a && !['yes', 'always'].includes(a.choice)) { item('end', { ...i, failed: true, ...(s.tool === 'edit' || s.tool === 'websearch' ? {} : { output: `Denied${a.reason ? `: ${a.reason}` : ''}` }) }); if (a.reason) await play([{ text: `Then: ${a.reason}` }], parent); continue; }
             }
             if (within) await play(within, i.id);
+            if (s.run && s.tool === 'command') {
+              const r = await sh(s.command, abort.signal);
+              await pieces(i, 'output', 'output', r.output || ' ');
+              item('end', { ...i, output: r.output, exit: r.exit, ...(r.exit ? { failed: true } : {}) });
+              continue;
+            }
             if (output != null) await pieces(i, 'output', 'output', output);
             if (ms) await pause(ms, abort.signal);
             item('end', { ...i, ...(exit != null ? { exit } : {}), ...(failed ? { failed: true } : {}) });

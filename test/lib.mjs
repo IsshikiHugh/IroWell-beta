@@ -51,6 +51,17 @@ if (/[/\\]test[/\\]run\.mjs$/.test(SUITE)) {
   if (!process.env.IRO_FAKE_SCRIPT && own !== SUITE && fs.existsSync(own)) process.env.IRO_FAKE_SCRIPT = own;
 }
 
+// A suite of the page's own: its daemon runs the fake engines alone (server/engines/fake, test/fixtures/fake-engines.mjs;
+// `engines`: which, by id), so the page draws everything from what they declare, and no Claude or Codex is in it. The
+// suite's own rules for them go in <suite>.engine.mjs beside it. Called before the suite starts its client.
+export function onFakes(engines = 'fake-a') {
+  process.env.IRO_TEST_ENGINES = path.join(REPO, 'test', 'fixtures', 'fake-engines.mjs');
+  process.env.IRO_TEST_ENGINES_ONLY = '1';
+  process.env.IRO_FAKE_ENGINES = engines;
+  const own = SUITE.replace(/\.mjs$/, '.engine.mjs');
+  if (own !== SUITE && fs.existsSync(own)) process.env.IRO_FAKE_ENGINE_SCRIPT = own;
+}
+
 // The port this suite's client listens on: the runner's pick (IRO_TEST_PORT), else a free one. (Never a fixed
 // one: two runs at once, or a run beside the user's own client, would take each other's.)
 export function freePort() {
