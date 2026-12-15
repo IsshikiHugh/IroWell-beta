@@ -19,7 +19,7 @@ import { parseNotifications } from './engines/claude/translate.mjs';
 import codexEngine, { installationIn } from './engines/codex/index.mjs';
 import { CodexRpc } from './engines/codex/rpc.mjs';
 import { handoverOf, migrate, relay } from './core/legacy.mjs';
-import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, sessionMessage, sessionNotes, isSessionMessage } from './shared.mjs';
+import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, SEND_WAIT_MS, sessionMessage, sessionNotes, isSessionMessage } from './shared.mjs';
 import { ago, grep, outline, show, stamp, turnsOf } from './history.mjs';
 import { KEEP_DAYS, accountKey, engineUsage, tally, usageStore } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
@@ -2076,6 +2076,7 @@ Object.assign(handlers, {
 const peerWaits = new Map(); // rid -> { resolve, reject, timer, drop }
 const TOOL_NAMES = ['list_servers', 'list_sessions', 'read_session', 'send_to_session'];
 const READ_MAX = 60000; // (characters of one read: the session reading it has to hold them)
+const WAIT_MS = Number(process.env.IRO_SEND_WAIT_MS) || SEND_WAIT_MS; // (shorter in the tests)
 const SENT_NOTE = 'This message was not written by the user: another session sent it with IroWell’s send_to_session tool (its <from> says which). Answer it as the work needs, in your reply: the sender reads that with read_session.';
 // One question to client `x` (it answers with `peersReply`): its data, or it throws its error.
 function peerAsk(x, cmd, ms) {
@@ -2123,8 +2124,15 @@ async function toolHere(tool, a, { self = null, from, allow }) {
   if (tool === 'send_to_session' && !text) throw new Error('The message is empty');
   await allow(x, text);
   if (tool === 'send_to_session') {
-    const s = await core.deliver(x, { text: sessionMessage(from, text), note: SENT_NOTE });
-    return { text: `Sent to “${s.title}” (${x.id}, ${x.cwd}${from.server ? ` on ${os.hostname()}` : ''}): it answers in a turn of its own${s.state === 'idle' ? '' : ', once the one it is busy with is over'}. Read its answer with read_session.` };
+    const report = { text: sessionMessage(from, text), note: SENT_NOTE };
+    const answer = a.wait === true && new Promise((resolve) => { report.answered = resolve; });
+    const s = await core.deliver(x, report), to = `“${s.title}” (${x.id}, ${x.cwd}${from.server ? ` on ${os.hostname()}` : ''})`;
+    if (!answer) return { text: `Sent to ${to}: it answers in a turn of its own${s.state === 'idle' ? '' : ', once the one it is busy with is over'}. Read its answer with read_session.` };
+    let timer;
+    const r = await Promise.race([answer, new Promise((resolve) => { timer = setTimeout(resolve, WAIT_MS, null); })]).finally(() => clearTimeout(timer));
+    if (!r) return { text: `Sent to ${to}, which has not answered in ${WAIT_MS >= 60e3 ? `${Math.round(WAIT_MS / 60e3)} minutes` : `${Math.round(WAIT_MS / 1000)} s`}: read its answer later with read_session.` };
+    if (r.how === 'gone') return { text: `Sent to ${to}, which ended before it answered.` };
+    return { text: `${to} answered:\n\n${r.text.trim() || '(nothing in words)'}${r.how === 'done' ? '' : `\n\n[its turn ${r.how === 'failed' ? `failed${r.error ? `: ${r.error}` : ''}` : 'was interrupted'}]`}` };
   }
   const turns = turnsOf(await core.read(x), notesIn), last = turns.at(-1)?.end?.at || turns.at(-1)?.at || x.at;
   const head = (what) => `${x.id} · “${x.title}” · ${x.cwd} on ${os.hostname()} · ${engineLabel(x.engine)} · ${what} · last active ${stamp(last)} (${ago(last)})${x.open ? ` · open in IroWell: ${x.open.state}` : ''}`;
@@ -2153,7 +2161,7 @@ Object.assign(handlers, {
       const w = Math.max(...r.servers.map((x) => x.name.length));
       return { text: r.servers.map((x) => `${x.name.padEnd(w)}  ${x.self ? 'this server' : x.up ? 'connected' : 'not connected right now'}${x.host ? `  (the user's computer: ${x.host})` : ''}`).join('\n') };
     }
-    if (server) return viaClients({ op: 'tool', server, tool, args: a, from }, ASK_MS);
+    if (server) return viaClients({ op: 'tool', server, tool, args: a, from }, ASK_MS + (a.wait === true ? SEND_WAIT_MS : 0));
     return toolHere(tool, a, { self: { engine: s.engine, id: s.nativeSessionId }, from, allow: (x, text) => (x.cwd === s.cwd ? null
       : viaClients({ op: 'grant', from, to: { folder: x.cwd }, what: tool === 'read_session' ? `read “${x.title}”` : `send “${x.title}” a message:\n${text}` }, ASK_MS)) });
   },

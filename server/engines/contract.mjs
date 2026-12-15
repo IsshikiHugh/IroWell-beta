@@ -83,7 +83,7 @@ export const FEATURES = {
   'side': may('live', '/btw', 'grey'),
   'suggest': may('live', 'A guess at your next message', 'absent'),
 
-  'helper.agent': may('helper', 'An agent of IroWell’s own with limited tools, or none (reading another server’s session)', 'fallback', 'another engine on this host, or greyed out'),
+  'helper.agent': may('helper', 'An agent of IroWell’s own: a temporary session in a folder, with limited tools or none', 'fallback', 'another engine on this host, or greyed out'),
 };
 
 // ---- shapes --------------------------------------------------------------------------------------------------

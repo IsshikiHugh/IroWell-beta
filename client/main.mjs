@@ -10,7 +10,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { listSkills, savePrompt, saveSkill, newSkill, skillFile, writeAtomic } from './skills.mjs';
 import { onHost, ownRoot, shq } from './root.mjs';
-import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS, GRANT_MS, PROTOCOL } from '../server/shared.mjs';
+import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS, GRANT_MS, SEND_WAIT_MS, PROTOCOL } from '../server/shared.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(HERE, '..', 'server');
@@ -1450,7 +1450,7 @@ async function peersAsk(c, { op, server, tool, args, from = {}, to, what }) {
   const call = async (cmd) => {
     // (the connection may have gone while the user was asked)
     if (o.gone || !o.up || !o.pipe) throw new Error(`The user's IroWell client lost its connection to ${name}: ask again`);
-    const r = await request(o, { type: 'sessionToolFor', ...cmd, from: { ...from, server: me.server === 'local' ? `${os.hostname()} (the user's computer)` : me.server } }, null, TOOL_WAIT);
+    const r = await request(o, { type: 'sessionToolFor', ...cmd, from: { ...from, server: me.server === 'local' ? `${os.hostname()} (the user's computer)` : me.server } }, null, TOOL_WAIT + (cmd.args?.wait === true ? SEND_WAIT_MS : 0));
     if (r.error == null) return r.data;
     throw new Error(`${name}: ${r.error}`);
   };

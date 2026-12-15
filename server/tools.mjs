@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const SOCK = path.join(process.env.IRO_DIR || path.join(os.homedir(), '.iro-coding'), 'daemon.sock');
 const SID = process.env.IRO_SID || '';
-const CALL_MS = 15 * 60e3; // (the user may be asked first, on more than one computer)
+const CALL_MS = 15 * 60e3; // (the user may be asked first, on more than one computer, then the answer waited for)
 
 const SERVER = { type: 'string', description: 'The server the session is on, as list_servers names it. Leave it out for this server.' };
 const SESSION = { type: 'string', description: 'The session’s id, or its first 8 or more characters, as list_sessions shows it.' };
@@ -24,8 +24,8 @@ export const TOOLS = [
   { name: 'read_session', description: `Read another session’s conversation. view "outline" (the default): one line per turn, with its number, time, request and the start of its answer; "turns": turns in full (turns "4" or "2-5", else the last 3), tool calls as tools says (none, brief: the default, full: with their output); "grep": the lines that match pattern (a regular expression, case ignored), with their turn numbers. Start with the outline, then read only the turns that matter. ${ASKED}`,
     inputSchema: { type: 'object', properties: { session: SESSION, server: SERVER, view: { type: 'string', enum: ['outline', 'turns', 'grep'] }, turns: { type: 'string' }, last: { type: 'number' },
       tools: { type: 'string', enum: ['none', 'brief', 'full'] }, pattern: { type: 'string' } }, required: ['session'], additionalProperties: false } },
-  { name: 'send_to_session', description: `Send a message to another session, as if the user had typed it there: it runs a turn with it (once the turn it is running, if any, is over), and its page shows it as a message from this session. It does not wait for the answer: read it later with read_session. A session that is not open in IroWell is opened. ${ASKED}`,
-    inputSchema: { type: 'object', properties: { session: SESSION, server: SERVER, text: { type: 'string', description: 'The message.' } }, required: ['session', 'text'], additionalProperties: false } },
+  { name: 'send_to_session', description: `Send a message to another session, as if the user had typed it there: it runs a turn with it (once the turn it is running, if any, is over), and its page shows it as a message from this session. With wait true, the answer it gives in that turn comes back (it waits up to 10 minutes); else it comes back at once, and the answer is read later with read_session. A session that is not open in IroWell is opened. ${ASKED}`,
+    inputSchema: { type: 'object', properties: { session: SESSION, server: SERVER, text: { type: 'string', description: 'The message.' }, wait: { type: 'boolean', description: 'Wait for its answer and return it.' } }, required: ['session', 'text'], additionalProperties: false } },
 ];
 
 // One question to the daemon: its data, or it throws its error.

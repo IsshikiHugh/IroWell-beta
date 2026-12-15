@@ -171,6 +171,8 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
         s.turnStart = of ? s.turnStart ?? e.at ?? Date.now() : e.at || Date.now();
         if (of) s.announced = null;
         s.items.clear();
+        s.turnSaid = '';
+        if (s.reportsSending && e.by === 'user') { s.reportTurn = { turn: e.turn, reports: s.reportsSending }; s.reportsSending = null; }
         mark(s, e.turn, of ? s.announcedSeq : event(s, { kind: 'ev', ev: e }));
         if (of) event(s, { kind: 'ev', ev: e, of });
         return settleState(s);
@@ -180,7 +182,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
         const was = s.items.get(e.id);
         if (e.phase === 'end') s.items.delete(e.id); else s.items.set(e.id, { of: was?.of, text: was?.text || '' });
         for (const x of asNotes(e)) event(s, { kind: 'ev', ev: kept(x) });
-        if (e.kind === 'text' && e.phase === 'end' && !e.parent) s.said = e.text;
+        if (e.kind === 'text' && e.phase === 'end' && !e.parent) s.said = s.turnSaid = e.text;
         if (e.kind === 'tool' && e.phase !== 'update') {
           if (e.tool === 'command') commandRan(s, e, e.phase === 'end');
           const say = e.phase === 'end' && toolRan(s, e);
@@ -206,6 +208,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
         settleState(s);
         save(s);
         s.reportsHeld = false;
+        if (s.reportTurn?.turn === e.turn) { for (const r of s.reportTurn.reports) r.answered?.({ how: e.how, error: e.error, text: s.turnSaid || '' }); s.reportTurn = null; }
         s.onEnd?.();
         // (on the next tick: a turn that ends because the session is gone is followed by that, and nothing more is sent)
         return void setImmediate(() => void drain(s));
@@ -371,12 +374,16 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
         const { model, effort } = missing(s, 'model.switch') ? {} : s.choice;
         // (the images placed in the text last, in their order: the contract's k last images stand at the text's k marks)
         const images = [...m.images.filter((im) => !im.placed), ...m.images.filter((im) => im.placed)].map((im) => ({ type: im.media_type, data: im.data }));
-        await s.run.send({ text: m.text, ...(notes.length ? { notes } : {}), ...(images.length ? { images } : {}),
+        // (a report whose sender waits for the answer: told when the turn it begins ends, `answered`)
+        if (reports?.some((r) => r.answered)) s.reportsSending = reports;
+        const { turn } = await s.run.send({ text: m.text, ...(notes.length ? { notes } : {}), ...(images.length ? { images } : {}),
           ...(m.skills.length && !missing(s, 'input.commands') ? { skills: m.skills } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+        if (s.reportsSending) { s.reportTurn = { turn, reports: s.reportsSending }; s.reportsSending = null; } // (its turn.start not heard yet)
       }
       for (const r of reports || []) r.done?.();
     } catch (e) { why = e; }
     s.sending = false;
+    s.reportsSending = null; // (not taken: they wait in the queue again, below)
     if (!why || s.closed) return void drain(s);
     // The engine did not take it: it waits at the head of the queue, until the next message or its own Send now.
     log(`[${s.id}] not sent`, why);
@@ -420,6 +427,8 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   const textOf = (messages) => { const parts = messages.filter((m) => !m.command); return parts.length ? { text: parts.map((m) => m.text).join('\n\n'), parts, skills: parts.flatMap((m) => m.skills || []) } : null; };
   function over(s) {
     clearTimeout(s.hold); clearTimeout(s.reportTimer);
+    for (const r of [...s.reports, ...(s.reportTurn?.reports || []), ...(s.reportsSending || [])]) r.answered?.({ how: 'gone' });
+    s.reportTurn = s.reportsSending = null;
     s.hold = null;
     s.reports = [];
     s.bash.clear();
@@ -673,8 +682,9 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       if (missing({ engine: x.engine, id: null }, 'history')) throw new Error(`${declared.get(x.engine).label} can’t read its conversations`);
       return (await api(x.engine).read({ id: x.id, cwd: x.cwd })).events;
     },
-    // A report to that conversation (`{ text, note }`: the message, and what the engine is told it is), as a turn of its
-    // own once it is free: opened here first if it isn't. Gives the session it went to.
+    // A report to that conversation (`{ text, note, answered? }`: the message, what the engine is told it is, and what is
+    // told how the turn it begins ended: { how, error?, text: its answer }, how 'gone' if the session ended first), as a
+    // turn of its own once it is free: opened here first if it isn't. Gives the session it went to.
     async deliver(x, report) {
       let s = own().find((y) => y.engine === x.engine && y.nativeSessionId === x.id && !y.closed);
       if (!s) {

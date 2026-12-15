@@ -127,4 +127,4 @@ None.
 
 | Feature | On the page | Claude | Codex | Without it |
 | --- | --- | --- | --- | --- |
-| `helper.agent` | An agent of IroWell’s own with limited tools, or none (reading another server’s session) | ✓ | ✓ | fallback: another engine on this host, or greyed out |
+| `helper.agent` | An agent of IroWell’s own: a temporary session in a folder, with limited tools or none | ✓ | ✓ | fallback: another engine on this host, or greyed out |

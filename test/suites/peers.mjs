@@ -8,7 +8,7 @@ import path from 'node:path';
 onFakes();
 const GRANT_MS = 6000;
 const HERE = workDir('peers-here'), THERE = workDir('peers-there'), FAR = workDir('peers-far');
-const { dir: RDIR, env } = fakeHost('peerbox', { extra: { IRO_NO_USAGE_RECORD: '1', IRO_PEER_DENIED_MS: '1500', IRO_GRANT_MS: String(GRANT_MS) } });
+const { dir: RDIR, env } = fakeHost('peerbox', { extra: { IRO_NO_USAGE_RECORD: '1', IRO_PEER_DENIED_MS: '1500', IRO_GRANT_MS: String(GRANT_MS), IRO_SEND_WAIT_MS: '3000' } });
 
 const { client, token, req } = await startClient(PORT, { env });
 // (to this machine's daemon, whichever server was picked last)
@@ -89,6 +89,12 @@ try {
   const back = await use(A.sid, 'read_session', { session: B.id });
   check(/#2 .*ANOTHER SESSION \(.*\): What was the loss\?\n +→ OK/.test(back.out), `and reading it again shows the message and its answer (${back.out.split('\n').slice(-2).join(' | ')})`);
 
+  // and one that waits for the answer (3 s here)
+  const answered = await use(A.sid, 'send_to_session', { session: B.id, text: 'What is 6 times 7?', wait: true });
+  check(/^“.*” \(.*\) answered:\n\n42$/.test(answered.out), `with wait, the answer comes back (${answered.out})`);
+  const slow = await use(A.sid, 'send_to_session', { session: B.id, text: 'Answer slowly', wait: true });
+  check(/has not answered in 3 s: read its answer later/.test(slow.out), `one that takes longer is left to be read later (${slow.out})`);
+
   // the leave lapses GRANT_MS after it was last used
   await wait(GRANT_MS + 500);
   const later = answer(true);
@@ -113,6 +119,8 @@ try {
   const farSent = await use(A.sid, 'send_to_session', { server: 'peerbox', session: farId, text: 'Hello from here' });
   await until(async () => /ANOTHER SESSION .*Hello from here\n +→ OK/.test((await use(A.sid, 'read_session', { server: 'peerbox', session: farId })).out), 15000, 'the session on peerbox answers the message');
   check(!farSent.failed && asked().length === before + 1, `and sent a message, which it answers, without asking again (${farSent.out})`);
+  const farAnswer = await use(A.sid, 'send_to_session', { server: 'peerbox', session: farId, text: 'What is 6 times 7?', wait: true });
+  check(/answered:\n\n42$/.test(farAnswer.out), `and its answer waited for, from another server too (${farAnswer.out})`);
   const nosuch = await use(A.sid, 'read_session', { server: 'nosuch', session: farId });
   check(nosuch.failed && /not connected to "nosuch" \(its other servers: peerbox\)/.test(nosuch.out), `an unknown server is refused, with the ones there are (${nosuch.out})`);
   // only a client of now carries a call to a server, with the folder the user allowed

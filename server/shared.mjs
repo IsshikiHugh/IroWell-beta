@@ -23,6 +23,8 @@ export function privateDir(dir) {
 // How long the user has to allow a session's reach into another folder or server (client/main.mjs allowPeer), and how
 // long that is allowed after its last use.
 export const PEER_ALLOW_MS = 90e3, GRANT_MS = 4 * 3600e3;
+// How long send_to_session waits for the answer, when asked to (and how much longer a call that does may take).
+export const SEND_WAIT_MS = 10 * 60e3;
 
 // A message one session sends another (IroWell's send_to_session): the text the engine is given, which says who sent it,
 // and the note it shows as (the page's bubble for another session's message). `from`: { title, folder, server, id }.

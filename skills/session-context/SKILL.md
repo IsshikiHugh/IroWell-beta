@@ -12,7 +12,7 @@ IroWell gives this session its tools for the user's other sessions (in Claude Co
 | `list_servers` | The user's servers IroWell is connected to, by the names the other tools take |
 | `list_sessions` | Sessions on a server, newest first: id, engine, folder, title; `query` filters by id, folder or title |
 | `read_session` | A session's conversation: `view` outline (one line per turn, the default), turns (`turns` "4" or "2-5", else the last 3; `tools` none, brief or full) or grep (`pattern`) |
-| `send_to_session` | A message to another session: it runs a turn with it, shown there as from this session; it doesn't wait for the answer |
+| `send_to_session` | A message to another session: it runs a turn with it, shown there as from this session; with `wait` true its answer comes back (up to 10 minutes) |
 
 Each takes `server` for a session on another server; leave it out for this one.
 
@@ -36,7 +36,7 @@ Answer the user (or carry on with the task) from what you read. Say which sessio
 
 ## Sending a message
 
-Use `send_to_session` when the user asks this session to tell or ask another one something. Write it as a message to that session: it reads it as a turn of its own, without this conversation. Read its answer later with `read_session`.
+Use `send_to_session` when the user asks this session to tell or ask another one something. Write it as a message to that session: it reads it as a turn of its own, without this conversation. When you need its answer to go on, give `wait` true; otherwise read it later with `read_session` (also when a wait runs out).
 
 ## When the user is asked
 
