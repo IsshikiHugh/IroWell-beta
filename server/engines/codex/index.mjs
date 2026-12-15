@@ -10,7 +10,7 @@ import { accessValueProblem } from '../contract.mjs';
 import { defineEngine } from '../registry.mjs';
 import { CodexRpc, codexInstallation } from './rpc.mjs';
 import support from './support.mjs';
-import { accountOf, accessOf, bareCommand, configProfile, deltaOf, itemEvent, modelsOf, picture, profileId, profileSettings, readEvents, requestOf, SANDBOX, serverOf, startedBy, tokensOf, turnEnd, windowsOf } from './translate.mjs';
+import { INSIDE, accountOf, accessOf, bareCommand, configProfile, deltaOf, itemEvent, modelsOf, picture, profileId, profileSettings, readEvents, requestOf, SANDBOX, serverOf, startedBy, tokensOf, turnEnd, windowsOf } from './translate.mjs';
 import { codexRows, costOf, PRICES } from './usage.mjs';
 
 // Codex has rules of its own about what it says when (its message phases): how IroWell's blocks go with them.
@@ -108,11 +108,13 @@ function create(host) {
     for (const i of t.items || []) item(S, i, i.type === 'userMessage' ? 'end' : 'start');
     S.began?.();
   }
-  function item(S, i, phase, cut = false) {
+  function item(S, i, phase, cut = false, { thread, parent } = {}) {
     const run = S.run;
     if (!run) return;
     const own = run.items.get(i.id) || { i: {}, told: false, done: false, said: '' };
     run.items.set(i.id, own);
+    if (thread) own.thread = thread;
+    own.parent ||= parent;
     if (own.done) return;
     own.i = { ...own.i, ...i };
     // (cut off before Codex had put it together: what came so far is all there is)
@@ -123,6 +125,7 @@ function create(host) {
     }
     const e = itemEvent(own.i, { turn: run.id, phase: phase === 'start' && own.told ? 'update' : phase, cwd: S.cwd, time: own.at ??= Date.now(), image: picture, cut });
     if (!e) return;
+    if (e.type === 'item' && own.parent) e.parent = own.parent;
     own.told = own.told || e.type === 'item';
     own.done = e.type !== 'item' || e.phase === 'end';
     emit(S, e);
@@ -169,24 +172,41 @@ function create(host) {
         return void account().then((a) => host.event(null, { type: 'account', account: a }), () => {});
       case 'account/updated': return void account().then((a) => host.event(null, { type: 'account', account: a }), () => {});
       case 'account/rateLimits/updated': return host.event(null, { type: 'limits', windows: windowsOf(p) });
-      case 'thread/started': if (p.thread.parentThreadId) adopt(p.thread.id, p.thread.parentThreadId); return;
+      case 'thread/started':
+        if (p.thread.parentThreadId) { adopt(p.thread.id, p.thread.parentThreadId); spawnedBy(live.get(rootOf(p.thread.id)), p.thread.id, p.thread.parentThreadId); }
+        return;
       case 'thread/closed': return letGo(p.threadId);
     }
     if (!p?.threadId) return;
+    if (helpers.has(p.threadId)) return helperTold(helpers.get(p.threadId), method, p);
     const root = rootOf(p.threadId), S = live.get(root);
     if (!S || S.waiting) { if (S || opening) { if (!early.has(root)) early.set(root, []); early.get(root).push([method, p]); } return; }
     told(S, method, p, root !== p.threadId);
   });
+  // A subagent's steps go inside the card of the call that started it: its thread is that call's receiver (said once the
+  // call is done), or, until then, the newest start of an agent in its parent's thread that has none yet. (One whose start
+  // wasn't seen here, as after a restart, stands among the session's own steps.)
+  function spawnedBy(S, thread, parent) {
+    if (!S || S.spawned.has(thread)) return;
+    const calls = [...(S.run?.items.values() || [])].filter((o) => o.i.type === 'collabAgentToolCall' && o.i.tool === 'spawnAgent' && (o.thread || S.id) === parent);
+    const free = calls.reverse().find((o) => ![...S.spawned.values()].includes(o.i.id));
+    if (free) S.spawned.set(thread, free.i.id);
+  }
+  function spawned(S, i) {
+    if (i.type === 'collabAgentToolCall' && i.tool === 'spawnAgent') for (const t of i.receiverThreadIds || []) S.spawned.set(t, i.id);
+  }
   // (`sub`: of a subagent. Its steps stand among the session's own, in the turn that runs; its turns and usage don't.)
   function told(S, method, p, sub) {
     if (sub && (method.startsWith('turn/') || method.startsWith('thread/'))) return;
     const mine = S.run && (sub || !p.turnId || p.turnId === S.run.id); // (else: of a turn that is over)
+    const from = sub ? { thread: p.threadId, parent: S.spawned.get(p.threadId) } : {};
+    if (sub && p.item?.type === 'userMessage') return; // (a subagent's prompt: on the card that started it)
     switch (method) {
       case 'turn/started': return begin(S, p.turn);
       case 'turn/completed': return end(S, p.turn);
-      case 'item/started': if (mine) item(S, p.item, p.item.type === 'userMessage' ? 'end' : 'start'); return;
+      case 'item/started': if (mine) { spawned(S, p.item); item(S, p.item, p.item.type === 'userMessage' ? 'end' : 'start', false, from); } return;
       case 'item/completed':
-        if (mine) item(S, p.item, 'end');
+        if (mine) { spawned(S, p.item); item(S, p.item, 'end', false, from); }
         if (p.item.type === 'commandExecution' && (S.tasks.size || S.run)) void showTasks(S); // (it may have left one running, or be one that ended)
         return;
       case 'item/fileChange/patchUpdated': if (mine) item(S, { ...S.run.items.get(p.itemId)?.i, id: p.itemId, type: 'fileChange', changes: p.changes }, 'start'); return;
@@ -225,9 +245,46 @@ function create(host) {
   const notice = (S, code, level, text, id) => emit(S, { type: 'notice', code, level, text, at: Date.now(), ...(S.run ? { turn: S.run.id } : {}), ...(id && S.run?.items.get(id)?.told ? { item: id } : {}) });
   const actionText = (a) => a?.command || (a?.argv && [a.program, ...a.argv.slice(1)].join(' ')) || (a?.files && `change ${a.files.join(', ')}`) || (a?.host && `connect to ${a.host}`) || (a?.toolName && `${a.server} · ${a.toolName}`) || a?.reason || 'an action';
 
+  // ---- an agent of IroWell's own: an ephemeral thread (never on disk, in no history), in a read-only sandbox ----
+  // Codex asks before each command it doesn't know to be safe (a plain read runs as it is) and before each change:
+  // `approve` answers each, yes or why not; with no tools every one is declined. Its last words are the answer.
+  const helpers = new Map(); // thread id -> { text, done(error) }
+  function helperTold(H, method, p) {
+    if (method === 'item/completed' && p.item?.type === 'agentMessage' && p.item.text) H.text = p.item.text;
+    if (method === 'turn/completed') H.done(p.turn?.status === 'completed' ? null : new Error(p.turn?.error?.message || `It stopped (${p.turn?.status})`));
+  }
+  async function helperAsked(H, id, method, p) {
+    if (method !== 'item/commandExecution/requestApproval' && method !== 'item/fileChange/requestApproval') return rpc.reject(id, 'Not here: this agent only asks to run commands');
+    const tool = method.startsWith('item/fileChange') ? { name: 'edit', input: { changes: p.changes || null } } : { name: 'command', input: { command: p.command ? bareCommand(p.command) : '' } };
+    let ok;
+    try { ok = H.tools.length && H.approve ? await H.approve(tool) : 'This agent has no tools'; } catch (e) { ok = e.message; }
+    rpc.answer(id, { decision: ok === true ? 'accept' : 'decline' });
+  }
+  async function agent({ prompt, cwd, tools = [], approve, system, signal }) {
+    await rpc.start();
+    const { thread } = await rpc.call('thread/start', { cwd, ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only', serviceName: 'irowell', ...(system ? { developerInstructions: system } : {}) });
+    let turn = null;
+    const H = { text: '', tools, approve };
+    const over = new Promise((resolve, reject) => { H.done = (e) => (e ? reject(e) : resolve()); });
+    over.catch(() => {}); // (awaited below; not an unhandled rejection meanwhile)
+    helpers.set(thread.id, H);
+    const stop = () => { if (turn) rpc.call('turn/interrupt', { threadId: thread.id, turnId: turn }).catch(() => {}); H.done(new Error('Stopped')); };
+    signal?.addEventListener('abort', stop, { once: true });
+    try {
+      ({ turn: { id: turn } } = await rpc.call('turn/start', { threadId: thread.id, input: [{ type: 'text', text: prompt }] }));
+      await over;
+      return { text: H.text };
+    } finally {
+      signal?.removeEventListener('abort', stop);
+      helpers.delete(thread.id);
+      rpc.call('thread/unsubscribe', { threadId: thread.id }).catch(() => {});
+    }
+  }
+
   // ---- what Codex asks ----
   const askId = (id) => `${rpc.proc?.pid}-${id}`;
   rpc.on('request', ({ id, method, params: p }) => {
+    if (helpers.has(p.threadId)) return helperAsked(helpers.get(p.threadId), id, method, p);
     const S = live.get(rootOf(p.threadId));
     if (method === 'item/tool/call') return runScript(S, id, p);
     const r = S && requestOf(method, p);
@@ -261,7 +318,7 @@ function create(host) {
       const { config } = await rpc.call('config/read', { cwd: a.cwd });
       const native = { permissions: configProfile(config) || ':workspace', approvalPolicy: config.approval_policy || 'on-request', approvalsReviewer: config.approvals_reviewer || 'user' };
       const chosen = a.settings?.access?.profile, scripts = scriptsOf(a.skills);
-      S = { sid: a.sid, id: method === 'thread/resume' ? a.id : null, cwd: a.cwd, scripts, native, waiting: true, over: false, run: null, ended: new Set(), asks: new Map(), tasks: new Map(), fresh: method === 'thread/start', profile: chosen, chosen: !!chosen };
+      S = { sid: a.sid, id: method === 'thread/resume' ? a.id : null, cwd: a.cwd, scripts, native, waiting: true, over: false, run: null, ended: new Set(), asks: new Map(), tasks: new Map(), spawned: new Map(), fresh: method === 'thread/start', profile: chosen, chosen: !!chosen };
       if (S.id && live.has(S.id)) throw new Error('This conversation is open already');
       if (S.id) live.set(S.id, S);
       const loaded = S.id && await claim(S.id); // (a session that ended without a word from Codex: this runtime still has the thread)
@@ -417,6 +474,24 @@ function create(host) {
   }
   async function account() { const [a, own] = await Promise.all([rpc.call('account/read'), config()]); return accountOf(a, own); }
   let signing = null; // the sign-in under way: { id, done?, error? }, or { method: 'key' }
+  // A subagent's steps, read from its own thread, follow the call that started it, inside its card, as they were told
+  // (its prompt is on that card already). A thread that can't be read any more leaves the card as it is.
+  async function withSubagents(turns, depth = 0) {
+    if (depth > 4) return turns;
+    for (const t of turns) {
+      const out = [];
+      for (const i of t.items || []) {
+        out.push(i);
+        if (i.type !== 'collabAgentToolCall' || i.tool !== 'spawnAgent') continue;
+        for (const child of i.receiverThreadIds || []) {
+          const sub = await turnsOf(child).then((r) => withSubagents(r.turns, depth + 1), () => []);
+          for (const x of sub.flatMap((st) => st.items || [])) if (x.type !== 'userMessage') out.push({ ...x, [INSIDE]: x[INSIDE] || i.id });
+        }
+      }
+      t.items = out;
+    }
+    return turns;
+  }
   const turnsOf = async (id) => {
     const { thread } = await rpc.call('thread/read', { threadId: id, includeTurns: false });
     const turns = thread.historyMode === 'legacy' ? (await rpc.call('thread/read', { threadId: id, includeTurns: true })).thread.turns : (await all('thread/turns/list', { threadId: id, limit: 50, sortDirection: 'desc', itemsView: 'full' })).reverse();
@@ -431,6 +506,7 @@ function create(host) {
       return { ok: s.installed && !why, ...(s.installed ? { version: s.version } : {}), ...(s.path ? { path: s.path } : {}), ...(why ? { why } : {}) };
     },
     install: () => installation.install(),
+    agent,
     account,
     async login({ method, id, answer }) {
       if (method === 'key') { signing = { id: randomUUID(), method }; return { id: signing.id, ask: { label: 'API key (billed separately)', secret: true } }; }
@@ -462,7 +538,7 @@ function create(host) {
       const r = await rpc.call('thread/list', { ...(cwd ? { cwd } : {}), ...(cursor ? { cursor } : {}), limit, sourceKinds: ['cli', 'vscode', 'appServer', ...(every ? ['exec', 'unknown'] : [])] });
       return { sessions: r.data.filter((t) => t.id && !t.parentThreadId).map((t) => ({ id: t.id, title: t.name || t.preview || 'Codex session', cwd: t.cwd, at: t.updatedAt * 1000, ...(t.gitInfo?.branch ? { branch: t.gitInfo.branch } : {}), inUse: live.has(t.id) ? 'yes' : 'unknown' })), ...(r.nextCursor ? { cursor: r.nextCursor } : {}) };
     },
-    async read({ id, cwd }) { const { thread, turns } = await turnsOf(id); return { events: readEvents(turns, { cwd: thread.cwd || cwd, image: picture }) }; },
+    async read({ id, cwd }) { const { thread, turns } = await turnsOf(id); return { events: readEvents(await withSubagents(turns), { cwd: thread.cwd || cwd, image: picture }) }; },
     async rename({ id, title }) { await rpc.call('thread/name/set', { threadId: id, name: title }); },
     // (a process under another Codex, the thread open in a terminal or the desktop app too, is that one's, unless the
     // conversation started it: `nohup codex exec …`)

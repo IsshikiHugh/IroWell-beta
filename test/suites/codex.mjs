@@ -130,6 +130,11 @@ await last.locator('.approval .btns button').first().click();
 await answered();
 check(wire().some((x) => x.result?.decision === 'accept'), 'the answer goes to Codex');
 
+// A subagent: its steps are inside the card of the call that started it.
+await send('spawn');
+await answered();
+check(await last.locator('.tool .children .tool').count() === 1 && /All fine/.test(await last.locator('.tool .children').first().textContent()), 'a subagent’s steps are inside its card');
+
 // $: a skill of Codex's, by its path on this host.
 await page.fill('#input', '$fix');
 const pops = page.locator('#popup .pop-item');

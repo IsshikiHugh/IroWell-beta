@@ -51,7 +51,7 @@ for (const f of Object.keys(FEATURES).filter((x) => !FEATURES[x].required)) {
   const { default: codex } = await import('../../server/engines/codex/index.mjs');
   const { unseen } = await conformance(codex, {
     home: path.join(folder(), 'engines', 'codex'), cwd, check, skill,
-    words: 'all of it works', say: { text: 'Say all of it works', slow: 'stream-hold', fail: 'fail', given: 'given', thinking: 'think', tool: 'run', notice: 'retry', permission: 'approve', question: 'question', task: 'background' },
+    words: 'all of it works', say: { text: 'Say all of it works', slow: 'stream-hold', fail: 'fail', given: 'given', thinking: 'think', tool: 'run', subagent: 'spawn', notice: 'retry', permission: 'approve', question: 'question', task: 'background' },
     given: (text) => { const g = JSON.parse(text); return { instructions: g.instructions, skills: JSON.stringify(g.skills), notes: g.notes.join('\n'), images: g.images }; },
     taskEnv: (id) => ({ CODEX_THREAD_ID: id }),
     signIn: [{ method: 'key' }, { answer: 'sk-conformance' }],

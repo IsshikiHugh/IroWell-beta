@@ -122,11 +122,14 @@ export const turnEnd = (t, { tokens = { input: 0, output: 0 }, cost, time } = {}
 };
 export const startedBy = (t) => { const first = t.items?.find((i) => !['hookPrompt'].includes(i.type))?.type; return ['userMessage', 'contextCompaction'].includes(first) ? 'user' : 'self'; };
 // A conversation as Codex has it on file. A turn it died in has no end there: it gets one.
+// (INSIDE: the call a subagent's step was put after, on reading it from the subagent's own thread)
+export const INSIDE = Symbol('inside');
 export function readEvents(turns, { cwd, image } = {}) {
   return turns.flatMap((t) => {
     const time = t.startedAt ? t.startedAt * 1000 : undefined;
+    const inside = (i, e) => (e?.type === 'item' && i[INSIDE] ? { ...e, parent: i[INSIDE] } : e);
     return [{ type: 'turn.start', turn: t.id, by: startedBy(t), ...some({ at: time }) },
-      ...(t.items || []).map((i) => itemEvent(i, { turn: t.id, cwd, time, image, cut: t.status !== 'completed' })).filter(Boolean), turnEnd(t)];
+      ...(t.items || []).map((i) => inside(i, itemEvent(i, { turn: t.id, cwd, time, image, cut: t.status !== 'completed' }))).filter(Boolean), turnEnd(t)];
   });
 }
 // What a turn used, by the conversation's totals before and after it (no total from before: its last request only).

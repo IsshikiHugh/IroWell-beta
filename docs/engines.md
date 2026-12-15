@@ -7,7 +7,7 @@ An engine is what runs a conversation: Claude Code, Codex. Everything that can d
 |  | Supported | Not finished | Not possible |
 | --- | --- | --- | --- |
 | Claude | 25 of 27 | 1 | 1 |
-| Codex | 23 of 27 | 3 | 1 |
+| Codex | 25 of 27 | 1 | 1 |
 
 **What the page does without a feature**
 
@@ -47,8 +47,6 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 | Feature | On the page | What is missing | Without it |
 | --- | --- | --- | --- |
 | `mcp.manage` | MCP servers: add, change, remove, switch on and off, sign in, reconnect | `mcpServer/oauth/login` signs in, `config/value/write` and `config/mcpServer/reload` do the rest; not tried yet | grey |
-| `item.subagent` | A subagent’s steps inside its card | a subagent’s items name their thread | fallback: in one flat list |
-| `helper.agent` | An agent of IroWell’s own with limited tools, or none (reading another server’s session) | an ephemeral thread with approvals could do it; not tried yet | fallback: another engine on this host, or greyed out |
 
 ## Every feature
 
@@ -109,7 +107,7 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 | `stream.text` | The reply appears as it is written | ✓ | ✓ | fallback: it comes in one piece, and the page types it out |
 | `item.thinking` | Thinking steps | ✓ | ✓ | absent |
 | `item.tool` | Tool cards, diffs of changed files, “Changed N files” | ✓ | ✓ | absent |
-| `item.subagent` | A subagent’s steps inside its card | ✓ | ○ | fallback: in one flat list |
+| `item.subagent` | A subagent’s steps inside its card | ✓ | ✓ | fallback: in one flat list |
 | `notice` | What a hook said, the API being retried, actions refused without asking you | ✓ | ✓ | absent |
 
 ### Requests to the user
@@ -132,4 +130,4 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 
 | Feature | On the page | Claude | Codex | Without it |
 | --- | --- | --- | --- | --- |
-| `helper.agent` | An agent of IroWell’s own with limited tools, or none (reading another server’s session) | ✓ | ○ | fallback: another engine on this host, or greyed out |
+| `helper.agent` | An agent of IroWell’s own with limited tools, or none (reading another server’s session) | ✓ | ✓ | fallback: another engine on this host, or greyed out |

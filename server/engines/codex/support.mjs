@@ -38,7 +38,7 @@ export default defineEngine({
     'stream.text': true,
     'item.thinking': true,
     'item.tool': true,
-    'item.subagent': todo('a subagent’s items name their thread'),
+    'item.subagent': true,
     'notice': true,
 
     'ask.permission': true,
@@ -49,6 +49,6 @@ export default defineEngine({
     'side': true,
     'suggest': no('Codex 0.173 and 0.174 answer `thread/prediction/request` with “not implemented yet”'),
 
-    'helper.agent': todo('an ephemeral thread with approvals could do it; not tried yet'),
+    'helper.agent': true,
   },
 });

@@ -106,6 +106,8 @@ const SAYS = {
     reply(t.id);
   },
   run(t, turn) {
+    // (where every command asks first, as a thread that asked for "untrusted" has it here)
+    if (t.policy === 'untrusted') return asks(t, turn, 'item/commandExecution/requestApproval', { command: 'ls', cwd: t.cwd, availableDecisions: ['accept', 'decline'] });
     const item = shell(turn, 'ls', { cwd: t.cwd });
     change(t.id, item, 'started');
     notify('item/commandExecution/outputDelta', { threadId: t.id, turnId: turn.id, itemId: item.id, delta: 'a.txt\n' });
@@ -133,6 +135,22 @@ const SAYS = {
     const child = `${t.id}-child`;
     notify('thread/started', { thread: { id: child, parentThreadId: t.id } });
     asks(t, turn, 'item/commandExecution/requestApproval', { threadId: child, command: 'echo approved', cwd: t.cwd, availableDecisions: ['accept', 'decline'] });
+  },
+  // (a subagent: the call that starts it, its thread, a step and a reply in that thread, and the call done, naming it)
+  spawn(t, turn) {
+    const child = `${t.id}-sub`, call = { id: `${turn.id}-spawn`, type: 'collabAgentToolCall', tool: 'spawnAgent', status: 'inProgress', senderThreadId: t.id, receiverThreadIds: [], prompt: 'Look around', agentsStates: {} };
+    change(t.id, call, 'started');
+    notify('thread/started', { thread: { id: child, parentThreadId: t.id } });
+    const own = { threadId: child, turnId: `${child}-turn` }, ask = { id: `${child}-ask`, type: 'userMessage', content: [{ type: 'text', text: 'Look around' }] };
+    const ls = shell(turn, 'ls', { id: `${child}-ls`, cwd: t.cwd }), done = { ...ls, aggregatedOutput: 'a.txt\n', exitCode: 0, status: 'completed' }, said = { id: `${child}-say`, type: 'agentMessage', text: 'All fine' };
+    // (its own thread, kept as Codex keeps it, but listed only as its parent's: thread/list leaves it out)
+    save({ id: child, cwd: t.cwd, parentThreadId: t.id, historyMode: 'paginated', status: { type: 'idle' }, turns: [{ id: own.turnId, status: 'completed', items: [ask, done, said] }] });
+    notify('item/completed', { ...own, item: ask });
+    notify('item/started', { ...own, item: ls });
+    notify('item/completed', { ...own, item: done });
+    notify('item/completed', { ...own, item: said });
+    change(t.id, { ...call, status: 'completed', receiverThreadIds: [child], agentsStates: { [child]: { status: 'completed', message: 'All fine' } } }, 'completed');
+    reply(t.id);
   },
   question: (t, turn) => request(t, 'item/tool/requestUserInput', { itemId: `${turn.id}-q`, questions: [{ id: 'color', header: 'Color', question: 'Choose a color', options: [{ label: 'Blue', description: 'Cool' }] }] }),
   form: (t) => request(t, 'mcpServer/elicitation/request', { mode: 'form', serverName: 'fixture', message: 'A form', requestedSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } }),
@@ -212,7 +230,7 @@ const ANSWERS = {
     return response(t);
   },
   'thread/turns/list': (p) => page([...read(p.threadId).turns].reverse(), p, 2),
-  'thread/list': (p) => ({ data: p.ancestorThreadId ? [] : threads().filter((t) => !p.cwd || t.cwd === p.cwd), nextCursor: null }),
+  'thread/list': (p) => ({ data: p.ancestorThreadId ? [] : threads().filter((t) => !t.ephemeral && !t.parentThreadId && (!p.cwd || t.cwd === p.cwd)), nextCursor: null }), // (an ephemeral one is never listed, nor a subagent's)
   'thread/name/set'(p) { save({ ...read(p.threadId), name: p.name }); return {}; },
   'thread/revert'(p) { const t = read(p.threadId); t.turns = t.turns.slice(0, t.turns.findIndex((x) => x.id === p.beforeTurnId)); save(t); return { thread: t }; },
   'thread/unsubscribe'({ threadId }) {
@@ -263,7 +281,7 @@ const ANSWERS = {
 function opened(p, source) {
   let turns = source?.turns || [];
   if (p.lastTurnId) turns = turns.slice(0, turns.findIndex((t) => t.id === p.lastTurnId) + 1);
-  const t = { id: randomUUID(), sessionId: source?.sessionId || 'tree-id', cwd: p.cwd, historyMode: 'paginated', preview: 'Fixture conversation', name: null, createdAt: Date.now() / 1000, updatedAt: Date.now() / 1000, status: { type: 'idle' }, turns, instructions: p.developerInstructions };
+  const t = { id: randomUUID(), sessionId: source?.sessionId || 'tree-id', cwd: p.cwd, historyMode: 'paginated', preview: 'Fixture conversation', name: null, createdAt: Date.now() / 1000, updatedAt: Date.now() / 1000, status: { type: 'idle' }, turns, instructions: p.developerInstructions, ...(p.ephemeral ? { ephemeral: true } : {}), ...(p.approvalPolicy ? { policy: p.approvalPolicy } : {}) };
   save(t);
   loaded.add(t.id);
   return !p.permissions && is('sandbox-only') ? { ...response(t), activePermissionProfile: undefined, sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: true } } : response(t);
