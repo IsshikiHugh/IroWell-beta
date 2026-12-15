@@ -4,16 +4,18 @@
 import { h, imeKey } from './render.js';
 
 
-// `call`: the page's command to the server. `sessionId()`: the open session's Claude session id (none for a
+// `call`: the page's command to the server. `sessionId()`: the open session's own id, its engine's (none for a
 // draft). `rows`: where the items go. `add`: the field that adds one. `read` / `write`: the server's commands
 // for a session's list and for a change to it. `drawn(items, held)`: the list was drawn (items: null, no
 // list; held: an item is being reworded or dragged, so its rows were left as they are).
 export function createChecklist({ call, sessionId, rows, add, read, write, drawn }) {
-  const lists = new Map(); // Claude session id -> its items (null: it has no list)
-  let shown = null; // the Claude session id whose list is drawn
+  const lists = new Map(); // session id -> its items (null: it has no list)
+  let shown = null; // the session id whose list is drawn
   let held = false; // an item is being reworded or dragged: the list is redrawn when that ends
   let drag = null; // the id of the item being dragged
-  const heard = new Map(); // Claude session id -> how many lists the server has sent for it unasked
+  const heard = new Map(); // session id -> how many lists the server has sent for it unasked
+  // (a daemon from before every engine was on the contract knows a session's list by claudeSessionId)
+  const whose = (id) => ({ nativeSessionId: id, claudeSessionId: id });
 
   // Your change: shown at once (`now(items)` makes it here; what it returns, if anything, takes the items'
   // place), then as the server has it (only that, before the list has come from the server). One the server
@@ -24,7 +26,7 @@ export function createChecklist({ call, sessionId, rows, add, read, write, drawn
       if (items !== undefined) lists.set(id, items);
       draw();
     }
-    const list = await call(write, { claudeSessionId: id, ...cmd }) ?? await call(read, { claudeSessionId: id }, { quiet: true });
+    const list = await call(write, { ...whose(id), ...cmd }) ?? await call(read, whose(id), { quiet: true });
     if (list !== undefined) got(id, list);
   };
   function got(id, list) {
@@ -133,7 +135,7 @@ export function createChecklist({ call, sessionId, rows, add, read, write, drawn
   return {
     edit,
     shown: () => shown,
-    // The open session may be another one now (or have just got its Claude session id): show its list, as
+    // The open session may be another one now (or have just got its own id): show its list, as
     // last known at once, then as the server has it. `again`: ask the server even for the same session.
     async sync(again = false) {
       const id = sessionId() || null;
@@ -143,11 +145,11 @@ export function createChecklist({ call, sessionId, rows, add, read, write, drawn
       draw();
       if (!id) return;
       const n = heard.get(id);
-      const list = await call(read, { claudeSessionId: id }, { quiet: true });
+      const list = await call(read, whose(id), { quiet: true });
       if (list !== undefined && heard.get(id) === n) got(id, list); // (a list sent meanwhile is newer)
     },
     // A list changed on the server (the session's change, or yours from another tab).
-    onPartial(d) { heard.set(d.claudeSessionId, (heard.get(d.claudeSessionId) || 0) + 1); got(d.claudeSessionId, d.list); },
+    onPartial(d) { const id = d.nativeSessionId || d.claudeSessionId; heard.set(id, (heard.get(id) || 0) + 1); got(id, d.list); },
     reset() { lists.clear(); shown = null; held = false; draw(); },
   };
 }

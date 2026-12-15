@@ -28,7 +28,7 @@ const ids = WORDS.map(transcript);
 const { client, cmd, browser, page, pageErrors: errors } = await startSuite(PORT);
 await addFolder(page, DIR);
 const opened = [];
-for (const id of ids) opened.push(await cmd({ type: 'resume', claudeSessionId: id, cwd: DIR }));
+for (const id of ids) opened.push(await cmd({ type: 'resume', engine: 'claude', nativeSessionId: id, cwd: DIR }));
 check(opened.every((r) => r.data?.sid), `the three sessions reopen from their transcripts (${opened.map((r) => r.error || 'ok')})`);
 const rows = () => page.locator(`.folder[data-dir="${DIR}"] .sess`);
 await until(async () => (await page.locator(`.folder[data-dir="${DIR}"] .sess.idle`).count()) === 3, 15000, 'all three live');
@@ -88,6 +88,7 @@ check(JSON.stringify([...now].sort()) === JSON.stringify([...left].sort()), `aft
 // Reopening an archived one from Past sessions brings it back, with its own conversation.
 await openFolderHistory(page, DIR);
 await page.locator('.modal .hrow', { hasText: 'BRAVO' }).first().click();
+await page.locator('.detached-note button', { hasText: 'Reattach' }).click(); // (a past session opens to read: Reattach goes on with it)
 await until(async () => (await bindings()).includes('BRAVO'), 15000, 'BRAVO reopened');
 await reloadPage(page);
 await rows().first().waitFor({ timeout: 10000 });

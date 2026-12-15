@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PORT, cleanEnv, log, check, until, finish, startClient, eventStream, workDir } from '../lib.mjs';
+import { PORT, cleanEnv, log, check, until, finish, startClient, eventStream, transcript, workDir } from '../lib.mjs';
 
 const WORK = workDir('work-delivery');
 const env = cleanEnv(), stdio = ['ignore', 'pipe', 'pipe'];
@@ -25,15 +25,15 @@ await until(() => T.up, 10000, 'transport up');
 
 // ---- a relative folder, the nonce, and an approval pending across a restart of the client ----
 const rel = path.relative(os.homedir(), WORK);
-await post({ type: 'new', cwd: rel, text: 'Use the Write tool to create hi.txt here containing exactly: hi from remote. Then reply with just: done', nonce: 'n1', mode: 'default' });
-await until(() => T.events.some((e) => e.kind === 'approval'), 10000, 'approval');
+await post({ type: 'new', cwd: rel, text: 'Use the Write tool to create hi.txt here containing exactly: hi from remote. Then reply with just: done', nonce: 'n1', settings: { access: { mode: 'default' } } });
+await until(() => T.asks().length, 10000, 'approval');
 const created = T.events.find((e) => e.kind === 'created');
 check(created?.cwd === WORK, `a relative folder "${rel.slice(0, 30)}…" is resolved against home -> ${created?.cwd}`);
 check(created?.nonce === 'n1', 'the created event carries the nonce');
 const sid = created.sid;
 // (the state change follows the approval event: it may be a moment behind it)
 check(await until(() => T.state(sid) === 'waiting', 3000), 'state -> waiting while an approval is pending');
-const ap = T.events.find((e) => e.kind === 'approval');
+const ap = T.asks()[0];
 
 log('killing the client while the approval is pending');
 T.req.destroy();
@@ -41,10 +41,10 @@ await new Promise((r) => { c.once('exit', r); c.kill('SIGTERM'); });
 ({ client: c, token } = await startClient(PORT, { env, stdio, fresh: false }));
 logOutput(c);
 T = eventStream(PORT, token);
-await until(() => T.up && T.events.some((e) => e.kind === 'approval'), 10000, 'history replay');
-check(!T.events.some((e) => e.kind === 'approval_done'), 'the approval is still pending after the client restart');
+await until(() => T.up && T.asks().length, 10000, 'history replay');
+check(!T.settled().length, 'the approval is still pending after the client restart');
 check(contiguous(T.events) && T.events[0].seq === 1, 'the replayed history is complete and in order');
-await post({ type: 'approve', sid, rid: ap.rid, allow: true });
+await post({ type: 'answer', sid, rid: ap.ev.id, choice: 'allow' });
 await until(() => T.results(sid).length >= 1, 10000, 'result 1');
 check(fs.readFileSync(path.join(WORK, 'hi.txt'), 'utf8').trim() === 'hi from remote', 'the file is written on the "server"');
 check(T.state(sid) === 'idle', 'state idle after the result');
@@ -60,19 +60,19 @@ check(T.dupes === 0 && contiguous(T.events) && T.lastText(sid) === 'still connec
 // ---- AskUserQuestion: a question card, the answer goes back to Claude ----
 const n3 = T.events.length;
 await post({ type: 'send', sid, text: 'Ask me which color I prefer' });
-await until(() => T.events.slice(n3).some((e) => e.kind === 'approval'), 10000, 'AskUserQuestion approval');
-const q = T.events.slice(n3).find((e) => e.kind === 'approval');
-check(q.tool === 'AskUserQuestion' && q.input.questions[0].options.length === 2, 'AskUserQuestion reaches the page as a question with its options');
-await post({ type: 'approve', sid, rid: q.rid, allow: true, answers: { [q.input.questions[0].question]: 'Blue' } });
+await until(() => T.asks(sid).length > 1, 10000, 'AskUserQuestion approval');
+const q = T.asks(sid).at(-1).ev;
+check(q.kind === 'question' && q.questions[0].options.length === 2, 'AskUserQuestion reaches the page as a question with its options');
+await post({ type: 'answer', sid, rid: q.id, answers: { [q.questions[0].id]: ['Blue'] } });
 await until(() => T.results(sid).length >= 3, 10000, 'result 3');
-const answer = T.events.slice(n3).flatMap((e) => (e.kind === 'msg' && e.msg.type === 'user' && Array.isArray(e.msg.message.content) ? e.msg.message.content : []))
-  .find((b) => b.type === 'tool_result');
-check(/"Which color do you prefer\?"="Blue"/.test(String(answer?.content)), `the answer is delivered to Claude (${JSON.stringify(answer?.content)})`);
+// (the CLI's transcript has what went back to it)
+const answer = transcript(T.claudeId(sid)).match(/User has answered[^"]*"[^\n]*?continue/)?.[0];
+check(/\\"Which color do you prefer\?\\"=\\"Blue\\"/.test(String(answer)), `the answer is delivered to Claude (${answer})`);
 
 // ---- interrupting a running command; the session goes on ----
 const n4 = T.events.length;
 await post({ type: 'send', sid, text: 'Run a 30-second command' });
-await until(() => T.events.slice(n4).some((e) => e.kind === 'msg' && e.msg.type === 'assistant' && e.msg.message.content.some((x) => x.type === 'tool_use' && x.name === 'Bash')), 10000, 'Bash started');
+await until(() => T.tools(sid, (ev) => ev.tool === 'command').some((e) => T.events.indexOf(e) >= n4), 10000, 'Bash started');
 check(T.state(sid) === 'running', 'state running during the command');
 const tInt = Date.now();
 await post({ type: 'interrupt', sid });

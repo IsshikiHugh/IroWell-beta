@@ -306,9 +306,11 @@ export const OPS = {
   rename: op('engine', ['history'], { id: 'str', title: 'str', 'cwd?': 'str' }, DONE),
   // The native id a process's environment names, and whether it is still part of something the engine runs elsewhere (a
   // tool call of the conversation open in another client of its own), which is not left behind. `ancestors`: the processes
-  // above it, nearest first, each with whether it is itself one of this conversation's. Answered at once, not by a
-  // promise: a scan asks it of every process.
-  ownerOf: op('engine', ['tasks'], { env: map('str'), 'ancestors?': list({ cmd: 'str', own: 'bool' }) }, { 'id?': 'str', 'attached?': 'bool' }),
+  // above it, nearest first, each with whether it is itself one of this conversation's. `runtime`: the pid of the engine's
+  // process that started it, where the environment names it: while that runs (and is the one that started it) the
+  // process is the conversation's, whoever runs it; once it is gone, it was left behind, of a conversation of IroWell's
+  // or not. Answered at once, not by a promise: a scan asks it of every process.
+  ownerOf: op('engine', ['tasks'], { env: map('str'), 'ancestors?': list({ cmd: 'str', own: 'bool' }) }, { 'id?': 'str', 'attached?': 'bool', 'runtime?': 'num' }),
   agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', 'tools?': list('str'), 'approve?': 'any', 'system?': 'str', 'signal?': 'any' }, { text: 'str' }), // (approve: asked before each tool, ({ name, input }) → true, or why not; no tools: one question, one answer)
   start: op('engine', ['session.start'], SESSION, HANDLE),
   resume: op('engine', ['session.resume'], { ...SESSION, id: 'str' }, HANDLE),

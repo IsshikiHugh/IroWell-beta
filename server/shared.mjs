@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 // The code of server/ a release carries (package*.json: npm rewrites them)
 export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'usage.mjs',
   'core/index.mjs', 'core/legacy.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs',
+  'engines/forms.mjs',
+  'engines/claude/cli.mjs', 'engines/claude/index.mjs', 'engines/claude/support.mjs', 'engines/claude/transcripts.mjs', 'engines/claude/translate.mjs', 'engines/claude/usage.mjs',
   'engines/codex/index.mjs', 'engines/codex/rpc.mjs', 'engines/codex/runtime.json', 'engines/codex/support.mjs', 'engines/codex/translate.mjs', 'engines/codex/usage.mjs'];
 
 // IroWell's state folder (~/.iro-coding), made and kept private: only this user enters it. It holds what no
@@ -26,8 +28,8 @@ export const PEER_ALLOW_MS = 90e3;
 // API's cache again, and the page asks first.
 export const COLD_MS = 3600e3, COLD_TOKENS = 100_000;
 // What the page and a daemon say to each other, as a number: raised when a page could no longer work with a daemon of
-// before (2: Codex's sessions follow the engine contract). A page shows an older daemon only its Update.
-export const PROTOCOL = 2;
+// before (2: Codex's sessions follow the engine contract; 3: every engine's do). A page shows an older daemon only its Update.
+export const PROTOCOL = 3;
 // The paths a Read, Grep or Glob call names: each is checked (some Claude Codes read a Grep's `file_path` as its `path`).
 export const toolPaths = (input) => ['file_path', 'path'].filter((k) => input?.[k] != null && input[k] !== '').map((k) => String(input[k]));
 // A path by its real path: links followed (one not there yet: by the real path of its nearest folder that is).
@@ -119,15 +121,16 @@ export function weekForecast(samples) {
   return { week: { t: last.t, pct, resets: last.week.resets, slopePerHour: slope * 3600e3, hitAt: hitAt && hitAt <= resets ? hitAt : null, atReset } };
 }
 
-// A session's native id, as an event says it (Claude's sessions: claudeSessionId; every other engine's: nativeSessionId).
-export const sessionIdOf = e => (e.engine && e.engine !== 'claude' ? e.nativeSessionId : e.claudeSessionId);
+// A session's native id, as an event says it (claudeSessionId: a Claude session's, in the events of a daemon from before 2026-12).
+export const sessionIdOf = e => e.nativeSessionId || e.claudeSessionId;
 
-// The events of the log as what reads them (forward mode) wants them: Claude's as they are; of the other engines (the
-// contract's, { kind: 'ev', ev }) a request as an `approval` (`answer`: what an answer to it is made of), its end as an
+// The events of the log as what reads them (forward mode) wants them: of the contract's ({ kind: 'ev', ev }) a request
+// as an `approval` (`answer`: what an answer to it is made of; a permission named by the tool it is for), its end as an
 // `approval_done`, the main text as `said`, a tool as `working` and a turn's end as `turn_end` ({ status, error }); null
-// for what it has no use for. One per daemon: it keeps what each open request offered.
+// for what it has no use for; the others as they are. One per daemon: it keeps what each open request offered, and the
+// steps under way (a permission is for one of them).
 export function conversation() {
-  const asks = new Map(); // rid -> the request
+  const asks = new Map(), steps = new Map(); // rid -> the request; `sid item` -> the tool step running
   return (e) => {
     if (e.kind !== 'ev') return e;
     const ev = e.ev, base = { sid: e.sid, engine: e.engine, nativeSessionId: e.nativeSessionId, seq: e.seq };
@@ -136,7 +139,11 @@ export function conversation() {
       case 'ask': {
         if (ev.kind === 'form' || ev.questions?.some((q) => q.secret)) return null;
         asks.set(ev.id, ev);
-        if (ev.kind === 'permission') return { ...base, kind: 'approval', rid: ev.id, tool: ev.text, input: {}, description: ev.why, answer: { choices: ev.choices } };
+        if (ev.kind === 'permission') {
+          const t = ev.item && steps.get(`${e.sid} ${ev.item}`);
+          const input = t ? Object.fromEntries(Object.entries({ command: t.command, file_path: t.path || t.files?.[0]?.path, url: t.url, pattern: t.query }).filter(([, v]) => v)) : {};
+          return { ...base, kind: 'approval', rid: ev.id, tool: t?.name || ev.text, input, description: t ? [ev.text, ev.why].filter(Boolean).join('\n') : ev.why, answer: { choices: ev.choices } };
+        }
         return { ...base, kind: 'approval', rid: ev.id, tool: 'AskUserQuestion', answer: { questions: ev.questions },
           input: { questions: ev.questions.map((q) => ({ question: q.text, header: q.title, multiSelect: !!q.many, options: q.options.map((o) => ({ label: o.label, description: o.description })) })) } };
       }
@@ -152,9 +159,11 @@ export function conversation() {
         return { ...base, kind: 'approval_done', rid: ev.id, cancelled: ev.how === 'gone', allow: ev.how === 'answered' && (a.kind === 'permission' ? tone !== 'deny' : !!labels && Object.keys(labels).length > 0), ...(labels ? { answers: labels } : {}) };
       }
       case 'item':
+        if (ev.kind === 'tool') { if (ev.phase === 'end') steps.delete(`${e.sid} ${ev.id}`); else steps.set(`${e.sid} ${ev.id}`, ev); } // (every step ends, a cut one too)
         if (ev.parent) return null;
         if (ev.kind === 'text' && ev.phase === 'end') return { ...base, kind: 'said', text: ev.text };
         return ev.kind === 'tool' && ev.phase === 'start' ? { ...base, kind: 'working' } : null;
+      case 'notice': return ev.level === 'error' ? { ...base, kind: 'error', text: ev.text } : null; // (a refusal: rate limited, say)
       case 'turn.end': return { ...base, kind: 'turn_end', status: { done: 'success', interrupted: 'interrupted', failed: 'error' }[ev.how], ...(ev.error ? { error: ev.error } : {}) };
       default: return null;
     }

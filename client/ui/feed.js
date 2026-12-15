@@ -1,6 +1,5 @@
 // Draws a conversation from what its engine reports (server/engines/contract.mjs, EVENTS): turns, the reply, steps,
 // requests to you. The same for every engine; what an engine doesn't report is simply not there.
-// (Claude's sessions are still drawn by app.js, until its engine reports these events.)
 import { h, markdown, highlight, unifiedDiff, clamped, stripAnsi, relPath, fmtK } from './render.js';
 
 const ICON = { command: '›_', read: '📄', edit: '✎', search: '⌕', fetch: '🌐', websearch: '🌐', agent: '⧉' };

@@ -4,11 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { check, expectSoon, endSuite, command, addFolder, hold, newDraft, workDir, routeCmd, seen } from '../lib.mjs';
+import { createHash } from 'node:crypto';
+import { check, expectSoon, endSuite, command, addFolder, hold, newDraft, workDir, routeCmd, seen, MODE } from '../lib.mjs';
 import { start, work, openBlank } from './_qa.mjs';
 
 const IRO_DIR = process.env.IRO_DIR;
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(path.join(IRO_DIR, f), 'utf8')); } catch { return null; } };
+// What the daemon keeps of a Claude session (server/core: sessions/<engine>/<hash of its id>.json).
+const record = (id) => readJson(path.join('sessions', 'claude', `${createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`));
 // Sessions remembered from before a daemon restart: 10 in one folder, of which the newest 8 are listed. (The
 // folder sorts before the work folder.)
 const REM = workDir('sidebar-rem', { '.claude/settings.local.json': JSON.stringify({ permissions: { defaultMode: 'acceptEdits' } }) }); // a draft here shows Accept edits
@@ -45,15 +48,14 @@ check(/inset/.test(await page.locator('.sess.active .dot').evaluate((d) => getCo
   const bg = () => page.locator('.sess.active').evaluate((r) => getComputedStyle(r).backgroundColor);
   const before = await bg();
   await command(page, '/color purple');
-  await expectSoon(async () => await bg() !== before && readJson('colors.json')?.[NINE] === 'purple', '/color works on a session remembered from before a restart, and is saved', 5000);
+  await expectSoon(async () => await bg() !== before && record(NINE)?.color === 'purple', '/color works on a session remembered from before a restart, and is saved', 5000);
 }
 // so does a rename, with no process to tell: the row and recent.json take the name (then back, for the checks below)
 for (const name of ['renamed nine', 'remembered 9']) {
   await command(page, `/rename ${name}`);
   await expectSoon(async () => {
-    const saved = readJson('recent.json')?.[REM] || [];
     return await page.locator('.sess.active .sess-title').textContent() === name && await page.textContent('#title') === name
-      && saved.find((x) => x.id === NINE)?.title === name && saved[0].id === NINE && (await page.locator('#closeSess').textContent()) === 'Reattach';
+      && record(NINE)?.title === name && (await page.locator('#closeSess').textContent()) === 'Reattach';
   }, `a session remembered from before a restart is renamed without reattaching it, and the name is saved (${name})`, 5000);
 }
 await page.fill('#input', '');
@@ -104,14 +106,14 @@ check(await page.locator('.draft-intro').isVisible() && await page.locator('.ses
 check(!(await page.locator('#input').isDisabled()) && await page.locator('#closeSess').isDisabled(), 'the draft takes input; nothing to detach');
 await expectSoon(async () => { const name = await page.locator('#modelBtn .mb-name').textContent(); return /^[A-Z][a-z]+ \d/.test(name) && name; },
   'a draft names the model it will run, not "Model"', 5000);
-await expectSoon(async () => await page.inputValue('#mode') === 'default', 'a draft in a folder whose settings start in plan mode asks before edits: plan mode is not offered', 5000);
+await expectSoon(async () => await page.inputValue(MODE) === 'default', 'a draft in a folder whose settings start in plan mode asks before edits: plan mode is not offered', 5000);
 await page.click('#input');
 await page.keyboard.press('Shift+Tab');
 await page.keyboard.press('Shift+Tab');
-check(await page.inputValue('#mode') === 'auto', '⇧Tab sets the draft\'s mode locally');
+check(await page.inputValue(MODE) === 'auto', '⇧Tab sets the draft\'s mode locally');
 // a new session elsewhere does not inherit what another draft was changed to: it starts from its own defaults
 await newDraft(page, REM);
-await expectSoon(async () => await page.locator('.draft-intro').isVisible() && await page.inputValue('#mode') === 'acceptEdits',
+await expectSoon(async () => await page.locator('.draft-intro').isVisible() && await page.inputValue(MODE) === 'acceptEdits',
   'a new draft starts in its folder\'s default mode, not the one picked in another draft (acceptEdits)', 5000);
 await newDraft(page, WORK); // (the empty draft left behind is gone: open it again)
 await page.fill('#input', 'half-written');
@@ -143,8 +145,7 @@ await hold(page, page.locator('.ctx-item', { hasText: 'Archive' }));
   const titles = () => page.locator(`${REMF} .sess-title`).allTextContents();
   const t = await expectSoon(async () => { const t = await titles(); return t.length === 8 && !t.includes('remembered 9') && t.includes('remembered 1') && t; },
     'right-click archives a session: it leaves the sidebar, and the next one moves up', 10000);
-  check(!Object.values(readJson('recent.json')).flat().some((x) => x.id === NINE) && readJson('archived.json')?.includes(NINE),
-    `… and recent.json, into archived.json (${(t || []).map((x) => x.replace('remembered ', '')).join(' ')})`);
+  check(record(NINE)?.hidden === true, `… and its record says it is archived (${(t || []).map((x) => x.replace('remembered ', '')).join(' ')})`);
 }
 await page.fill('#input', '');
 await page.locator(`${FOLDER} .sess`).first().click();

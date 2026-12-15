@@ -48,7 +48,7 @@ check(/Not a directory/.test((await cmd({ type: 'new', cwd: '/no/such/dir', text
   const r = await post({ type: 'nonsense' });
   check(r.status === 400 || /doesn't know/.test(r.body), 'unknown commands are refused');
 }
-check(Array.isArray((await cmd({ type: 'history' })).data), 'history lists sessions');
+check(Array.isArray((await cmd({ type: 'history' })).data?.data), 'history lists sessions');
 
 // This machine is no remote server (suites/ports.mjs has one): a session is told nothing about ssh, the remote
 // skill's script says there is nothing to forward, and the client forwards nothing.
@@ -64,15 +64,16 @@ check(Array.isArray((await cmd({ type: 'history' })).data), 'history lists sessi
 // ---- a blank session ----
 // Before any session runs, the model list comes from a CLI started only to ask (a new session's draft names its model).
 {
-  const list = (await cmd({ type: 'models' })).data || [];
-  check(list.some((m) => m.value === 'default' && m.resolvedModel), `the model list is there with no session running (${list.length})`);
+  const got = (await cmd({ type: 'engine', engine: 'claude', op: 'models' })).data || {}, list = got.models || [];
+  // ("Default" is the same model as Opus there: listed once, as Opus, the default)
+  check(list.some((m) => m.id === 'sonnet') && got.default === 'opus' && !list.some((m) => m.id === 'default'), `the model list is there with no session running (${list.map((m) => m.id)}, default ${got.default})`);
 }
 const sid = (await cmd({ type: 'new', cwd: WORK, blank: true })).data?.sid;
 check(!!sid, 'blank session starts');
 // The same harness as the terminal's `claude`: Claude Code's own system prompt (the SDK's default replaces it
 // with an empty one; the fake reports what it was given).
 {
-  const sys = (await cmd({ type: 'context', sid })).data?.categories?.find((c) => c.name === 'System prompt')?.tokens || 0;
+  const sys = (await cmd({ type: 'context', sid })).data?.parts?.find((c) => c.label === 'System prompt')?.tokens || 0;
   check(sys > 500, `Claude Code's system prompt is in the context (${sys} tokens)`);
 }
 

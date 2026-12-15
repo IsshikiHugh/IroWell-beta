@@ -39,7 +39,7 @@ Login and logout affect other native Codex clients sharing that home. IroWell ne
 
 ## Settings
 
-Settings has **General**, **Claude**, and a tab for each other engine, **Codex** among them. General holds the host theme, the default conversation engine, and what every engine shares across hosts: UI skills, UI plugins and the Slack app. The Codex tab is drawn from its declaration, as any engine's: **Runtime & account**, the defaults of new IroWell conversations on that host (model, reasoning effort, permissions; **Use Codex config** removes the IroWell override, and never edits native settings or credentials), and the MCP servers with their state (of the open Codex session's, else the host's). Existing conversations keep their own choices. Claude defaults remain separate.
+Settings has **General** and a tab for each engine, **Claude** and **Codex** among them. General holds the host theme, the default conversation engine, and what every engine shares across hosts: UI skills, UI plugins and the Slack app. An engine's tab is drawn from its declaration, the same for every engine: **Runtime & account**, the defaults of new IroWell conversations on that host (model, reasoning effort, permissions; **Use Codex config** removes the IroWell override, and never edits native settings or credentials), and the MCP servers with their state (of the open Codex session's, else the host's). Existing conversations keep their own choices; one reopened that chose nothing takes these defaults.
 
 ## Conversations
 

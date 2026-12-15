@@ -4,11 +4,9 @@
 
 An engine is what runs a conversation: Claude Code, Codex. Everything that can differ between engines is a feature in `server/engines/contract.mjs`; each engine says in its `support.mjs` whether it has it. A feature that is missing looks the same for every engine.
 
-The page doesn't follow this list yet: until an engine has moved over to the contract, its pages can still differ in ways this list doesn't show.
-
 |  | Supported | Not finished | Not possible |
 | --- | --- | --- | --- |
-| Claude | 23 of 27 | 3 | 1 |
+| Claude | 25 of 27 | 1 | 1 |
 | Codex | 23 of 27 | 3 | 1 |
 
 **What the page does without a feature**
@@ -42,9 +40,7 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 
 | Feature | On the page | What is missing | Without it |
 | --- | --- | --- | --- |
-| `account` | Account and plan, signing in and out | signing out is missing: `claude auth logout` does it | grey |
 | `mcp.manage` | MCP servers: add, change, remove, switch on and off, sign in, reconnect | the SDK switches servers on and off and reconnects them, `claude mcp` adds, removes and signs in | grey |
-| `ask.question` | Question card (choices, your own answer, skip); an MCP server’s form or authorization page | an MCP server’s forms are missing: the SDK’s `onElicitation` asks for them | absent: the engine can only ask in its reply |
 
 ### Codex
 
@@ -76,7 +72,7 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 | Feature | On the page | Claude | Codex | Without it |
 | --- | --- | --- | --- | --- |
 | `runtime.install` | Install button in Settings | — | ✓ | note: how to install it by hand |
-| `account` | Account and plan, signing in and out | ○ | ✓ | grey |
+| `account` | Account and plan, signing in and out | ✓ | ✓ | grey |
 | `usage.limits` | Plan limits in the usage card, /usage and the Usage page, with their history and forecast | ✓ | ✓ | grey |
 | `usage.spend` | Tokens and cost on the Usage page | ✓ | ✓ | grey |
 
@@ -121,7 +117,7 @@ The engine can do it (or probably can, where it says "not tried"); IroWell's sid
 | Feature | On the page | Claude | Codex | Without it |
 | --- | --- | --- | --- | --- |
 | `ask.permission` | Approval card, with the engine’s own choices and what to do instead | ✓ | ✓ | note: “doesn’t ask while it runs; the permissions control decides” |
-| `ask.question` | Question card (choices, your own answer, skip); an MCP server’s form or authorization page | ○ | ✓ | absent: the engine can only ask in its reply |
+| `ask.question` | Question card (choices, your own answer, skip); an MCP server’s form or authorization page | ✓ | ✓ | absent: the engine can only ask in its reply |
 
 ### Live state
 

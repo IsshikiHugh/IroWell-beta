@@ -2,7 +2,7 @@
 // from the header; / completion; an image sent and looked at; Accept edits needs no approval; rename in place;
 // Esc does not interrupt; after a daemon restart a detached session is renamed, reopened from History under
 // that name, and goes on with its earlier conversation.
-import { PORT, startSuite, startSession, openFolderHistory, killDaemon, workDir, eventStream, check, expectSoon, until, seen, turn, endSuite } from '../lib.mjs';
+import { PORT, startSuite, startSession, openFolderHistory, killDaemon, workDir, eventStream, check, expectSoon, until, seen, turn, endSuite, MODE } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -10,21 +10,22 @@ const WORK = workDir('modes-work', { 'calc.py': 'def add(a, b):\n    return a + 
 const { client, browser, page, errors, token } = await startSuite(PORT, { viewport: { width: 1300, height: 1000 }, dialog: ({ confirm }) => confirm });
 const T = eventStream(PORT, token);
 const lastReply = async () => (await page.locator('.md.assistant').last().textContent()) || '';
-const meta = (key, value) => T.events.some((e) => e.kind === 'meta' && e[key] === value);
+const meta = (key, value) => T.events.some((e) => e.kind === 'meta' && (key === 'mode' ? e.choice?.access?.mode : e.choice?.[key]) === value);
 
 // ---- a new session in Accept edits ----
 await startSession(page, WORK, 'Remember the codeword PELICAN.', { mode: 'acceptEdits' });
 await page.locator('.meta.result').first().waitFor({ timeout: 15000 });
-check(await page.inputValue('#mode') === 'acceptEdits', 'the session starts in the mode picked');
+check(await page.inputValue(MODE) === 'acceptEdits', 'the session starts in the mode picked');
 
 // ---- mode and model switched from the header ----
-await page.selectOption('#mode', 'auto');
-check(await until(() => meta('mode', 'auto'), 10000) && await page.inputValue('#mode') === 'auto', 'the mode switches to Auto');
-await page.selectOption('#mode', 'acceptEdits');
+await page.selectOption(MODE, 'auto', { force: true });
+check(await until(() => meta('mode', 'auto'), 10000) && await page.inputValue(MODE) === 'auto', 'the mode switches to Auto');
+await page.selectOption(MODE, 'acceptEdits', { force: true });
 await until(() => meta('mode', 'acceptEdits'), 10000);
-await page.waitForFunction(() => [...document.getElementById('model').options].some((o) => o.value === 'haiku'), null, { timeout: 10000 });
-await page.selectOption('#model', 'haiku');
-check(await until(() => meta('model', 'haiku'), 10000) && await page.inputValue('#model') === 'haiku', 'the model switches to Haiku');
+await page.click('#modelBtn');
+await page.locator('.model-pop .mp-list .dd-item', { hasText: 'Haiku' }).first().click();
+await page.keyboard.press('Enter');
+check(await until(() => meta('model', 'haiku'), 10000) && /Haiku/.test(await page.locator('#modelBtn .mb-name').innerText()), 'the model switches to Haiku');
 
 // ---- / completion ----
 await page.fill('#input', '');
@@ -120,6 +121,7 @@ await page.fill('.hfilter', 'Calc detached');
 const row = page.locator('.hrow', { hasText: 'Calc detached' }).first();
 check(await row.count() === 1, 'History lists the session under the name it got while detached');
 await row.click();
+await page.locator('.detached-note button', { hasText: 'Reattach' }).click(); // (a past session opens to read: Reattach goes on with it)
 await page.getByText('earlier conversation above').waitFor({ timeout: 30000 });
 await expectSoon(async () => (await page.textContent('#title')) === 'Calc detached' && await page.locator('.sess.active:not(.detached) .sess-title', { hasText: 'Calc detached' }).count() === 1,
   'reopened, it keeps that name');

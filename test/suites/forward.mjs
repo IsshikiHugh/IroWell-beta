@@ -34,9 +34,9 @@ async function daemonOnly() {
   const { ask, evs, close } = await tempDaemon({ IRO_TEST_SLACK_API: slack.api }, 'iro-fwd-');
   const handled = async (env) => { await until(() => slack.acks.has(env), 3000, `the daemon acknowledges ${env}`); await ask({ type: 'forwardState' }); };
   const { data: { sid } } = await ask({ type: 'new', cwd: work, text: 'Reply with just: ready' });
-  const ended = (n) => until(() => evs.filter((e) => e.sid === sid && e.kind === 'msg' && e.msg.type === 'result').length >= n, 15000, `turn ${n} of the session`);
+  const ended = (n) => until(() => evs.filter((e) => e.sid === sid && e.kind === 'ev' && !e.past && e.ev.type === 'turn.end').length >= n, 15000, `turn ${n} of the session`);
   await ended(1);
-  const cid = evs.find((e) => e.sid === sid && e.claudeSessionId)?.claudeSessionId || evs.find((e) => e.sid === sid && e.kind === 'init')?.claudeSessionId;
+  const cid = evs.find((e) => e.sid === sid && e.nativeSessionId)?.nativeSessionId;
 
   const notSet = await ask({ type: 'forwardStart', sid });
   check(/Set up Slack first/.test(notSet.error || ''), `no Slack set up: forward mode says so (${notSet.error})`);
@@ -48,6 +48,7 @@ async function daemonOnly() {
   const inThread = () => slack.posts().filter((p) => p.thread_ts === root.ts);
   const edits = (ts) => slack.updates().filter((u) => u.ts === ts);
   const toldUser = () => evs.filter((e) => e.sid === sid && e.kind === 'user_text');
+  const settled = () => evs.findLast((e) => e.sid === sid && e.kind === 'ev' && e.ev.type === 'ask.done');
 
   // A message in the thread goes to the session (from Slack), with 👀; the turn's last message says it works, then
   // holds what Claude wrote (its log left out), and the picture follows
@@ -76,15 +77,15 @@ async function daemonOnly() {
     `two questions: numbered, their options lettered, answered by a reply (only Skip as a button) (${q2?.text})`);
   slack.message(ME, '1b 2 use 9090', root.ts);
   await ended(4);
-  const qDone = evs.findLast((e) => e.sid === sid && e.kind === 'approval_done');
-  check(qDone?.answers?.['Which database?'] === 'SQLite' && qDone.answers['Which port?'] === 'use 9090' && await until(() => edits(q2.ts).some((u) => /✅ Answered: SQLite; use 9090/.test(u.text) && u.blocks.length === 1), 3000),
+  const qDone = settled()?.ev;
+  check(qDone?.answers?.['0']?.[0] === 'SQLite' && qDone.answers['1']?.[0] === 'use 9090' && await until(() => edits(q2.ts).some((u) => /✅ Answered: SQLite; use 9090/.test(u.text) && u.blocks.length === 1), 3000),
     `the reply answers them, and the message says how (${JSON.stringify(qDone?.answers)})`);
   slack.message(ME, 'Ask me one', root.ts);
   const q1 = await until(() => [...slack.updates(), ...inThread()].some((p) => /Retry or fix\?/.test(p.text) && p.blocks?.[1]), 8000) && [...slack.updates(), ...inThread()].find((p) => /Retry or fix\?/.test(p.text));
   const fix = q1?.blocks[1].elements.find((b) => b.text.text === 'Fix');
   slack.click(ME, fix.action_id, JSON.parse(fix.value), q1.ts);
   await ended(5);
-  check(evs.findLast((e) => e.sid === sid && e.kind === 'approval_done')?.answers?.['Retry or fix?'] === 'Fix', 'one question: a click on an option answers it');
+  check(settled()?.ev.answers?.['0']?.[0] === 'Fix', 'one question: a click on an option answers it');
 
   // A tool permission: the user's words in the thread deny it, and Claude is told them
   slack.message(ME, 'Clean the build', root.ts);
@@ -92,7 +93,7 @@ async function daemonOnly() {
   check(!!perm && perm.blocks[1].elements.map((b) => b.action_id).join() === 'fwd_allow,fwd_deny', 'a tool permission: Allow and Deny');
   slack.message(ME, 'no, keep the build', root.ts);
   await ended(6);
-  check(evs.findLast((e) => e.sid === sid && e.kind === 'approval_done')?.allow === false && await until(() => edits(perm.ts).some((u) => /✋ Denied: “no, keep the build”/.test(u.text)), 3000)
+  check(settled()?.ev.choice === 'deny' && await until(() => edits(perm.ts).some((u) => /✋ Denied: “no, keep the build”/.test(u.text)), 3000)
     && !toldUser().some((e) => e.text === 'no, keep the build'), 'words in the thread while it waits deny it (they are not a new message), and the message says so');
 
   // Stop: the turn is interrupted, its message says so
@@ -100,7 +101,7 @@ async function daemonOnly() {
   const ph3 = await until(() => inThread().some((p) => /^⏳/.test(p.text) && !slack.deletes().some((d) => d.ts === p.ts) && !edits(p.ts).length), 8000)
     && inThread().findLast((p) => /^⏳/.test(p.text));
   slack.click(ME, 'fwd_stop', { cid }, ph3.ts);
-  check(await ended(7) && await until(() => edits(ph3.ts).some((u) => u.text === '✋ Stopped (by you)'), 3000) && !evs.some((e) => e.sid === sid && e.kind === 'msg' && /Finally done/.test(JSON.stringify(e.msg))),
+  check(await ended(7) && await until(() => edits(ph3.ts).some((u) => u.text === '✋ Stopped (by you)'), 3000) && !evs.some((e) => e.sid === sid && e.kind === 'ev' && /Finally done/.test(JSON.stringify(e.ev))),
     'Stop interrupts the turn, and its message says so');
 
   // Ignored: a message outside the thread, someone else's in it

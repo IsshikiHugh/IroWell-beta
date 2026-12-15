@@ -21,6 +21,7 @@ import { openEngine } from '../engines/registry.mjs';
 const MAX_TEXT = 20000; // (of one tool's output or diff: the log is replayed on every reconnect)
 const clip = (t, n = MAX_TEXT) => (typeof t === 'string' && t.length > n ? `${t.slice(0, n)}\n… (${t.length - n} more chars)` : t);
 const IMAGE = /^image\/(png|jpeg|gif|webp)$/;
+const OBJ = '\uFFFC'; // (where an image stands in a message's text)
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 // What the page may ask of an engine itself, by the contract's names; the rest IroWell asks for it.
 const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' && !['start', 'resume', 'fork', 'agent', 'ownerOf', 'history', 'read', 'rename'].includes(name)).map(([name]) => name);
@@ -33,11 +34,13 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //   turnNotes(s)                                  [text] to go with a message (the user's changes to the progress list…)
 //   toolRan(s, item)                              what there is to say about a tool that ran ('' for nothing)
 //   suggests()                                    whether anyone wants a guess at the next message
-//   commandRan(s, item, ended), ended(s)          for what the session leaves running
+//   commandRan(s, item, ended), ended(s, how)     for what the session leaves running (`how`: closed, lost — it ended by
+//                                                 itself —, or archived after it had ended)
 //   notesOf(text)                                 the notes of a report that IroWell sent as a message ([]: it is the user's)
+//   defaultsOf(engine)                            what its new sessions start with here (Settings): for one reopened that chose nothing
 export function createCore({ dir, hostName = '', engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, resetEvents, resolveDir, addFolder = () => {}, closeShells = () => {},
   saveMedia = () => ({}), shownOf = () => undefined, workOf = () => null, instructions = () => '', skills = () => [], turnNotes = () => [], toolRan = () => '', suggests = () => false,
-  procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [] }) {
+  procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [], defaultsOf = () => null }) {
   const declared = new Map(engines.map((e) => [e.id, e]));
   const running = new Map(); // engine id -> its operations
   const api = (id) => {
@@ -95,8 +98,9 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   const settleState = (s) => setState(s, s.pending.size ? 'waiting' : s.turn || s.announced ? 'running' : 'idle');
   const showQueue = (s) => { save(s); event(s, { kind: 'queue', items: s.outbox.filter((m) => m.qid !== s.announced).map((m) => ({ qid: m.qid, text: m.text, images: m.images.length })) }); };
   // An item as the log keeps it: no image data, no endless output.
-  const kept = (e) => ({ ...e, ...(e.output != null ? { output: clip(e.output) } : {}), ...(e.files ? { files: e.files.map((f) => (f.diff ? { ...f, diff: clip(f.diff, 200000) } : f)) } : {}),
-    ...(e.images ? { images: e.images.map((im) => ({ media_type: im.type, ...saveMedia({ media_type: im.type, data: im.data }) })) } : {}) });
+  // (a message's last k images stand at its text's k marks, OBJ: placed, as the page sent them)
+  const kept = (e) => { const placed = e.kind === 'user' && e.images ? Math.min(e.images.length, e.text.split(OBJ).length - 1) : 0; return { ...e, ...(e.output != null ? { output: clip(e.output) } : {}), ...(e.files ? { files: e.files.map((f) => (f.diff ? { ...f, diff: clip(f.diff, 200000) } : f)) } : {}),
+    ...(e.images ? { images: e.images.map((im, i) => ({ media_type: im.type, ...saveMedia({ media_type: im.type, data: im.data }), ...(i >= e.images.length - placed ? { placed: true } : {}) })) } : {}) }; };
   // A message that is IroWell's report of something that ended shows as what it is.
   function asNotes(e) {
     const notes = e.kind === 'user' ? notesOf(e.text) : [];
@@ -130,15 +134,17 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     switch (e.type) {
       case 'session':
         if (s.nativeSessionId === e.id) return;
+        // (a conversation that starts over under a new id, taken back to its first message: the old one is no row of its own)
+        if (s.nativeSessionId) try { write(s.engine, s.nativeSessionId, { hidden: true }); } catch {}
         s.nativeSessionId = e.id;
         event(s, { kind: 'init' });
         return save(s);
       case 'turn.start': {
-        const of = s.announced;
+        const of = e.by === 'user' ? s.announced : null; // (a turn the engine began by itself, while a message waits: not that message's)
         s.turn = e.turn;
         s.turnOf = of;
-        s.turnStart ??= e.at || Date.now();
-        s.announced = null;
+        s.turnStart = of ? s.turnStart ?? e.at ?? Date.now() : e.at || Date.now();
+        if (of) s.announced = null;
         s.items.clear();
         mark(s, e.turn, of ? s.announcedSeq : event(s, { kind: 'ev', ev: e }));
         if (of) event(s, { kind: 'ev', ev: e, of });
@@ -216,7 +222,12 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     if (s.nativeSessionId) event(s, { kind: 'init' });
     s.starting = false;
     if (op !== 'start') {
-      if (!missing(s, 'history')) try { for (const e of (await engine.read({ id: args.id, cwd })).events) past(s, e, args.at); } catch (e) { event(s, { kind: 'error', text: `The conversation so far could not be read: ${e.message}` }); }
+      let first = '';
+      if (!missing(s, 'history')) try {
+        for (const e of (await engine.read({ id: args.id, cwd })).events) { if (!first && e.type === 'item' && e.kind === 'user') first = e.text.trim(); past(s, e, args.at); }
+      } catch (e) { event(s, { kind: 'error', text: `The conversation so far could not be read: ${e.message}` }); }
+      // (no title given, none kept here: named by its first message, as a new session is)
+      if (!args.title && first) retitle(s, first.split('\n')[0].slice(0, 60));
       event(s, { kind: 'sys', subtype: op === 'fork' ? 'branched' : 'resumed' });
     }
     for (const f of s.early.splice(0)) f();
@@ -238,7 +249,10 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     const there = [...remote()].find(([, r]) => r.engine === engine && r.nativeSessionId === id && !r.closed);
     if (there) return { sid: there[0], existing: true };
     const key = `${engine}:${id}`;
-    if (!starting.has(key)) starting.set(key, start('resume', { ...recordOf(engine, id), named: true, ...args, id }, sid).then((s) => ({ sid: s.id })).finally(() => starting.delete(key)));
+    // (what it chose, else what this conversation last ran with here, else the defaults from Settings)
+    const r = recordOf(engine, id), chose = (x) => (x && Object.values(x).some(Boolean) ? x : null);
+    const settings = chose(args.settings) || chose(r?.settings) || chose(defaultsOf(engine)) || undefined;
+    if (!starting.has(key)) starting.set(key, start('resume', { ...r, named: true, ...args, settings, id }, sid).then((s) => ({ sid: s.id })).finally(() => starting.delete(key)));
     return starting.get(key);
   }
 
@@ -246,7 +260,8 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   const busy = (s) => !!(s.starting || s.turn || s.announced || s.pending.size || s.outbox.length || (s.reports.length && !s.reportsHeld) || s.recovering || s.sending || s.command || s.leaving);
   // A conversation whose cached context is gone by now (see the daemon's coldContext): { idle, tokens }, or null.
   function cold(s, text) {
-    const list = s.models?.models || [], ms = list.find((m) => m.id === (s.choice.model || s.settings.model))?.cacheMs;
+    // (the model it runs: its id, else the engine's default, as the list names them)
+    const list = s.models?.models || [], ms = (list.find((m) => m.id === (s.choice.model || s.settings.model)) || list.find((m) => m.id === s.models.default) || list.find((m) => m.cacheMs))?.cacheMs;
     if (!ms || busy(s) || /^\/compact(\s|$)/.test(text.trim())) return null;
     const idle = s.answeredAt ? Date.now() - s.answeredAt : 0;
     return idle >= ms && (s.context?.used || 0) >= COLD_TOKENS ? { idle, tokens: s.context.used } : null;
@@ -282,6 +297,16 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     s.announcedSeq = event(s, { kind: 'user_text', text: m.text, uuid: m.qid, images: m.images.map((im) => ({ media_type: im.media_type, ...saveMedia(im), placed: !!im.placed, label: im.label })), shown: m.shown, ...(m.via ? { via: m.via } : {}) });
     if (!s.named && s.title === 'New session') retitle(s, m.text.trim().split('\n')[0].slice(0, 60));
     settleState(s);
+  }
+  // The message held is taken back, as if never sent: { ...the message, parts, first (the one a new session began with) }.
+  function takeBack(s) {
+    clearTimeout(s.hold); s.hold = null;
+    const m = s.outbox.shift();
+    retract(s);
+    settleState(s);
+    showQueue(s);
+    void drain(s);
+    return { ...m, parts: [m], ...(m.qid === s.opening ? { first: true } : {}) };
   }
   // The message shown as sent is taken back, as if never sent.
   function retract(s, more) {
@@ -319,7 +344,9 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       else {
         const notes = [...turnNotes(s), ...s.notes.splice(0), ...(reports ? ['This message was not written by the user: IroWell reports that something this session left running in the background has ended. Go on from it as the work needs; with nothing to do, say so in a line.'] : [])];
         const { model, effort } = missing(s, 'model.switch') ? {} : s.choice;
-        await s.run.send({ text: m.text, ...(notes.length ? { notes } : {}), ...(m.images.length ? { images: m.images.map((im) => ({ type: im.media_type, data: im.data })) } : {}),
+        // (the images placed in the text last, in their order: the contract's k last images stand at the text's k marks)
+        const images = [...m.images.filter((im) => !im.placed), ...m.images.filter((im) => im.placed)].map((im) => ({ type: im.media_type, data: im.data }));
+        await s.run.send({ text: m.text, ...(notes.length ? { notes } : {}), ...(images.length ? { images } : {}),
           ...(m.skills.length && !missing(s, 'input.commands') ? { skills: m.skills } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
       }
       for (const r of reports || []) r.done?.();
@@ -384,7 +411,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     setState(s, 'ended');
     save(s);
     over(s);
-    ended(s);
+    ended(s, 'lost');
   }
   async function leave(s, { quietly = false } = {}) {
     if (s.leaving) throw new Error('This session is already closing');
@@ -398,7 +425,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     save(s);
     if (!quietly) { if (left.length) event(s, { kind: 'queue', items: [] }); setState(s, 'ended'); }
     over(s);
-    if (!quietly) { event(s, { kind: 'closed' }); ended(s); }
+    if (!quietly) { event(s, { kind: 'closed' }); ended(s, 'closed'); }
     return left;
   }
 
@@ -424,7 +451,10 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       if (!args.blank && !String(args.text || '').trim() && !args.images?.length) throw new Error('First message is empty');
       if (args.nonce && asked.has(args.nonce)) return asked.get(args.nonce);
       const title = typeof args.title === 'string' ? args.title.trim().slice(0, 120) : '';
-      const work = start('start', { ...args, id: undefined, title, named: !!title }).then((s) => { if (!args.blank) void send(s, args).catch((e) => event(s, { kind: 'error', text: e.message })); return { sid: s.id }; });
+      const work = start('start', { ...args, id: undefined, title, named: !!title }).then((s) => {
+        if (!args.blank) { s.opening = args.messageId || randomUUID(); void send(s, { ...args, messageId: s.opening }).catch((e) => event(s, { kind: 'error', text: e.message })); }
+        return { sid: s.id };
+      });
       if (args.nonce) asked.set(args.nonce, work);
       return work;
     },
@@ -454,18 +484,15 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       if (held) await drain(s);
       if (s.turn) await s.run.interrupt(); else if (!held) await drain(s);
     },
-    // Stop. A message still held is taken back instead, its text returned for the input.
+    // Stop. A message still held is taken back instead, its text returned for the input (for a page that puts it back:
+    // `reclaim`); the first message of a new session takes the session with it (archived, as if never started).
     async interrupt(_c, { sid, reclaim }) {
       const s = open(sid);
       if (s.hold) {
-        clearTimeout(s.hold); s.hold = null;
-        if (!reclaim) return drain(s);
-        const m = s.outbox.shift();
-        retract(s);
-        settleState(s);
-        showQueue(s);
-        void drain(s);
-        return { unsent: { ...m, parts: [m] } };
+        if (!reclaim) { clearTimeout(s.hold); s.hold = null; return drain(s); }
+        const unsent = takeBack(s);
+        if (unsent.first) void handlers.archive(null, { sid }).catch((e) => log(`[${sid}] archive`, e.message));
+        return { unsent };
       }
       if (s.turn) await s.run.interrupt();
     },
@@ -491,13 +518,17 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       event(s, { kind: 'meta', choice: s.choice });
       return s.turn ? r : { from: 'now' };
     },
-    // The turn from `turn` on and all after it, taken back. A turn that runs is stopped first.
-    async rewind(_c, { sid, turn }) {
+    // The turn from `turn` on and all after it, taken back. A turn that runs is stopped first. A message still held
+    // (`qid`, the message rewound to) never reached the engine: taken back, that is all there is to do; one held behind
+    // an earlier message rewound to comes back too ({ unsent }: for the input, after that one).
+    async rewind(_c, { sid, turn, qid }) {
       const s = open(sid);
+      if (s.hold && qid && qid === s.announced) return { unsent: takeBack(s) };
       needs(s, 'rewind');
       const from = s.begins.get(turn);
       if (from == null) throw new Error('That turn is no longer in the conversation');
-      if (s.hold || s.sending || s.command) throw new Error('A message is being sent: try again in a moment');
+      if (s.sending || s.command) throw new Error('A message is being sent: try again in a moment');
+      const unsent = s.hold ? takeBack(s) : null;
       s.command = 'rewind'; // (nothing of the queue goes meanwhile)
       try {
         if (s.turn) { const stopped = new Promise((r) => { s.onEnd = r; }); await s.run.interrupt(); if (s.turn) await stopped; s.onEnd = null; }
@@ -507,6 +538,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
         s.answeredAt = 0; // (how long the conversation is now, the engine tells after its next turn)
         event(s, { kind: 'rewound', from });
       } finally { s.command = null; void drain(s); }
+      if (unsent) return { unsent };
     },
     rename(_c, args) {
       const { s, engine, id } = known(args), title = String(args.title || '').trim().slice(0, 120);
@@ -528,6 +560,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     async archive(_c, args) {
       const { s, engine, id } = known(args);
       if (s && !s.closed) await leave(s);
+      else if (id) ended({ id: args.sid, engine, nativeSessionId: id, cwd: s?.cwd }, 'archived'); // (what it left running when it ended)
       closeShells(args.sid);
       if (id) write(engine, id, { hidden: true });
       emit(args.sid, { kind: 'archived', engine, nativeSessionId: id });
@@ -579,12 +612,16 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     // engines that keep conversations here; `engine`: of that one alone, with the processes above it (`ancestors`).
     ownerOf(vars, ancestors, engine) {
       for (const id of engine ? [engine] : owners()) {
+        if (declared.get(id)?.supports.tasks !== true) continue; // (an engine with no tasks says nothing of processes)
         const r = api(id).ownerOf({ env: vars, ...(ancestors ? { ancestors } : {}) });
-        if (r.id) return { engine: id, id: r.id, attached: !!r.attached };
+        if (r.id) return { engine: id, id: r.id, attached: !!r.attached, ...(r.runtime ? { runtime: r.runtime } : {}) };
       }
       return null;
     },
     report(s) { s.reportsHeld = false; void drain(s); },
+    // What a session runs in the background (its tasks, as the Tasks tab lists them), and the tab told again of them
+    // and of its processes (`s.procs`, `s.units`: set by the process scan).
+    tasksOf, showTasks,
     // Each engine's side of the plan usage (engineUsage, ../usage.mjs). One that never ran a conversation here has no records to read.
     usages: () => [...declared.keys()].map((id) => { let prices = ''; return {
       id, up: () => running.has(id) && can(id, 'usage.limits'), prices: () => prices,

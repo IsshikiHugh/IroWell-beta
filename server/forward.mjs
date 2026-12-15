@@ -361,11 +361,11 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     f.trouble = true;
     save();
   }
-  // (`end`: Claude's result, or another engine's turn_end: shared.mjs, conversation)
+  // (`end`: a turn_end: shared.mjs, conversation)
   function turnEnded(cid, end) {
     const f = on(cid);
     if (!f) return;
-    const sub = end.kind === 'turn_end' ? end.status : end.msg.subtype, why = end.kind === 'turn_end' ? end.error : end.msg?.result;
+    const sub = end.status, why = end.error;
     if (sub === 'success' || f.trouble) { if (f.ph) { enqueue(cid, { op: 'delete', slot: f.ph }); f.ph = null; } }
     else put(cid, `⚠️ Stopped: ${sub === 'error_max_turns' ? 'the turn limit was reached' : sub === 'error_max_budget_usd' ? 'the budget was used up' : sub === 'interrupted' ? 'interrupted' : 'an error'}${why ? ` · ${slackText(String(why), 300)}` : ''}`);
     f.trouble = false;
@@ -373,11 +373,8 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
   }
   // The text of a turn's last answer (the main session's), before the event `end`.
   const lastText = (sid, before = Infinity) => {
-    const other = rows.get(sid)?.said; // (another engine's: what its main text last said)
-    if (other && other.seq < before) return other.text;
-    const evs = events.filter((e) => e.sid === sid && e.seq < before && e.kind === 'msg' && e.msg.type === 'assistant' && !e.msg.parent_tool_use_id);
-    for (let i = evs.length - 1; i >= 0; i--) { const b = (evs[i].msg.message?.content || []).filter((x) => x.type === 'text'); if (b.length) return b.map((x) => x.text).join('\n'); }
-    return '';
+    const said = rows.get(sid)?.said; // (what its main text last said)
+    return said && said.seq < before ? said.text : '';
   };
 
   // ---- every event the UI sees comes here too (`replay`: one of the past, logged again: read, never acted on) ----
@@ -433,26 +430,8 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
         break;
       case 'working': if (live && on(r.cid) && r.state === 'running') working(r.cid); break;
       case 'turn_end': if (live && on(r.cid)) turnEnded(r.cid, e); break;
-      case 'msg': {
-        if (!live || !on(r.cid) || e.msg.parent_tool_use_id) break;
-        const m = e.msg;
-        if (m.type === 'assistant') {
-          const blocks = m.message?.content || [];
-          const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-          if (text.trim()) sessionSaid(r.cid, text);
-          if (blocks.some((b) => b.type === 'tool_use') && r.state === 'running') working(r.cid);
-        } else if (m.type === 'user' && r.state === 'running') working(r.cid); // (a tool's result: the turn goes on)
-        else if (m.type === 'result') turnEnded(r.cid, e);
-        break;
-      }
       case 'error':
         if (live && on(r.cid)) trouble(r.cid, `⚠️ ${slackText(String(e.text || 'Something went wrong').slice(0, 600))}`);
-        break;
-      case 'limit':
-        if (live && on(r.cid) && e.status === 'rejected') {
-          const t = e.resetsAt && (e.resetsAt < 1e12 ? e.resetsAt * 1000 : e.resetsAt);
-          trouble(r.cid, `⚠️ Stopped: rate limited${t ? ` until ${atDay(t)}` : ''}`);
-        }
         break;
     }
   }
@@ -514,10 +493,9 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
 
   // ---- from Slack ----
   const rootOf = (ts) => Object.keys(state.sessions).find((cid) => state.sessions[cid].root?.ts === ts) || null;
-  // The command that answers request `a`: Claude's approve, or another engine's answer (what its request offered:
-  // `a.answer`; the answers by question and label, as the page gives Claude's, go by question id and option id).
+  // The command that answers request `a` (what it offered: `a.answer`; the answers by question and label go by question id
+  // and option id).
   function answer(a, { allow, answers, message }) {
-    if (!a.answer) return { type: 'approve', sid: a.sid, rid: a.rid, allow, ...(answers ? { answers } : {}), ...(message ? { message } : {}) };
     const { choices, questions } = a.answer;
     const reason = message ? { reason: message } : {};
     if (choices) return { type: 'answer', sid: a.sid, rid: a.rid, choice: choices.find((c) => (allow ? c.tone !== 'deny' : c.tone === 'deny'))?.id || choices[0].id, ...reason };

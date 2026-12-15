@@ -1,22 +1,19 @@
 // What the engines behind the sessions can do, as each declares it (server/engines/contract.mjs): the page asks
 // `missing(session, feature)` and draws its controls from what the engine says it has (models, efforts, permissions).
-// Nothing here knows which engine it is. (Claude's sessions don't follow the contract yet: for them `has()` is false,
-// and app.js decides.)
+// Nothing here knows which engine it is.
 import { h } from './render.js';
 import { enhanceSelect } from './dropdown.js';
 
-const OLD = ['claude']; // (not yet on the contract)
 // How an option is coloured: by how much it lets through (the dots of the permission modes, style.css).
 const TONE = { ask: 'default', auto: 'acceptEdits', open: 'bypassPermissions' };
 
-// `open()`: the session shown, { s, sid }. `mount(el)` puts the permissions control in the status line. `changed()`
-// draws the controls again.
+// `open()`: the session shown, { s, sid }. `mount(el)` puts the permissions control in the status line. `changed(list)`
+// draws the controls again (list: the engines themselves are new, and so is a draft's choice of them).
 export function createEngines({ call, open, defaults, mount, changed, ask, toast, modeView, modeItem }) {
   let list = [];
   const asked = new Map(); // `${engine} ${op} ${cwd}` -> a promise of the answer
   const known = new Map(); // the same -> the answer
   const of = (s) => list.find((e) => e.id === (typeof s === 'string' ? s : s?.engine)) || null;
-  const has = (s) => { const id = typeof s === 'string' ? s : s?.engine; return !!id && !OLD.includes(id); };
   // Why the session (or a draft of its engine) lacks a feature; '' when it has it.
   function missing(s, feature) {
     const engine = of(s);
@@ -30,7 +27,7 @@ export function createEngines({ call, open, defaults, mount, changed, ask, toast
     const got = await call('engines', {}, { quiet: true, failed() {} }); // (an older server has no such command)
     list = got || [];
     asked.clear(); known.clear();
-    changed();
+    changed(true);
   }
   // What an engine says about its models or permissions in a folder; asked once. A failure is asked again next time.
   function told(s, op) {
@@ -67,7 +64,7 @@ export function createEngines({ call, open, defaults, mount, changed, ask, toast
     const why = missing(s, 'model.list') || (s.draft ? '' : missing(s, 'model.switch'));
     return { name: name || 'Model', effort, text: models.find((m) => m.id === model)?.efforts?.find((e) => e.id === effort)?.label || '', why };
   }
-  // The model panel's side for an engine: as Claude's (app.js openModelPanel).
+  // The model panel's side for an engine (app.js openModelPanel).
   async function picker(s) {
     const why = missing(s, 'model.list');
     if (why) return { choices: [], empty: why };
@@ -89,7 +86,7 @@ export function createEngines({ call, open, defaults, mount, changed, ask, toast
   const accessOf = (s) => s.choice?.access || (s.draft ? defaults(s.engine).access : s.settings?.access) || answer(s, 'access', 'access')?.default || {};
   function render() {
     const { s } = open();
-    if (!has(s)) { box.remove(); drawn = ''; return; }
+    if (!s) { box.remove(); drawn = ''; return; }
     if (!box.isConnected) mount(box);
     const why = missing(s, 'access'), groups = answer(s, 'access', 'access')?.groups || [];
     const shape = JSON.stringify([s.engine, why, groups]);
@@ -140,9 +137,15 @@ export function createEngines({ call, open, defaults, mount, changed, ask, toast
   }
 
   return {
-    has, of, missing, load, label, picker, picked, render, cycle, get list() { return list; },
+    of, missing, load, label, picker, picked, render, cycle, get list() { return list; },
     reset() { list = []; asked.clear(); known.clear(); render(); },
     // Its commands and skills for the composer: { name, description, argumentHint, path } (path: a skill to name with $).
+    // Whether it has skills to name with $ (as the commands it listed say: asked for once, false until then).
+    skills(s) {
+      if (!s || missing(s, 'input.commands')) return false;
+      void told(s, 'commands');
+      return !!known.get(`${s.engine} commands ${s.cwd}`)?.commands?.some((c) => c.kind === 'skill' && c.path);
+    },
     async commands(s) {
       if (missing(s, 'input.commands')) return [];
       return ((await told(s, 'commands'))?.commands || []).map((c) => ({ name: c.name, description: c.description || '', argumentHint: c.args || '', ...(c.kind === 'skill' && c.path ? { path: c.path } : {}) }));

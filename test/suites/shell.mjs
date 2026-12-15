@@ -1,7 +1,7 @@
 // Shells: the icon in the header's corner drops a terminal in the session's folder, one tab per shell; they
 // outlive a reload, and closing the last one opens a fresh one.
 import path from 'node:path';
-import { check, wait, expectSoon, endSuite, reloadPage } from '../lib.mjs';
+import { check, wait, expectSoon, endSuite, reloadPage, MODE } from '../lib.mjs';
 import { start, work, openBlank } from './_qa.mjs';
 
 const WORK = work('shell-work');
@@ -34,10 +34,10 @@ await tabs.first().click();
 await tabs.locator('.sh-x').nth(1).click();
 await expectSoon(async () => await tabs.count() === 1 && await page.evaluate(() => document.getElementById('shell').contains(document.activeElement)), '× on a tab closes it, and the keys go back to the shell left', 5000);
 {
-  const mode0 = await page.inputValue('#mode');
+  const mode0 = await page.inputValue(MODE);
   await page.keyboard.press('Shift+Tab');
   await wait(300);
-  check(await page.inputValue('#mode') === mode0, 'keys typed in the shell stay there (⇧Tab does not cycle the mode)');
+  check(await page.inputValue(MODE) === mode0, 'keys typed in the shell stay there (⇧Tab does not cycle the mode)');
 }
 await page.click('#shell .sh-add');
 await expectSoon(async () => await tabs.count() === 2 && await page.locator('#shell .sh-tab.on').getAttribute('data-tid') === await tabs.nth(1).getAttribute('data-tid'),

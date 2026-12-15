@@ -10,12 +10,15 @@ const WORK = workDir('work-branch');
 const RW = workDir('work-rewind', { 'a.txt': 'one\n' });
 const A_TXT = path.join(RW, 'a.txt');
 const aTxt = () => fs.readFileSync(A_TXT, 'utf8').trim();
-const rewinds = () => JSON.parse(fs.readFileSync(path.join(process.env.IRO_DIR, 'rewinds.json'), 'utf8'));
+const rewinds = () => { try { return JSON.parse(fs.readFileSync(path.join(process.env.IRO_DIR, 'engines', 'claude', 'rewinds.json'), 'utf8')); } catch { return {}; } };
 
 const { client, token, cmd } = await startClient(PORT);
 const T = eventStream(PORT, token, cmd);
 const { of, results, assistants, claudeId, ask } = T;
-const userTexts = (sid) => of(sid).filter((e) => e.kind === 'user_text');
+// The messages: sent here, or read from the conversation it was opened from ({ text, turn }).
+const userTexts = (sid) => of(sid).filter((e) => e.kind === 'user_text' || (e.kind === 'ev' && e.ev.type === 'item' && e.ev.kind === 'user')).map((e) => (e.kind === 'ev' ? { seq: e.seq, text: e.ev.text, turn: e.ev.turn } : e));
+// The turn that answers a message (going back is by turn).
+const turnOf = (sid, u) => u?.turn || of(sid).find((e) => e.kind === 'ev' && e.ev.type === 'turn.start' && e.of === u?.uuid)?.ev.turn;
 // What the page shows: a `rewound` event drops the events from the rewound message on.
 const shown = (sid) => { const ev = []; for (const e of of(sid)) { if (e.kind === 'rewound') { const k = ev.findIndex((x) => x.seq >= e.from); if (k >= 0) ev.length = k; } ev.push(e); } return ev; };
 const ASK = 'What is the codeword now?';
@@ -25,25 +28,26 @@ await until(() => T.up, 15000, 'transport up');
 const A = (await cmd({ type: 'new', cwd: WORK, text: 'Remember the codeword PELICAN. Reply with just: ok', mode: 'default' })).data.sid;
 await cmd({ type: 'rename', sid: A, title: 'original' });
 await until(() => results(A).length >= 1, 10000, 'turn 1');
-const at = assistants(A).pop()?.msg.uuid;
-check(!!at, 'assistant messages carry their uuid');
+const at = assistants(A).pop()?.ev.turn;
+check(!!at, 'an answer names its turn');
 await ask(A, 'The codeword is now HERON instead. Reply with just: ok');
-const by = await cmd({ type: 'setMode', sid: A, mode: 'bypassPermissions' });
+const by = await cmd({ type: 'setAccess', sid: A, access: { mode: 'bypassPermissions' } });
 check(by.error == null, `bypass permissions can be switched on${by.error ? ': ' + by.error : ''}`);
-await cmd({ type: 'setMode', sid: A, mode: 'acceptEdits' });
-await cmd({ type: 'setEffort', sid: A, effort: 'low' });
+await cmd({ type: 'setAccess', sid: A, access: { mode: 'acceptEdits' } });
+await cmd({ type: 'choose', sid: A, effort: 'low' });
 const modelA = of(A).filter((e) => e.kind === 'stats').pop()?.model;
 
 // from the first turn
 const b = await cmd({ type: 'branch', sid: A, at, nonce: 'b1' });
 const B = b.data?.sid;
 check(!!B, `branch from a turn${b.error ? ': ' + b.error : ''}`);
-const made = of(B)[0] || {};
-check(!!modelA && made.model === modelA && made.effort === 'low' && made.mode === 'acceptEdits',
-  `the branch keeps the original's model, effort and mode (${made.model} ${made.effort} ${made.mode}; the original: ${modelA} low acceptEdits)`);
+const made = of(B)[0]?.choice || {};
 check(userTexts(B).length === 1, 'the branch shows the conversation up to that turn');
 const fromB = await ask(B, ASK);
 check(fromB === 'PELICAN', `the branch continues from that point (${fromB})`);
+const modelB = of(B).filter((e) => e.kind === 'stats').pop()?.model;
+check(!!modelA && modelB === modelA && made.effort === 'low' && made.access?.mode === 'acceptEdits',
+  `the branch keeps the original's model, effort and mode (${modelB} ${made.effort} ${made.access?.mode}; the original: ${modelA} low acceptEdits)`);
 check(claudeId(B) && claudeId(B) !== claudeId(A), 'the branch is a session of its own');
 
 // /branch: the whole conversation
@@ -54,7 +58,7 @@ check(fromC === 'HERON', `/branch copies the whole conversation (${fromC})`);
 
 // a branch rewound before anything was sent in it: still a copy of the original, up to the answer before
 const E = (await cmd({ type: 'branch', sid: A, nonce: 'e1' })).data?.sid;
-await cmd({ type: 'rewind', sid: E, uuid: userTexts(E).find((e) => /HERON/.test(e.text))?.uuid });
+await cmd({ type: 'rewind', sid: E, turn: turnOf(E, userTexts(E).find((e) => /HERON/.test(e.text))) });
 const fromE = await ask(E, ASK);
 check(fromE === 'PELICAN', `a branch rewound before its first message keeps the conversation before that point (${fromE})`);
 
@@ -69,9 +73,9 @@ await until(() => results(R).length >= 1, 10000, 'turn 1');
 await ask(R, 'Change "one" to "two" in a.txt. Also, the codeword is now HERON. Then reply with just: done');
 check(aTxt() === 'two', 'the edit happened');
 const u2 = userTexts(R)[1];
-check(!!u2?.uuid, 'user messages carry a uuid');
-const rw = await cmd({ type: 'rewind', sid: R, uuid: u2.uuid });
-check(rw.data?.text === u2.text, 'the rewound message comes back (for the input)');
+check(!!turnOf(R, u2), 'a message names the turn that answers it');
+const rw = await cmd({ type: 'rewind', sid: R, turn: turnOf(R, u2) });
+check(rw.error == null, `that message's turn is rewound${rw.error ? ': ' + rw.error : ''}`);
 check(aTxt() === 'two', 'the files stay as they are: a rewind is of the conversation');
 check(userTexts(R).length === 2 && shown(R).filter((e) => e.kind === 'user_text').length === 1, 'the page drops the rewound turn');
 const said = await ask(R, ASK);
@@ -82,13 +86,13 @@ await ask(R, 'The codeword is now OSPREY. Reply with just: ok');
 const u4 = userTexts(R).pop();
 // two rewinds at once (a double click, a second tab): one goes through, the other is turned away instead of
 // restarting the CLI a second time and leaving the first new one running unseen
-const both = await Promise.all([cmd({ type: 'rewind', sid: R, uuid: u4.uuid }), cmd({ type: 'rewind', sid: R, uuid: u4.uuid })]);
-check(both.filter((r) => r.data).length === 1 && both.some((r) => /rewinding|can't be rewound|not running/.test(r.error || '')), `two rewinds at once: one goes through (${JSON.stringify(both.map((r) => r.error || 'ok'))})`);
+const both = await Promise.all([cmd({ type: 'rewind', sid: R, turn: turnOf(R, u4) }), cmd({ type: 'rewind', sid: R, turn: turnOf(R, u4) })]);
+check(both.filter((r) => r.error == null).length === 1 && both.some((r) => /try again|no longer in the conversation/.test(r.error || '')), `two rewinds at once: one goes through (${JSON.stringify(both.map((r) => r.error || 'ok'))})`);
 const cid = claudeId(R);
 check(!!rewinds()[cid], 'the rewind point is remembered until the next message');
 await cmd({ type: 'close', sid: R });
 await until(() => T.closed(R), 10000, 'detached');
-const R2 = (await cmd({ type: 'resume', claudeSessionId: cid, cwd: RW, title: 'reattached' })).data.sid;
+const R2 = (await cmd({ type: 'resume', engine: 'claude', nativeSessionId: cid, cwd: RW, title: 'reattached' })).data.sid;
 check(!userTexts(R2).some((e) => /OSPREY/.test(e.text)), 'the reattached conversation does not show the rewound turn');
 const after = await ask(R2, ASK);
 check(after === 'PELICAN', `a reattach starts at the rewind point (${after})`);

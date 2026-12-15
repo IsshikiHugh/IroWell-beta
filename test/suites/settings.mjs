@@ -2,7 +2,7 @@
 // pages; the folder's past sessions dialog, the folder picker, removing a folder, Detach. No model.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, check, until, startClient, openPage, endSuite, addFolder, hold, outDir, routeCmd, workDir } from '../lib.mjs';
+import { PORT, check, until, startClient, openPage, endSuite, addFolder, hold, outDir, routeCmd, workDir, MODE } from '../lib.mjs';
 import { autoFolder, editsFolder, skillsCopy, stylesHome, openSettings, answered, soon, drop400s, dropNotice } from './_qb.mjs';
 
 const WORK = autoFolder(), REM = editsFolder(); // (drafts in WORK start in Auto mode, in REM in Accept edits)
@@ -16,7 +16,7 @@ const { browser, page, errors } = await openPage(PORT);
 const FOLDER = `.folder[data-dir="${WORK}"]`, REMF = `.folder[data-dir="${REM}"]`;
 const save = () => page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s');
 const newDraft = async (folder) => { await page.locator(`${folder} .folder-head`).hover(); await page.click(`${folder} .folder-new`); };
-const draftNow = async () => ({ mode: await page.inputValue('#mode'), effort: await page.inputValue('#effort'), model: await page.locator('#modelBtn .mb-name').textContent() });
+const draftNow = async () => ({ mode: await page.inputValue(MODE), effort: ((await page.locator('#modelBtn .dd-effort .dd-label').textContent().catch(() => '')) || '').toLowerCase(), model: await page.locator('#modelBtn .mb-name').textContent() });
 
 // a blank session in WORK, open (and the page has the model list: a draft names the model it will run)
 await rpc({ type: 'new', cwd: WORK, blank: true });
@@ -27,7 +27,7 @@ await page.waitForFunction(() => !/^(Model|Default)?$/.test(document.querySelect
 
 // ---- Settings: the defaults of a new session, the theme colour, and the usage sampling interval ----
 await newDraft(FOLDER);
-await page.waitForFunction(() => document.querySelector('#mode').value === 'auto', null, { timeout: 5000 });
+await page.waitForFunction((m) => document.querySelector(m)?.value === 'auto', MODE, { timeout: 5000 });
 { // the model panel starts on the model the button names (it used to start on the first one while a draft had not chosen)
   const name = await page.locator('#modelBtn .mb-name').textContent();
   await page.click('#input');
@@ -39,15 +39,18 @@ await page.waitForFunction(() => document.querySelector('#mode').value === 'auto
 }
 await openSettings(page);
 const picker = (label) => page.locator(`.modal .set-row:has(.set-label:text-is("${label}")) select`);
+await picker('Permissions').waitFor({ timeout: 8000 });
 const labels = await page.locator('.modal .set-row:has(select) .set-label').allTextContents();
-check(labels.join() === 'Model,Effort,Permission mode,Sampling interval' && (await page.locator('.modal-title').textContent()) === 'Settings',
-  `the Settings button below the usage card opens the panel on Claude's tab: model, effort, mode, sampling interval (${labels})`);
-check((await picker('Permission mode').locator('option').evaluateAll((os) => os.map((o) => o.value))).includes('bypassPermissions'), 'Bypass permissions can be the default mode');
+check(labels.join() === 'Model,Effort,Permissions' && (await page.locator('.modal-title').textContent()) === 'Settings',
+  `the Settings button below the usage card opens the panel on Claude's tab: model, effort, permissions (${labels})`);
+check((await picker('Permissions').locator('option').evaluateAll((os) => os.map((o) => o.value))).includes('bypassPermissions'), 'Bypass permissions can be the default mode');
 const modelOpts = await picker('Model').locator('option').evaluateAll((os) => os.map((o) => [o.value, o.textContent]));
-const [wantModel, wantModelName] = modelOpts.at(-1);
+const [wantModel, wantModelName] = modelOpts.find(([v]) => v === 'opus') || [];
 await picker('Model').selectOption(wantModel);
+await picker('Effort').locator('option[value="max"]').waitFor({ state: 'attached', timeout: 5000 });
 await picker('Effort').selectOption('max');
-await picker('Permission mode').selectOption('default');
+await picker('Permissions').selectOption('default');
+await page.locator('.modal .set-tab[data-tab="general"]').click();
 await picker('Sampling interval').selectOption('60');
 { // the theme colour: the page's where a session has none of its own, kept on the server (each machine its own)
   const base = () => page.evaluate(() => ({ base: getComputedStyle(document.documentElement).getPropertyValue('--base-accent').trim(), side: getComputedStyle(document.querySelector('aside')).getPropertyValue('--accent').trim() }));
@@ -64,7 +67,7 @@ await picker('Sampling interval').selectOption('60');
   const groups = await page.locator('.settings h4').allTextContents();
   check(groups.join() === 'On this host (local),Across hosts', `General groups its settings by where they hold: this machine (named), or every server (${groups})`);
 }
-await soon(async () => (await rpc({ type: 'getSettings' })).data || {}, (st) => st.defaults?.model === wantModel && st.defaults?.effort === 'max' && st.defaults?.mode === 'default' && st.usageInterval === 60,
+await soon(async () => (await rpc({ type: 'getSettings' })).data || {}, (st) => st.engineDefaults?.claude?.model === wantModel && st.engineDefaults.claude.effort === 'max' && st.engineDefaults.claude.access?.mode === 'default' && st.usageInterval === 60,
   'the defaults and the interval are kept on the server');
 {
   const bad = await rpc({ type: 'setSettings', usageInterval: 7 });
@@ -204,7 +207,7 @@ await page.locator('.modal-head button').click();
 // a draft opened later starts with the defaults from Settings too, over its folder's own mode
 await newDraft(REMF);
 await soon(draftNow, (d) => d.mode === 'default' && d.effort === 'max' && d.model === wantModelName, 'a new draft starts with the defaults from Settings, over its folder\'s own mode');
-await rpc({ type: 'setSettings', defaults: { model: null, effort: null, mode: null }, usageInterval: 30 });
+await rpc({ type: 'setSettings', engine: 'claude', defaults: { model: null, effort: null, access: null }, usageInterval: 30 });
 
 // ---- the folder's past sessions; its filter and checkbox wear the theme, not the browser's blue focus ring and stock checkbox ----
 await page.locator(`${FOLDER} .sess`).first().click();

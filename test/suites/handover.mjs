@@ -35,7 +35,8 @@ let { client, token, cmd } = await startClient(PORT, { env: cleanEnv({ IRO_TEST_
 client.stderr.on('data', (d) => log('client err:', d.toString().trim()));
 const T = eventStream(PORT, token, cmd);
 const { of, results, state, closed, claudeId, ask, lastText } = T;
-const question = (sid) => of(sid).filter((e) => e.kind === 'approval').pop();
+// The request a session waits on ({ ev }), if any.
+const question = (sid) => { const done = new Set(T.settled(sid).map((e) => e.ev.id)); return T.asks(sid).filter((e) => !done.has(e.ev.id)).pop(); };
 const start = async (text, title) => {
   const sid = (await cmd({ type: 'new', cwd: WORK, text })).data.sid;
   await cmd({ type: 'rename', sid, title });
@@ -69,7 +70,7 @@ const inThread = () => { const m = new Map(); for (const p of slack.posts()) if 
 
 // ---- the first update: B moves, A and C stay ----
 await update(1);
-check(!closed(A) && !closed(C) && state(A) === 'waiting' && state(C) === 'waiting' && question(A).rid === qA.rid && question(C).rid === qC.rid,
+check(!closed(A) && !closed(C) && state(A) === 'waiting' && state(C) === 'waiting' && question(A)?.ev.id === qA.ev.id && question(C)?.ev.id === qC.ev.id,
   'A and C stay on the old daemon, their questions still pending');
 await until(() => takenOver(B) >= 1, 15000, 'B moves to the new daemon at once');
 const first = oldSocks();
@@ -79,7 +80,7 @@ const saidB = await ask(B, 'What was the codeword?');
 check(saidB === 'PELICAN' && !closed(B) && claudeId(B) === cidB, `B kept its sid, its Claude session and its conversation (${saidB})`);
 
 // A: answered through the new daemon (relayed to the old one), then it moves too
-const answered = await cmd({ type: 'approve', sid: A, rid: qA.rid, allow: true, answers: { [qA.input.questions[0].question]: 'Blue' } });
+const answered = await cmd({ type: 'answer', sid: A, rid: qA.ev.id, answers: { [qA.ev.questions[0].id]: ['Blue'] } });
 check(answered.error == null, `the answer reaches the old daemon${answered.error ? ': ' + answered.error : ''}`);
 await until(() => results(A).length >= 1, 10000, 'A finishes its turn on the old daemon');
 check(lastText(A) === 'Blue', `A's reply comes through the new daemon (${lastText(A)})`);
@@ -124,7 +125,7 @@ const c = await cmd({ type: 'close', sid: C });
 check(c.error == null, `C detaches${c.error ? ': ' + c.error : ''}`);
 await until(() => closed(C), 10000, 'C shows as detached');
 await until(() => !oldSocks().length && /retired: every session/.test(daemonLog()), 15000, 'the first daemon exits once C is gone');
-const rc = await cmd({ type: 'resume', claudeSessionId: cidC, cwd: WORK, title: 'charlie' });
+const rc = await cmd({ type: 'resume', engine: 'claude', nativeSessionId: cidC, cwd: WORK, title: 'charlie' });
 const C2 = rc.data?.sid;
 check(rc.error == null && C2 && C2 !== C && !rc.data.existing, `C reattaches under a new sid (${JSON.stringify(rc.data ?? rc.error)})`);
 await until(() => of(C2).some((e) => e.kind === 'created'), 10000, 'the reattached C is listed');

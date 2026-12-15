@@ -1,5 +1,6 @@
-// Slash commands that open a dialog (/usage, /context, /status, /mcp, /model, /help, and /agents, which the CLI
-// answers), the context meter's panel, and /clear. None of them leaves a turn, not even after a reload.
+// The page's slash commands that open a dialog (/usage, /context, /status, /mcp, /help) or the model picker (/model), the
+// context meter's panel, and /clear: none of them leaves a turn, not even after a reload. An engine's own command
+// (/agents, which the CLI answers) runs as a turn of its own, as with every engine.
 import { PORT, startSuite, startSession, check, expectSoon, waitResults, command, reloadPage, workDir, endSuite } from '../lib.mjs';
 
 const WORK = workDir('commands');
@@ -33,14 +34,18 @@ await dialog('the context meter', () => page.locator('#sb-ctx').click(), 'Contex
 await dialog('/help', () => command(page, '/help'), 'Commands and shortcuts', async () => await count('td.mono', '/review') === 1, 'the CLI\'s commands');
 await dialog('/status', () => command(page, '/status'), 'Status', async () => await count('td', 'test@example.com') === 1, 'the account');
 await dialog('/mcp', () => command(page, '/mcp'), 'MCP servers', async () => await count('td.mono', 'fake-docs') === 1 && await count('td.mcp-connected') === 1, 'the server and its state');
-await dialog('/model', () => command(page, '/model'), 'Model', async () => await count('.hrow', 'Sonnet 5.5') === 1, 'the CLI\'s models');
-await dialog('/agents', () => command(page, '/agents'), '/agents', async () => await count('.modal-body', '(fake) /agents') === 1, 'what the CLI answered');
+await command(page, '/model');
+await expectSoon(async () => await page.locator('.model-pop .mp-list .dd-item', { hasText: 'Sonnet 5.5' }).count() === 1, '/model opens the model picker: the CLI\'s models');
+await page.keyboard.press('Escape');
+await expectSoon(async () => await page.locator('.model-pop').count() === 0, 'Esc closes the model picker', 3000);
 check(await turns() === 1 && await page.locator('#outline .ol-item').count() === 1, 'none of these commands added a turn');
+await command(page, '/agents');
+check(await waitResults(page, 2, { timeout: 15000 }) && /\(fake\) \/agents/.test(await page.locator('.turn').last().textContent()), 'the CLI\'s own /agents runs as a turn, with what the CLI answered');
 
-// the history replayed on a reload brings none back either
+// the history replayed on a reload brings no more
 await reloadPage(page, 'Reply with just');
 await page.locator('.turn-foot .meta.result').first().waitFor({ timeout: 10000 });
-check(await turns() === 1, 'after a reload, still no command turns');
+check(await turns() === 2, 'after a reload, no command turns but /agents\'s');
 
 // /clear: a fresh draft in the same folder, with the title it had before.
 const nSess = await page.locator('.sess').count();

@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { COLD_MS } from '../../shared.mjs';
+import { mcpForm } from '../forms.mjs';
 
 // A picture on disk, as an item's ({ type, data }), or null: Codex takes one by its path, and shows it from there.
 const MIME = { '.png': 'image/png', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
@@ -164,15 +165,13 @@ export function requestOf(method, p) {
     };
   }
   if (method === 'mcpServer/elicitation/request') {
-    const fields = Object.entries(p.requestedSchema?.properties || {}).map(([id, s]) => fieldOf(id, s, p.requestedSchema.required?.includes(id)));
-    if (p.mode !== 'url' && !fields.length) return null;
+    const form = mcpForm(p);
+    if (!form) return null;
     return {
-      ask: { kind: 'form', text: p.message || `${p.serverName} asks for something`, ...(p.mode === 'url' ? { url: p.url } : { fields: fields.map((f) => f.shown) }) },
+      ask: form.ask,
       reply({ answers }) {
-        if (!answers) return { action: 'decline', content: null, _meta: null };
-        const content = {};
-        for (const f of fields) if (answers[f.shown.id]?.length) content[f.shown.id] = f.value(answers[f.shown.id]);
-        return { action: 'accept', content: p.mode === 'url' ? null : content, _meta: null };
+        const content = form.content(answers);
+        return content ? { action: 'accept', content: p.mode === 'url' ? null : content, _meta: null } : { action: 'decline', content: null, _meta: null };
       },
     };
   }
@@ -185,23 +184,6 @@ function choiceOf(id, d) {
   const [label, tone, scope] = LABELS[id] || (rule ? [`Always allow ${rule.join(' ')}`, 'always', 'kept in Codex’s rules'] : net ? [`Always ${net.action === 'deny' ? 'deny' : 'allow'} ${net.host}`, net.action === 'deny' ? 'deny' : 'always', 'kept in Codex’s rules'] : [pretty(d), 'always']);
   return { id, label, tone, ...(scope ? { scope } : {}) };
 }
-// A field of an MCP server's form, and its value from the page's answer (a list of texts).
-function fieldOf(id, s, required) {
-  const many = s.type === 'array';
-  const options = (s.oneOf || s.items?.anyOf)?.map((o) => ({ id: String(o.const), label: o.title || String(o.const) })) || (s.enum || s.items?.enum)?.map((v, i) => ({ id: String(v), label: s.enumNames?.[i] || String(v) }));
-  const kind = options ? (many ? 'choices' : 'choice') : { boolean: 'bool', integer: 'number', number: 'number' }[s.type] || 'text', json = kind === 'text' && s.type !== 'string';
-  return {
-    shown: { id, label: s.title || id, kind, ...some({ description: s.description || null, value: json && s.default != null ? pretty(s.default) : s.default }), ...(required ? { required: true } : {}), ...(options ? { options } : {}) },
-    value([first, ...rest]) {
-      if (kind === 'choices') return [first, ...rest];
-      if (kind === 'bool') return first === 'true';
-      if (kind === 'number') { const n = Number(first); if (!Number.isFinite(n) || (s.type === 'integer' && !Number.isInteger(n))) throw new Error(`${s.title || id}: enter a ${s.type === 'integer' ? 'whole ' : ''}number`); return n; }
-      if (json) { try { return JSON.parse(first); } catch { throw new Error(`${s.title || id}: enter valid JSON`); } }
-      return first;
-    },
-  };
-}
-
 // ---- configuration ----
 // The permissions control: Codex's permission profiles, and its own reviewer as one more step between asking and not.
 export const SANDBOX = { readOnly: ':read-only', workspaceWrite: ':workspace', dangerFullAccess: ':danger-full-access' };

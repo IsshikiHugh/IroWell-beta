@@ -19,12 +19,12 @@ await page.locator('.draft-intro').waitFor({ timeout: 5000 });
 const SAMPLE = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '_sample.md'), 'utf8');
 await showMarkdown(page, 'sample', SAMPLE);
 await page.evaluate(async () => {
-  const r = await import('/ui/render.js');
+  const { itemCard } = await import('/ui/feed.js');
   const box = document.createElement('div'); box.id = 'cards';
   document.getElementById('feed').append(box);
-  const add = (b, res) => { const api = r.toolCard(b, '/w'); box.append(api.card); if (res) api.setResult(res); };
-  add({ id: 't1', name: 'Edit', input: { file_path: '/w/a.py', old_string: 'return a - b', new_string: 'return a + b' } }, { content: 'ok' });
-  add({ id: 't2', name: 'Bash', input: { command: 'false', description: 'fails' } }, { content: 'boom', is_error: true });
+  const add = (i) => { const api = itemCard(i, { cwd: '/w' }); box.append(api.card); api.update({ ...i, phase: 'end' }); };
+  add({ id: 't1', tool: 'edit', name: 'Edit', files: [{ path: '/w/a.py', how: 'update', added: 1, removed: 1, diff: '@@ -1 +1 @@\n-return a - b\n+return a + b\n' }], output: 'ok' });
+  add({ id: 't2', tool: 'command', name: 'Bash', command: 'false', describe: 'fails', output: 'boom', failed: true });
 });
 const sample = page.locator('#sample');
 check(await sample.locator('.katex').count() >= 6 && await sample.locator('.katex-error, .katex .errorColor').count() === 0, 'LaTeX renders without errors');

@@ -14,15 +14,15 @@ const { client, browser, page, errors } = await startSuite(PORT, { viewport: { w
 
 // ---- rendered from the modules ----
 await page.evaluate(async () => {
-  const r = await import('/ui/render.js');
+  const r = await import('/ui/render.js'), { itemCard } = await import('/ui/feed.js');
   const f = document.getElementById('feed');
   f.innerHTML = '';
   const el = r.markdown(['- [x] done', '- [ ] to do', '', '```js', 'let a = 1;', '```', '', '```py', 'b = 2', '```', '', 'See [the docs](https://example.com).'].join('\n'));
   el.id = 'sample';
   f.append(el);
-  const add = (b, res) => { const api = r.toolCard(b, '/w'); api.card.classList.add('synthetic'); f.append(api.card); api.setResult(res); };
-  add({ id: 't4', name: 'Write', input: { file_path: '/w/new.py', content: 'print(1)\n' } }, { content: 'File created' });
-  add({ id: 't6', name: 'mcp__github__get_issue', input: { owner: 'o', repo: 'r', issue_number: 1 } }, { content: '{"title":"x"}' });
+  const add = (i) => { const api = itemCard(i, { cwd: '/w' }); api.card.classList.add('synthetic'); f.append(api.card); api.update(i); };
+  add({ id: 't4', tool: 'edit', name: 'Write', files: [{ path: '/w/new.py', how: 'add', added: 1, removed: 0 }], output: 'File created', phase: 'end' });
+  add({ id: 't6', tool: 'mcp', server: 'github', name: 'get_issue', input: { owner: 'o', repo: 'r', issue_number: 1 }, output: '{"title":"x"}', phase: 'end' });
 });
 const sample = page.locator('#sample'), syn = page.locator('.tool.synthetic');
 check(await sample.locator('input[type=checkbox]').count() === 2, 'a task list shows its checkboxes');

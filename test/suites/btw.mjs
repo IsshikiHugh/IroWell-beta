@@ -120,6 +120,7 @@ await page.getByText('reconnecting to local').waitFor({ timeout: 20000 });
 await page.locator('#conn .dot.up').waitFor({ timeout: 20000 });
 await openFolderHistory(page, WORK);
 await page.locator('.hrow', { hasText: 'codeword' }).first().click();
+await page.locator('.detached-note button', { hasText: 'Reattach' }).click(); // (a past session opens to read: Reattach goes on with it)
 await page.getByText('earlier conversation above').waitFor({ timeout: 20000 });
 const thread = page.locator('#btwlist .btw-item', { hasText: '2 exchanges' });
 check(await seen(thread, 10000), 'the thread survives a daemon restart');

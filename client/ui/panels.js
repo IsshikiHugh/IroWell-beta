@@ -66,6 +66,20 @@ const COLORS = {
 };
 const colorOf = (name) => COLORS[(name || '').split('_')[0]] || '#9a958e';
 
+// A grid of `n` rows of `cols` squares for the parts, each square a share of the window: each part fills squares of its
+// own, in order (its last one as full as what is left), then the free space.
+function gridOf(parts, max, cols = 20, n = 10) {
+  if (!max) return [];
+  const per = max / (cols * n), sqs = [];
+  for (const k of parts) {
+    if (k.kind === 'free' || !k.tokens) continue;
+    for (let left = k.tokens; left > 0 && sqs.length < cols * n; left -= per) sqs.push({ isFilled: true, color: k.color, squareFullness: Math.min(1, left / per), categoryName: k.name, tokens: k.tokens });
+  }
+  const free = parts.find((k) => k.kind === 'free');
+  while (sqs.length < cols * n) sqs.push({ isFilled: false, categoryName: free?.name || 'Free space', tokens: free?.tokens || 0 });
+  return Array.from({ length: n }, (_, i) => sqs.slice(i * cols, (i + 1) * cols));
+}
+
 export function contextPanel(c) {
   const root = h('div', 'panel');
   root.append(h('div', 'ctx-total', `${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens used · ${pct(c.percentage)}`), h('div', 'muted', c.model));
@@ -92,11 +106,12 @@ export function contextPanel(c) {
   }
   root.append(legend);
 
-  // The same square grid the terminal draws, as real squares.
-  if (c.gridRows?.length) {
+  // The same square grid the terminal draws, as real squares (an engine that draws none: made from the parts).
+  const rows = c.gridRows?.length ? c.gridRows : gridOf(shown, c.maxTokens);
+  if (rows.length) {
     const grid = h('div', 'ctx-grid');
-    grid.style.gridTemplateColumns = `repeat(${c.gridRows[0].length}, 1fr)`;
-    for (const row of c.gridRows) for (const sq of row) {
+    grid.style.gridTemplateColumns = `repeat(${rows[0].length}, 1fr)`;
+    for (const row of rows) for (const sq of row) {
       const d = h('div', 'sq' + (sq.isFilled ? ' filled' : ''));
       if (sq.isFilled) { d.style.background = colorOf(sq.color); d.style.opacity = String(0.35 + 0.65 * (sq.squareFullness ?? 1)); }
       d.title = `${sq.categoryName}: ${fmtK(sq.tokens)}`;

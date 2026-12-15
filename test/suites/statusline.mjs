@@ -2,7 +2,7 @@
 // folder and branch, tokens, cost, context, plan limits, session id, title), the model/effort panel (button and
 // ⌥M), the mode picker and ⇧Tab, menus closing on a click outside, and copying the session id.
 import { execSync } from 'node:child_process';
-import { PORT, startSuite, startSession, check, until, expectSoon, waitResults, eventStream, workDir, endSuite } from '../lib.mjs';
+import { PORT, startSuite, startSession, check, until, expectSoon, waitResults, eventStream, workDir, endSuite, MODE } from '../lib.mjs';
 
 const WORK = workDir('statusline');
 execSync('git init -q -b feature-x && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init', { cwd: WORK });
@@ -10,10 +10,12 @@ const suite = await startSuite(PORT, { clipboard: true });
 const { page, token } = suite;
 const T = eventStream(PORT, token);
 // The daemon confirming a mode change, for the `n`th time (the conversation has no line for it).
-const modeSet = (mode, n = 1) => until(() => T.events.filter((e) => e.kind === 'meta' && e.mode === mode).length >= n, 10000, `the daemon setting mode ${mode}`);
+const modeSet = (mode, n = 1) => until(() => T.events.filter((e) => e.kind === 'meta' && e.choice?.access?.mode === mode).length >= n, 10000, `the daemon setting mode ${mode}`);
 const txt = async (id) => ((await page.locator('#' + id).textContent()) || '').trim();
 const tip = async (id) => (await page.locator('#' + id).getAttribute('title')) || '';
-const effortIs = (v) => page.waitForFunction((v) => document.getElementById('effort').title === 'Effort: ' + v, v, { timeout: 10000 }).then(() => true, () => false);
+// The effort the model button shows, and the one the daemon last recorded for the next message.
+const effortShown = async () => ((await page.locator('#modelBtn .dd-effort .dd-label').textContent().catch(() => '')) || '').trim();
+const effortSet = () => T.events.filter((e) => e.kind === 'meta' && e.choice).at(-1)?.choice.effort;
 
 await startSession(page, WORK, 'Remember the codeword PELICAN. Reply with just: ok', { mode: 'default' });
 check(await waitResults(page, 1, { timeout: 30000 }), 'first turn');
@@ -23,7 +25,7 @@ await expectSoon(async () => /\d%/.test(await txt('sb-5h')) && /\d%/.test(await 
 check(await page.locator('#statusbar').isVisible(), 'the status line is shown');
 const rows = await page.evaluate(() => [...document.querySelectorAll('#statusbar .sb-row')].map((r) => [...r.children].filter((c) => !c.classList.contains('dd-native'))
   .map((c) => c.id || (c.classList.contains('sess-slot') && c.firstElementChild.id) || c.className.split(' ')[0])));
-check(rows.length === 1 && rows[0][0] === 'modelBtn' && rows[0][1] === 'dd-btn' && rows[0].includes('sb-ctx') && rows[0].at(-2) === 'stop' && rows[0].at(-1) === 'closeSess',
+check(rows.length === 1 && rows[0][0] === 'modelBtn' && rows[0][1] === 'engine-access' && rows[0].includes('sb-ctx') && rows[0].at(-2) === 'stop' && rows[0].at(-1) === 'closeSess',
   `one settings line: model, mode, context … Stop, Detach (${rows})`);
 check(await page.locator('header #stop, header #closeSess').count() === 0 && await page.locator('.input-wrap #send').count() === 1, 'Send sits in the pill, Stop and Detach on the line under it');
 check(await page.locator('header .head-sub #sb-sid').count() === 1 && await page.locator('#statusbar #sb-sid').count() === 0 && await page.locator('header #sb-dir').isVisible(),
@@ -34,7 +36,7 @@ check(await page.locator('#statusbar .dd-modepick .mode-dot').count() === 1, 'th
 check(await page.locator('#modelBtn .bars > span').count() === 5 && /Sonnet|Opus/.test(await page.locator('#modelBtn').textContent()), 'one button shows the model and the effort');
 
 // ---- what it shows ----
-check(await page.inputValue('#mode') === 'default', `the mode (${await page.inputValue('#mode')})`);
+check(await page.inputValue(MODE) === 'default', `the mode (${await page.inputValue(MODE)})`);
 check((await txt('sb-dir')).includes('statusline') && (await txt('sb-dir')).includes('feature-x'), `the folder and its git branch (${await txt('sb-dir')})`);
 check(/↑\S+ ↓\S+/.test(await txt('sb-tokens')), `tokens (${await txt('sb-tokens')})`);
 check(/^\$\d/.test(await txt('sb-cost')), `cost (${await txt('sb-cost')})`);
@@ -49,13 +51,14 @@ check(/^[0-9a-f]{8}$/.test(await txt('sb-sid')), `the session id, its first 8 ch
 check((await txt('title')).includes('codeword'), `the session's name in the header (${await txt('title')})`);
 
 // ---- the model button opens the panel ⌥M opens: → raises the effort, Enter applies ----
-const effBefore = await page.inputValue('#effort');
+const effBefore = await effortShown();
 await page.locator('#modelBtn').click();
 await page.locator('.model-pop').waitFor({ timeout: 3000 });
 await page.keyboard.press('ArrowRight');
 await page.keyboard.press('Enter');
-const effAfter = await page.inputValue('#effort');
-check(effAfter !== effBefore && await effortIs(effAfter), `button → panel → → raises the effort, confirmed by the CLI (${effBefore} → ${effAfter})`);
+const raised = await until(() => effortSet(), 10000, 'the daemon recording the effort') && effortSet();
+const effAfter = await effortShown();
+check(effAfter !== effBefore && !!raised, `button → panel → → raises the effort, recorded for the next message (${effBefore} → ${effAfter}, ${raised})`);
 
 // ⌥M toggles it: open, then ⌥M again closes it, applying the change (←); Esc closes it too
 await page.click('#input');
@@ -69,7 +72,7 @@ check(!!on && (await page.locator('#modelBtn .mb-name').textContent()) === on, `
 await page.keyboard.press('ArrowLeft');
 await page.keyboard.press('Alt+KeyM');
 check(await page.locator('.model-pop').count() === 0, '⌥M again closes the panel');
-check(await effortIs(effBefore), '… and applies the change');
+check(await until(() => effortSet() && effortSet() !== raised, 10000) && await effortShown() === effBefore, '… and applies the change');
 await page.keyboard.press('Alt+KeyM');
 await page.locator('.model-pop').waitFor({ timeout: 3000 });
 await page.keyboard.press('Escape');
@@ -79,16 +82,16 @@ check(await page.locator('.model-pop').count() === 0, 'Esc closes it too');
 await page.click('#input');
 await page.keyboard.press('Shift+Tab');
 await modeSet('acceptEdits');
-check(await page.inputValue('#mode') === 'acceptEdits', '⇧Tab: Ask before edits → Accept edits');
+check(await page.inputValue(MODE) === 'acceptEdits', '⇧Tab: Ask before edits → Accept edits');
 check(await page.locator('.toast').waitFor({ timeout: 5000 }).then(() => true, () => false) && await page.locator('.toast').count() === 1, '⇧Tab shows a toast');
 await page.keyboard.press('Shift+Tab');
 await modeSet('auto');
-check(await page.inputValue('#mode') === 'auto', '⇧Tab again: → Auto mode');
+check(await page.inputValue(MODE) === 'auto', '⇧Tab again: → Auto mode');
 check(await page.evaluate(() => document.activeElement.id) === 'input', 'the focus stays in the input');
 await page.locator('#statusbar .dd-modepick').click();
 await page.locator('.dd-menu .dd-item', { hasText: 'Accept edits' }).click();
 await modeSet('acceptEdits', 2);
-check(await page.inputValue('#mode') === 'acceptEdits', 'the mode menu picks Accept edits');
+check(await page.inputValue(MODE) === 'acceptEdits', 'the mode menu picks Accept edits');
 await page.locator('#statusbar .dd-modepick').click();
 await page.locator('.dd-menu').waitFor({ timeout: 3000 });
 await page.mouse.click(1300, 400);

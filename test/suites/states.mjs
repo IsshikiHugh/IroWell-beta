@@ -16,6 +16,7 @@ const workRows = page.locator(`.folder[data-dir="${WORK}"] .sess`); // (this fol
 await startSession(page, WORK, 'Run a four-second command, then reply with just: done');
 {
   // (on a failure: what the page has, rows and session, and what the server said: it failed on CI's runner only)
+  await until(async () => (await dotClass()) === 'dot st-busy', 2000); // (the server's state comes after the session it started)
   const dot = await dotClass();
   const seen = dot === 'dot st-busy' ? '' : ` · page: ${await page.evaluate(() => JSON.stringify({ rows: [...document.querySelectorAll('.sess')].map((r) => `${r.className}|${r.dataset.sid}|${r.querySelector('.dot')?.className}`),
     busy: !document.getElementById('busy').hidden, label: document.getElementById('act-label').textContent }))} · server: ${JSON.stringify(T.events.filter((e) => e.kind === 'state' || e.kind === 'created' || e.kind === 'user_text').map((e) => `${e.sid}:${e.kind}:${e.state || ''}`))}`;
@@ -179,7 +180,7 @@ check(!/st-detached/.test(await dotClass()) && await workRows.count() === 1, 'it
 await page.fill('#input', 'Run sleep 30, then reply with just: slept');
 await page.press('#input', 'Enter');
 check(await page.waitForFunction(() => !document.getElementById('stop').disabled, null, { timeout: 5000 }).then(() => true, () => false), 'Stop is enabled while the turn runs');
-await expectSoon(() => T.msgs.some((m) => m.type === 'event' && m.kind === 'msg' && m.msg.message?.content?.some?.((b) => b.type === 'tool_use' && b.input?.command === 'sleep 30')), 'the turn is under way (its Bash started)');
+await expectSoon(() => T.msgs.some((m) => m.type === 'event' && m.kind === 'ev' && m.ev.type === 'item' && m.ev.tool === 'command' && m.ev.command === 'sleep 30'), 'the turn is under way (its Bash started)');
 const tStop = Date.now();
 await page.keyboard.press('Control+c');
 check(await page.waitForFunction(() => document.getElementById('stop').disabled, null, { timeout: 10000 }).then(() => true, () => false), `Ctrl+C stops the running turn (${Date.now() - tStop} ms)`);

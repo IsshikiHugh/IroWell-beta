@@ -52,35 +52,19 @@ export function openSettings(ctx) {
   const save = async values => { const result = await ctx.call('setSettings', values); if (!result) return false; st = result; return true; };
 
   async function general(pane) {
-    const engine = select('default-engine', [['', 'Remember per project'], ['claude', 'Claude (Anthropic)'], ...ctx.engines.map((e) => [e.id, `${e.label} (${e.vendor})`])], st.defaultEngine, v => save({ defaultEngine: v || null }));
+    const engine = select('default-engine', [['', 'Remember per project'], ...ctx.engines.map((e) => [e.id, `${e.label} (${e.vendor})`])], st.defaultEngine, v => save({ defaultEngine: v || null }));
     engine.disabled = !('defaultEngine' in st);
     pane.append(group(`On this host (${host})`),
       row('Theme colour', 'The page colour when a session has none of its own (/color)', select('theme', [['', 'Clay (built in)'], ...ctx.colors.map(n => [n, n[0].toUpperCase() + n.slice(1)])], st.color, v => ctx.setThemeColor(v))),
       row('New session engine', engine.disabled ? 'Reconnect to update this server first' : 'Remember each project’s last choice, or start with a fixed engine', engine),
+      row('Sampling interval', 'How often plan usage is recorded on this host (every engine’s), whether the page is open or not',
+        select('sampling', st.intervals.map(m => [String(m), m === 60 ? 'Every hour' : `Every ${m} minutes`]), String(st.usageInterval), v => save({ usageInterval: Number(v) }))),
+      link('Output style', 'Claude Code’s output styles on this host', 'Open', ctx.openStyles),
       group('Across hosts'),
       link('UI skills', 'The system prompt and skills that tell every engine what this web UI can show', 'Manage', ctx.openSkills),
       link('UI plugins', 'IroWell widgets and the servers they appear on', 'Manage', ctx.openPlugins));
     const slack = await ctx.call('slackState', {}, { quiet: true });
     if (slack && pane.isConnected) pane.append(...slackSection(slack, { call: ctx.call }));
-  }
-  async function claude(pane) {
-    pane.append(note('Loading Claude models…'));
-    const models = await ctx.models();
-    if (!pane.isConnected) return;
-    pane.replaceChildren(note(`Defaults apply to new Claude sessions on ${host}.`), group('New session defaults'));
-    if (!models.length) pane.append(note('Claude models are unavailable on this host.'));
-    const def = st.defaults;
-    const saveDefault = key => value => save({ engine: 'claude', defaults: { [key]: value || null } });
-    pane.append(
-      row('Model', 'Follow Claude Code, or set an IroWell default', select('claude-model', [['', 'Use Claude config'], ...models.map(m => [m.value, m.displayName || m.value])], def.model, saveDefault('model'))),
-      row('Effort', 'How much it thinks before answering', select('claude-effort', [['', 'Use Claude config'], ...ctx.efforts], def.effort, saveDefault('effort'))),
-      row('Permission mode', 'How a new Claude session asks before it acts', select('claude-mode', [['', 'Use Claude config'], ...ctx.modes], def.mode, async v => {
-        if (v === 'bypassPermissions' && !await ask(null, { ok: 'Bypass permissions' })) return false;
-        return saveDefault('mode')(v);
-      })), group('Claude features'),
-      link('Output style', 'Shared with Claude Code on this host', 'Open', ctx.openStyles),
-      row('Sampling interval', 'How often plan usage is recorded on this host (every engine’s), whether the page is open or not',
-        select('sampling', st.intervals.map(m => [String(m), m === 60 ? 'Every hour' : `Every ${m} minutes`]), String(st.usageInterval), v => save({ usageInterval: Number(v) }))));
   }
   // An engine on the contract (engines.js): its runtime and account, what its new sessions start with here, and its MCP
   // servers, each where the engine has it.
@@ -137,14 +121,14 @@ export function openSettings(ctx) {
     const pane = h('div', 'set-content'); pane.id = `settings-${name}`; pane.setAttribute('role', 'tabpanel'); pane.setAttribute('aria-labelledby', `settings-tab-${name}`);
     content.replaceChildren(pane);
     const e = ctx.engines.find((x) => x.id === name);
-    await (e ? engineTab(pane, e) : { general, claude }[name](pane));
+    await (e ? engineTab(pane, e) : general(pane));
   }
-  for (const name of ['general', 'claude', ...ctx.engines.map((e) => e.id)]) {
-    const tab = button(name === 'general' ? 'General' : name === 'claude' ? 'Claude' : ctx.engines.find((e) => e.id === name).label, () => show(name));
+  for (const name of ['general', ...ctx.engines.map((e) => e.id)]) {
+    const tab = button(name === 'general' ? 'General' : ctx.engines.find((e) => e.id === name).label, () => show(name));
     tab.className = 'set-tab'; tab.dataset.tab = name; tab.id = `settings-tab-${name}`;
     tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', `settings-${name}`); tabs.append(tab);
   }
-  void show(ctx.engine || 'general');
+  void show(ctx.engines.some((e) => e.id === ctx.engine) ? ctx.engine : 'general');
 }
 
 // The Slack app forward mode goes through (server/slack.mjs), the same on every server (the client keeps it and gives

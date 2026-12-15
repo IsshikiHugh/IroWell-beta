@@ -29,8 +29,6 @@ export function matrix(engines = ENGINES) {
 
 An engine is what runs a conversation: Claude Code, Codex. Everything that can differ between engines is a feature in \`server/engines/contract.mjs\`; each engine says in its \`support.mjs\` whether it has it. A feature that is missing looks the same for every engine.
 
-The page doesn't follow this list yet: until an engine has moved over to the contract, its pages can still differ in ways this list doesn't show.
-
 ${table(['', 'Supported', 'Not finished', 'Not possible'], engines.map((e) => [e.label, `${count(e)} of ${optional.length}`, count(e, 'todo'), count(e, 'no')]))}
 
 **What the page does without a feature**

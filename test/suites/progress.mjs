@@ -23,7 +23,7 @@ const sid = await blankSession(rpc, WORK, 'long task', page);
 // answer must not land after the first add's).
 const asked = page.waitForResponse((r) => r.url().endsWith('/cmd') && JSON.parse(r.request().postData() || '{}').type === 'progress', { timeout: 10000 }).catch(() => {});
 await rpc({ type: 'send', sid, text: 'hello' });
-const ID = await expectSoon(async () => (await logNow(PORT, token)).find((e) => e.sid === sid && e.kind === 'init')?.claudeSessionId, 'the session has its Claude session id');
+const ID = await expectSoon(async () => (await logNow(PORT, token)).find((e) => e.sid === sid && e.kind === 'init')?.nativeSessionId, 'the session has its Claude session id');
 await asked;
 
 // (CLAUDE_PID: a CLI that runs, as a live session's Bash tool has it; without one every daemon here lists the script as left running)

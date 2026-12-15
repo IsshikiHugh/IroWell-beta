@@ -79,7 +79,7 @@ check(await until(async () => (await has(BF1)) && (await has(BF2)), 15000) && ho
 
 // 4. the job ends while Claude is busy and you have queued a message: yours goes first, then the report
 const n = await results();
-const bashCmds = () => T.of(sid).flatMap((e) => (e.kind === 'msg' && e.msg.type === 'assistant' ? e.msg.message.content : [])).filter((b) => b.type === 'tool_use' && b.name === 'Bash').map((b) => b.input.command);
+const bashCmds = () => T.tools(sid, (ev) => ev.tool === 'command').map((e) => e.ev.command);
 await page.fill('#input', 'Hold on until go-turn');
 await page.press('#input', 'Enter');
 await until(() => bashCmds().some((c) => c.includes('go-turn')), 10000, 'the turn is busy');

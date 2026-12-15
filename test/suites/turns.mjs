@@ -23,7 +23,7 @@ await until(() => T.up, 10000, 'the event stream');
 const of = (sid) => T.events.filter((e) => e.sid === sid);
 const has = (sid, kind) => of(sid).some((e) => e.kind === kind);
 const at = (sid, test) => of(sid).find(test)?.seq ?? 0;
-const isResult = (e) => e.kind === 'msg' && e.msg.type === 'result';
+const isResult = (e) => e.kind === 'ev' && !e.past && e.ev.type === 'turn.end';
 const results = (sid) => of(sid).filter(isResult);
 const texts = (sid) => of(sid).filter((e) => e.kind === 'user_text');
 const logOf = async (sid) => (await logNow(PORT, token)).filter((e) => e.sid === sid);
@@ -147,7 +147,7 @@ const active = () => page.evaluate(() => document.querySelector('.sess.active .s
   const B = await blankSession(rpc, WORK, 'hold-rewind');
   await rpc({ type: 'send', sid: B, text: 'rewind me' });
   await until(() => texts(B).length === 1, 5000);
-  const rew = (await rpc({ type: 'rewind', sid: B, uuid: texts(B)[0].uuid })).data;
+  const rew = (await rpc({ type: 'rewind', sid: B, qid: texts(B)[0].uuid })).data?.unsent;
   await until(() => has(B, 'unsent') && T.state(B) === 'idle', 5000); // (the stream's events can come after the answer)
   check(rew?.text === 'rewind me' && has(B, 'unsent') && T.state(B) === 'idle' && !has(B, 'closed'), `a rewind to the message held takes it back (${JSON.stringify(rew)})`);
 
@@ -361,10 +361,11 @@ const active = () => page.evaluate(() => document.querySelector('.sess.active .s
   }, FRAME);
   // one burst: 20 deltas in one packet; the shown length after each frame, for a second
   const burst = (n, k) => p2.evaluate(({ sid, n, k, frames }) => {
-    for (let i = 0; i < 20; i++) window.__iroFeed({ type: 'partial', sid, op: 'delta', block: 'text', text: `w${k}-${i} `.padEnd(n / 20, '.') });
+    for (let i = 0; i < 20; i++) window.__iroFeed({ type: 'partial', sid, op: 'text', item: 'tw1', of: 'text', text: `w${k}-${i} `.padEnd(n / 20, '.') });
     return window.__frames(frames, () => document.querySelector('#feed .assistant.live')?.textContent.length ?? -1);
   }, { sid, n, k, frames: 1000 / FRAME });
-  await p2.evaluate((sid) => window.__iroFeed({ type: 'partial', sid, op: 'start', block: 'text' }), sid);
+  // (the reply's item begins, then its text comes as partials)
+  await p2.evaluate((sid) => window.__iroFeed({ type: 'event', seq: 1e12 - 1, sid, ts: Date.now(), kind: 'ev', ev: { type: 'item', id: 'tw1', turn: 'tw', kind: 'text', phase: 'start', text: '' } }), sid);
   const a = await burst(400, 1);
   const allAfter = (xs) => xs.findIndex((x) => x >= xs.at(-1)) + 1; // the frames until all of it shows
   // (the first burst is spread over 200 ms, the page's TYPE_FIRST_MS)
@@ -372,7 +373,7 @@ const active = () => page.evaluate(() => document.querySelector('.sess.active .s
   // leaving the session mid-reply stops the typing; back in it, the text so far is there and typing goes on from it
   await p2.locator('.sess:not(.active)').first().click();
   await p2.waitForFunction(() => document.getElementById('title').textContent !== 'typewriter', null, { timeout: 5000, polling: 100 }).catch(() => {});
-  await p2.evaluate((sid) => window.__iroFeed({ type: 'partial', sid, op: 'delta', block: 'text', text: ' and more while away.' }), sid);
+  await p2.evaluate((sid) => window.__iroFeed({ type: 'partial', sid, op: 'text', item: 'tw1', of: 'text', text: ' and more while away.' }), sid);
   await p2.locator('.sess', { hasText: 'typewriter' }).click();
   const backAt = await p2.evaluate(() => document.querySelector('#feed .assistant.live')?.textContent ?? '');
   check(backAt.length >= a.at(-1) && backAt.includes('while away'), `back in the session mid-reply, the text so far shows at once (${backAt.length} chars, ends ${JSON.stringify(backAt.slice(-24))})`);
@@ -382,9 +383,8 @@ const active = () => page.evaluate(() => document.querySelector('.sess.active .s
   const full = await p2.evaluate(() => document.querySelector('#feed .assistant.live').textContent);
   const more = ' and then the rest of the reply, which arrived together with the finished message.';
   const fin = await p2.evaluate(({ sid, text, more, FRAME }) => {
-    window.__iroFeed({ type: 'partial', sid, op: 'delta', block: 'text', text: more });
-    window.__iroFeed({ type: 'event', seq: 1e12, sid, ts: Date.now(), kind: 'msg',
-      msg: { type: 'assistant', uuid: 'u-final', parent_tool_use_id: null, message: { model: 'claude-test', content: [{ type: 'text', text }] } } });
+    window.__iroFeed({ type: 'partial', sid, op: 'text', item: 'tw1', of: 'text', text: more });
+    window.__iroFeed({ type: 'event', seq: 1e12, sid, ts: Date.now(), kind: 'ev', ev: { type: 'item', id: 'tw1', turn: 'tw', kind: 'text', phase: 'end', text } });
     const at = () => ({ live: !!document.querySelector('#feed .assistant.live'), shown: [...document.querySelectorAll('#feed .assistant')].filter((x) => x.offsetParent).map((x) => x.textContent) });
     const now = at();
     window.__frames(900 / FRAME);
@@ -408,16 +408,18 @@ const unmarkedSid = await blankSession(rpc, WORK, 'unmarked', p3);
   const seen = await p3.evaluate(async (sid) => {
     let seq = 1e12;
     const feed = (e) => window.__iroFeed({ type: 'event', seq: seq++, sid, ts: Date.now(), ...e });
-    const say = (content) => feed({ kind: 'msg', msg: { type: 'assistant', uuid: `u${seq}`, parent_tool_use_id: null, message: { model: 'claude-test', content } } });
+    let turn = 't1';
+    const item = (ev) => feed({ kind: 'ev', ev: { type: 'item', id: `i${seq}`, turn, phase: 'end', ...ev } });
+    const say = (text) => item({ kind: 'text', text });
     const kinds = () => [...document.querySelectorAll('#feed .assistant')].map((a) => (a.querySelector('.md-log') ? 'log' : a.querySelector('.md-role') ? 'marked' : 'reply'));
     const tick = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const out = [];
     feed({ kind: 'user_text', text: 'first' });
-    say([{ type: 'text', text: 'Now the config dataclasses.' }]); await tick(); out.push(kinds());
-    say([{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'ls' } }]); await tick(); out.push(kinds());
-    say([{ type: 'text', text: ':::reply\nMarked.\n:::\n\nAnd the answer, unmarked.' }]); await tick(); out.push(kinds());
-    feed({ kind: 'user_text', text: 'second' });
-    say([{ type: 'text', text: 'Next turn.' }]); await tick(); out.push(kinds());
+    say('Now the config dataclasses.'); await tick(); out.push(kinds());
+    item({ kind: 'tool', tool: 'command', name: 'Bash', command: 'ls', phase: 'start' }); await tick(); out.push(kinds());
+    say(':::reply\nMarked.\n:::\n\nAnd the answer, unmarked.'); await tick(); out.push(kinds());
+    feed({ kind: 'user_text', text: 'second' }); turn = 't2';
+    say('Next turn.'); await tick(); out.push(kinds());
     return out;
   }, sid);
   check(JSON.stringify(seen) === '[["reply"],["log"],["log","marked"],["log","marked","reply"]]',

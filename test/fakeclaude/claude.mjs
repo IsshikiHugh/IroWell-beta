@@ -27,7 +27,7 @@ if (argv[0] !== '--output-format' && !argv.includes('--input-format') && await s
 if (argv[0] === '--version' || argv[0] === '-v') { console.log(`${VERSION} (Claude Code)`); process.exit(0); }
 if (argv[0] === 'auth') {
   const loggedIn = !process.env.IRO_FAKE_LOGGED_OUT;
-  if (argv[1] === 'status') { console.log(JSON.stringify(loggedIn ? { loggedIn: true, authMethod: 'claude.ai', email: 'test@example.com', orgId: 'org-test' } : { loggedIn: false })); process.exit(0); }
+  if (argv[1] === 'status') { console.log(JSON.stringify(loggedIn ? { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'test@example.com', orgId: 'org-test', orgName: 'Test', subscriptionType: 'max' } : { loggedIn: false })); process.exit(0); }
   console.error('the fake Claude Code does not log in'); process.exit(1);
 }
 
@@ -131,7 +131,10 @@ function onControl(request_id, r) {
       return msg({ type: 'system', subtype: 'status', status: null, permissionMode: r.mode });
     case 'apply_flag_settings': if (r.settings?.effortLevel) S.effort = r.settings.effortLevel; return reply(request_id, {});
     case 'get_context_usage': {
-      const used = 20000 + S.turns * 1500, max = 200000, sys = S.prompt == null ? 5000 : Math.ceil(S.prompt.length / 4);
+      // (what its last answer took, in a conversation it went on from, else a little more each turn)
+      const u = S.chain.findLast((e) => e.type === 'assistant' && e.message?.usage)?.message.usage;
+      const before = u ? (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) : 0;
+      const used = Math.max(before, 20000 + S.turns * 1500), max = used > 190000 ? 1000000 : 200000, sys = S.prompt == null ? 5000 : Math.ceil(S.prompt.length / 4);
       const categories = [
         { id: 'system_prompt', name: 'System prompt', tokens: sys, color: 'promptBorder', kind: 'used' },
         { id: 'system_tools', name: 'System tools', tokens: 9000, color: 'inactive', kind: 'used' },

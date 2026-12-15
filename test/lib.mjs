@@ -186,13 +186,16 @@ export async function addFolder(page, dir) {
   await page.locator(`.folder[data-dir="${dir}"]`).waitFor({ timeout: 10000 });
 }
 
+// Claude's permission mode: the select of the engine's permission control (its button shows it).
+export const MODE = '.engine-access select[data-group="mode"]';
+
 // Start a session the way a user does: + on the folder opens a draft, the first message creates it.
 export async function startSession(page, dir, text, { mode } = {}) {
   dir = fs.realpathSync(dir);
   await addFolder(page, dir);
   await page.click(`.folder[data-dir="${dir}"] .folder-new`);
   await page.locator('.draft-intro').waitFor({ timeout: 5000 });
-  if (mode) await page.selectOption('#mode', mode);
+  if (mode) await page.selectOption(MODE, mode, { force: true });
   await page.fill('#input', text);
   await page.click('#send');
   // the draft shows as started at once (a stand-in), and turns into the real session once the server has it
@@ -353,10 +356,15 @@ export function eventStream(port, token, cmd) {
   st.of = (sid) => st.events.filter((e) => e.sid === sid);
   st.state = (sid) => st.of(sid).filter((e) => e.kind === 'state').pop()?.state;
   st.closed = (sid) => st.of(sid).some((e) => e.kind === 'closed');
-  st.results = (sid) => st.of(sid).filter((e) => e.kind === 'msg' && e.msg.type === 'result');
-  st.assistants = (sid) => st.of(sid).filter((e) => e.kind === 'msg' && e.msg.type === 'assistant' && !e.msg.parent_tool_use_id); // (not a subagent's)
-  st.lastText = (sid) => st.assistants(sid).flatMap((e) => e.msg.message.content.filter((x) => x.type === 'text').map((x) => x.text)).pop() || '';
-  st.claudeId = (sid) => st.of(sid).find((e) => e.kind === 'init')?.claudeSessionId;
+  const evs = (sid, pick) => st.of(sid).filter((e) => e.kind === 'ev' && !e.past && pick(e.ev));
+  st.results = (sid) => evs(sid, (ev) => ev.type === 'turn.end');
+  st.assistants = (sid) => evs(sid, (ev) => ev.type === 'item' && ev.kind === 'text' && ev.phase === 'end' && !ev.parent); // (not a subagent's)
+  st.lastText = (sid) => st.assistants(sid).pop()?.ev.text || '';
+  st.claudeId = (sid) => st.of(sid).find((e) => e.nativeSessionId)?.nativeSessionId;
+  // Requests to you (of one session, or of all), those settled, and a session's tool steps.
+  st.asks = (sid) => (sid ? st.of(sid) : st.events).filter((e) => e.kind === 'ev' && !e.past && e.ev.type === 'ask');
+  st.settled = (sid) => (sid ? st.of(sid) : st.events).filter((e) => e.kind === 'ev' && !e.past && e.ev.type === 'ask.done');
+  st.tools = (sid, pick = () => true) => evs(sid, (ev) => ev.type === 'item' && ev.kind === 'tool' && pick(ev));
   st.ask = async (sid, text) => {
     const n = st.results(sid).length;
     await cmd({ type: 'send', sid, text });

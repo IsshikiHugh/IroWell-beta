@@ -15,7 +15,7 @@ export default defineEngine({
     'turn.end': true,
 
     'runtime.install': no('Claude Code comes with IroWell: updating the server updates it'),
-    'account': todo('signing out is missing: `claude auth logout` does it'),
+    'account': true,
     'usage.limits': true,
     'usage.spend': true,
 
@@ -40,7 +40,7 @@ export default defineEngine({
     'notice': true,
 
     'ask.permission': true,
-    'ask.question': todo('an MCP server’s forms are missing: the SDK’s `onElicitation` asks for them'),
+    'ask.question': true,
 
     'context': true,
     'tasks': true,
