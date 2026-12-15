@@ -2,7 +2,7 @@
 // API rates, paging back, the estimate, the sync bar, what it draws before the answers come); hourly sampling; the
 // logo's turn. On synthetic history and transcripts. No model.
 import fs from 'node:fs';
-import { PORT, check, until, wait, startClient, openPage, endSuite, workDir, routeCmd } from '../lib.mjs';
+import { PORT, check, until, wait, startClient, newContext, openPage, endSuite, workDir, routeCmd } from '../lib.mjs';
 import { usageHistory, costTranscripts, soon } from './_qb.mjs';
 
 const { file: usageFile, fiveResets } = usageHistory(process.env.IRO_DIR);
@@ -341,7 +341,7 @@ check(await page.locator('#feed').isVisible(), 'Back returns to the session');
 { // the logo turns: once when the sidebar's name is clicked; and while the usage page has nothing to draw, large in
   // its middle and in the sidebar. Data that comes mid-turn waits for the turn to end: it never stops half way.
   // (on a page whose clock the test moves: a turn takes 4 s of it, and none of the test's)
-  const lctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  const lctx = await newContext(browser);
   await lctx.clock.install();
   const lp = await lctx.newPage();
   lp.on('pageerror', (e) => errors.push(e.message));

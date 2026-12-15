@@ -280,14 +280,21 @@ export async function startClient(port, { env = cleanEnv(), stdio = 'inherit', f
   return { client, ...(await clientApi(port)) };
 }
 
+// A browser context for pages of the client. Its fonts are answered here: a page's "load" waits for them, so on
+// a slow network every page.goto of a suite could run out of time.
+export async function newContext(browser, opts = {}) {
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 }, ...opts });
+  await ctx.route('https://fonts.googleapis.com/**', (route) => route.fulfill({ contentType: 'text/css', body: '' }));
+  return ctx;
+}
+
 // A browser with a page open on the client on `port`, once its connection is up (`connTimeout`). Errors
 // on the page go into `pageErrors`; those and the console's errors into `errors`. `dialog`: how its
 // dialogs are answered (answerDialogs).
 export async function openPage(port, { viewport = { width: 1400, height: 900 }, dialog = 'accept', clipboard = false, connTimeout = 10000 } = {}) {
   const { chromium } = await import('playwright-core');
   const browser = await chromium.launch({ executablePath: browserPath() });
-  const ctx = await browser.newContext({ locale: 'en-US', viewport, ...(clipboard ? { permissions: ['clipboard-read', 'clipboard-write'] } : {}) });
-  await ctx.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
+  const ctx = await newContext(browser, { locale: 'en-US', viewport, ...(clipboard ? { permissions: ['clipboard-read', 'clipboard-write'] } : {}) });
   const page = await ctx.newPage();
   const errors = [], pageErrors = [];
   page.on('pageerror', (e) => { errors.push(e.message); pageErrors.push(e.message); });

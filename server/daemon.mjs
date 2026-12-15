@@ -3076,10 +3076,11 @@ const usageOf = (engine = 'claude') => usages.get(engine) || (() => { throw new 
 // What every engine but Claude gives client.mjs in a dump, by engine.
 const others = async (give) => Object.fromEntries(await Promise.all([...usages].filter(([id]) => id !== 'claude').map(async ([id, u]) => [id, await give(u)])));
 // client.mjs collects these totals from every machine it connects to and keeps them all on the computer
-// it runs on (costDump), under each machine's id: a daemon only ever counts its own machine. Machines that share
-// a home (client/root.mjs) read the same transcripts, so they give one id, or their work would count once for each.
+// it runs on (costDump), under each machine's id: a daemon only ever counts its own machine. What Claude
+// and Codex keep in a home that machines share (client/root.mjs) each of them reads, so there the id is the home's, or that
+// work would count once for each.
 const SHARED_DIR = path.join(DIR, '..', '..');
-const MACHINE_FILE = path.join(path.basename(path.dirname(DIR)) === 'hosts' && fs.existsSync(path.join(SHARED_DIR, 'host')) ? SHARED_DIR : DIR, 'machine');
+const MACHINE_FILE = path.join(path.basename(path.dirname(DIR)) === 'hosts' && path.basename(SHARED_DIR) === '.iro-coding' ? SHARED_DIR : DIR, 'machine');
 let MACHINE = '';
 try { MACHINE = fs.readFileSync(MACHINE_FILE, 'utf8').trim(); } catch {}
 if (!MACHINE) { MACHINE = randomUUID(); try { fs.writeFileSync(MACHINE_FILE, MACHINE + '\n'); } catch {} }

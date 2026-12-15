@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
-import { REPO, PORT, browserPath, answerDialogs, onFail, outDir, check, until, fakeHost, startClient, workDir, seen, pageUrl } from '../lib.mjs';
+import { REPO, PORT, browserPath, newContext, answerDialogs, onFail, outDir, check, until, fakeHost, startClient, workDir, seen, pageUrl } from '../lib.mjs';
 
 export const RECONNECT = 'Reconnect to update';
 
@@ -66,7 +66,7 @@ exit 0
 
   const { chromium } = await import('playwright-core');
   const browser = await chromium.launch({ executablePath: browserPath() });
-  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const page = await (await newContext(browser)).newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await answerDialogs(page);
