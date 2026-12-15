@@ -29,7 +29,7 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 // `engines`: their declarations. The daemon's part:
 //   sessions, remote(), emit, partial, log       its table, the sessions still on a retiring daemon, its log and pages
 //   resetEvents(sid, seqs)                        takes events out of the log
-//   resolveDir, addFolder, closeShells, saveMedia, shownOf, workOf
+//   resolveDir, addFolder, saveMedia, shownOf, workOf
 //   instructions(), skills()                      what every conversation is told, IroWell's skills
 //   turnNotes(s)                                  [text] to go with a message (the user's changes to the progress list…)
 //   toolRan(s, item)                              what there is to say about a tool that ran ('' for nothing)
@@ -38,7 +38,7 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //                                                 itself —, or archived after it had ended)
 //   notesOf(text)                                 the notes of a report that IroWell sent as a message ([]: it is the user's)
 //   defaultsOf(engine)                            what its new sessions start with here (Settings): for one reopened that chose nothing
-export function createCore({ dir, hostName = '', engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, resetEvents, resolveDir, addFolder = () => {}, closeShells = () => {},
+export function createCore({ dir, hostName = '', engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, resetEvents, resolveDir, addFolder = () => {},
   saveMedia = () => ({}), shownOf = () => undefined, workOf = () => null, instructions = () => '', skills = () => [], turnNotes = () => [], toolRan = () => '', suggests = () => false,
   procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [], defaultsOf = () => null }) {
   const declared = new Map(engines.map((e) => [e.id, e]));
@@ -561,7 +561,6 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       const { s, engine, id } = known(args);
       if (s && !s.closed) await leave(s);
       else if (id) ended({ id: args.sid, engine, nativeSessionId: id, cwd: s?.cwd }, 'archived'); // (what it left running when it ended)
-      closeShells(args.sid);
       if (id) write(engine, id, { hidden: true });
       emit(args.sid, { kind: 'archived', engine, nativeSessionId: id });
     },

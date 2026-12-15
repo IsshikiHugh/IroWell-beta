@@ -23,8 +23,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button:disabled { opacity: .5; cursor: default; }
 /* Hover colours fade in as the rows' and cards' do (.12s): these changed at once beside ones that faded.
    The controls that show on hover come in as ⋯ does (.15s). */
-.folder-btn, .side-icon, .usage-card, .side-link, #shellBtn, #railBtn, .sb-act, .ctx-item, .ol-item, .conn-icon, .q-x, .run-stop { transition: color .12s, background-color .12s, border-color .12s; }
-.pg-x, .pr-x, .sh-x { transition: opacity .15s; }
+.folder-btn, .side-icon, .usage-card, .side-link, #railBtn, .sb-act, .ctx-item, .ol-item, .conn-icon, .q-x, .run-stop { transition: color .12s, background-color .12s, border-color .12s; }
+.pg-x, .pr-x { transition: opacity .15s; }
 textarea, input { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
 /* Every text field looks and focuses the same, from these rules (the Add folder path box is the model): a field
    only adds its own size and font. Never the browser's blue: focus puts the accent on the border, and selected
@@ -367,47 +367,10 @@ header .head-work .wt { color: var(--fg); }
 .head-sub .sb-stat:not([hidden])::before { content: "·"; margin-right: 8px; color: var(--faint); }
 .head-sub #sb-dir { flex: 0 1 auto; direction: rtl; text-align: left; } /* (its ellipsis at the start; the <bdi> keeps the path's own order) */
 
-/* ---------- shell: the session's terminals, a frosted panel dropped from under the header ---------- */
-/* The toggle sits in the header's bottom-right corner, a bare icon like the status line's controls. */
-#shellBtn, #railBtn { position: absolute; right: 6px; bottom: 4px; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
-            padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
-#shellBtn:hover, #shellBtn[aria-expanded="true"], #railBtn:hover, #railBtn[aria-expanded="true"] { color: var(--fg); background: var(--panel); }
-/* the rail's button (a narrow window: see #rail), in the top corner: in the gutter, as the shell's is in the bottom one */
-#railBtn { bottom: auto; top: 14px; }
-#shellBtn[hidden] { display: none; }
-/* Above the header's fade (z-index 5), square, translucent; xterm paints on it with a clear background.
-   Its accent is the page's, lightened for the dark glass. */
-#shell { --sh-fg: #ece6dc; --sh-dim: #a39c90; --sh-line: rgba(255, 255, 255, .08); --sh-accent: color-mix(in srgb, var(--accent) 70%, #fff);
-         position: absolute; left: 0; right: 0; top: 0; height: var(--sh-h, 60%); min-height: 120px; max-height: calc(100% - 48px); z-index: 6;
-         display: flex; flex-direction: column; background: rgba(16, 22, 36, .75); color: var(--sh-fg);
-         -webkit-backdrop-filter: blur(7px) saturate(1.15); backdrop-filter: blur(7px) saturate(1.15);
-         border-bottom: 1px solid var(--sh-line); box-shadow: 0 12px 28px rgba(40, 30, 20, .18); animation: sh-drop .2s cubic-bezier(.2, .8, .2, 1); }
-#shell[hidden] { display: none; }
-@keyframes sh-drop { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
-#shell.sh-lifting { animation: sh-lift .16s cubic-bezier(.4, 0, 1, 1) forwards; pointer-events: none; }
-@keyframes sh-lift { from { clip-path: inset(0); } to { clip-path: inset(0 0 100% 0); } }
-@media (prefers-reduced-motion: reduce) { #shell { animation: none; } }
-.sh-tabs { flex: none; display: flex; align-items: stretch; border-bottom: 1px solid var(--sh-line); overflow-x: auto; scrollbar-width: none; }
-.sh-tab { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 12px; border-right: 1px solid rgba(255, 255, 255, .06);
-          color: var(--sh-dim); font: 12px var(--mono); white-space: nowrap; cursor: default; user-select: none; outline: none; }
-.sh-tab:hover, .sh-tab:focus-visible { color: var(--sh-fg); }
-.sh-tab.on { color: var(--sh-fg); background: rgba(255, 255, 255, .09); box-shadow: inset 0 -2px 0 var(--sh-accent); }
-.sh-tab.exited .sh-name { opacity: .55; }
-.sh-tab input { width: 110px; height: 20px; padding: 0 6px; border: 1px solid var(--sh-accent); border-radius: 0; background: rgba(0, 0, 0, .25);
-                color: var(--sh-fg); font: 12px var(--mono); outline: none; }
-.sh-x, .sh-add { display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; }
-.sh-x { width: 24px; height: 24px; margin: -3px; opacity: 0; }
-.sh-tab:hover .sh-x, .sh-tab.on .sh-x { opacity: .55; }
-.sh-tab .sh-x:hover { opacity: 1; }
-.sh-add { align-self: center; width: 26px; height: 26px; color: var(--sh-dim); }
-.sh-add:hover { color: var(--sh-fg); background: var(--sh-line); }
-.sh-terms { flex: 1; min-height: 0; position: relative; }
-.sh-term { position: absolute; inset: 4px 4px 0 8px; }
-.sh-term[hidden] { display: none; }
-#shell .xterm, #shell .xterm-viewport, #shell .xterm-screen { background: transparent !important; }
-.sh-grip { flex: none; height: 12px; display: flex; align-items: center; justify-content: center; cursor: row-resize; touch-action: none; }
-.sh-grip::before { content: ""; width: 40px; height: 3px; background: rgba(255, 255, 255, .22); }
-body.sh-resizing { cursor: row-resize; user-select: none; }
+/* The rail's button (a narrow window: see #rail), a bare icon like the status line's controls, in the header's top-right corner. */
+#railBtn { position: absolute; right: 6px; top: 14px; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
+           padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+#railBtn:hover, #railBtn[aria-expanded="true"] { color: var(--fg); background: var(--panel); }
 .sb-sid { position: relative; display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12px; cursor: pointer; border-radius: 6px; padding: 1px 4px; margin-left: -4px; white-space: nowrap; flex: none; }
 .sb-sid:hover { color: var(--fg); background: var(--panel); }
 .sid-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }

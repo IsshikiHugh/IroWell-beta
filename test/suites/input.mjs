@@ -197,13 +197,13 @@ check(await page.evaluate(() => { const w = document.querySelector('.input-wrap'
     m.setKey('mode.cycle', 'Alt+KeyM');
     out.reset = m.resetKey('model.panel');
     out.after = m.keyOf('model.panel');
-    out.refused = [m.problem('shell.toggle', 'Ctrl+KeyR'), m.problem('model.next', 'Enter')];
+    out.refused = [m.problem('model.next', 'Enter')];
     localStorage.removeItem('iro-keybindings');
     return out;
   });
   check(k.loaded[0] === 'Alt+KeyM' && k.loaded[1] === 'Alt+KeyK' && !!k.label, `a stored key of the wrong shape is ignored (${JSON.stringify(k.loaded)})`);
   check(/Already used/.test(k.reset) && k.after === 'Alt+KeyJ', `Default is refused when another action has taken that key (${k.reset})`);
-  check(k.refused.every(Boolean), `keys the shell or the model panel need are refused (${JSON.stringify(k.refused)})`);
+  check(k.refused.every(Boolean), `keys the model panel needs are refused (${JSON.stringify(k.refused)})`);
 }
 
 // @ completion (the daemon lists the files): names, ./ and ../ paths, and a picked folder lists its entries

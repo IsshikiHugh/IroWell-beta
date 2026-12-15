@@ -3,9 +3,8 @@
 // and the KeyboardEvent.code of the key, e.g. 'Alt+KeyM': the code, not the character, so a
 // layout's dead keys and ⌥-symbols (⌥M is µ on a Mac) still match.
 
-// scope 'global' works anywhere outside the shell's terminal; 'model' only while the ⌥M panel is open.
+// scope 'global' works anywhere; 'model' only while the ⌥M panel is open.
 export const ACTIONS = [
-  { id: 'shell.toggle', scope: 'global', key: 'Ctrl+Backquote', desc: 'Show or hide the shell' },
   { id: 'model.panel', scope: 'global', key: 'Alt+KeyM', desc: 'Open the model and effort panel' },
   { id: 'mode.cycle', scope: 'global', key: 'Shift+Tab', desc: 'Cycle the permission mode' },
   { id: 'turn.interrupt', scope: 'global', key: 'Ctrl+KeyC', desc: 'Interrupt the running turn' },
@@ -73,7 +72,6 @@ export function problem(id, key) {
   const code = parts.pop();
   if (code === 'Escape' && !parts.length) return 'Esc is kept for closing dialogs';
   if (code === 'Enter' && !parts.length) return 'Enter is kept for sending and applying';
-  if (id === 'shell.toggle' && /^Ctrl\+(Key[A-Z]|BracketLeft|Backslash)$/.test(key)) return 'The shell needs that key (it would never reach it)';
   if (a.scope === 'global' && !parts.some((m) => m !== 'Shift') && !/^F\d+$/.test(code) && key !== 'Shift+Tab') {
     return `Add ${isMac ? '⌃, ⌥ or ⌘' : 'Ctrl or Alt'}: without one that key already does something`;
   }

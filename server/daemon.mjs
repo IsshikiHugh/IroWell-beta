@@ -230,7 +230,7 @@ const HOLD_MS = Number(process.env.IRO_HOLD_MS ?? 5000);
 const tell = (sid, p) => { if (p.op === 'engine' && p.engine === 'claude' && p.ev?.type === 'account') checkAuth(); partial(sid, p); };
 const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: () => remote, emit, partial: tell, log, holdMs: HOLD_MS, resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf, defaultsOf: (engine) => settings.engineDefaults?.[engine] || null,
   engines: [claudeEngine({ suggests: () => settings.suggest && subscribers.size > 0, limits: () => planWindows() }), codexEngine, ...(process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [])],
-  closeShells(sid) { for (const t of shellsOf(sid)) closeShell(t); }, resetEvents: (sid, seqs) => forgetEvents(seqs), workOf: (s) => workplace(s),
+  resetEvents: (sid, seqs) => forgetEvents(seqs), workOf: (s) => workplace(s),
   instructions: () => uiPrompt(), skills: () => skillList(),
   turnNotes: (s) => [progressNews(s.nativeSessionId).hookSpecificOutput?.additionalContext].filter(Boolean),
   toolRan: (s, e) => (e.tool === 'command' ? [{ tool_name: 'Bash', cwd: e.cwd || s.cwd, tool_input: { command: e.command } }] : e.tool === 'edit' ? e.files.map((f) => ({ tool_name: 'Write', cwd: s.cwd, tool_input: { file_path: f.path } })) : [])
@@ -1382,196 +1382,6 @@ function readForView(file) {
   return { path: file, size: st.size, text: buf.toString('utf8'), truncated: st.size > MAX_VIEW };
 }
 
-// ---- shells: plain terminals a session opens in its folder ----
-// Each runs your login shell in a pseudo-terminal made by python3 (on every macOS and Linux host; no
-// native module to build): stdin and stdout are the terminal, fd 3 takes "<cols> <rows>" resizes, and
-// the shell's pid comes first on stderr. It starts in the session's folder even when your startup files
-// cd elsewhere (a config.fish's `cd ~`): fish runs `cd` with -C, after its config and before the first
-// prompt; zsh and bash read your files through the small ones in SHELL_INIT, which cd last. Any other
-// shell is sent ` cd '<folder>'` once its first prompt is up, unless you have typed by then.
-// A shell outlives the page (a reload or another tab shows its recent output) but not the daemon:
-// when the daemon goes (an update included) python3 sees its stdin close and hangs the shell up.
-const PTY_PY = `
-import os, pty, sys, select, fcntl, termios, struct, signal
-cols, rows, home = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
-def size(fd, c, r): fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', r, c, 0, 0))
-pid, fd = pty.fork()
-if pid == 0:
-    size(0, cols, rows)
-    sh = os.environ.get('SHELL') or '/bin/sh'
-    name, init, args = os.path.basename(sh), os.environ.pop('IRO_SHELL_INIT', ''), [sh, '-l']
-    if name == 'fish':
-        args = [sh, '-l', '-C', "cd '%s'" % home.replace('\\\\', '\\\\\\\\').replace("'", "\\\\'")]
-    elif name == 'zsh' and init:
-        os.environ.update(IRO_ZDOTDIR=os.environ.get('ZDOTDIR') or os.environ.get('HOME', ''), ZDOTDIR=init + '/zsh', IRO_CD=home)
-    elif name == 'bash' and init:
-        os.environ['IRO_CD'] = home
-        args = [sh, '--rcfile', init + '/bashrc', '-i']
-    os.execvp(sh, args)
-sys.stderr.write('pid %d\\n' % pid); sys.stderr.flush()
-def put(f, b):
-    while b: b = b[os.write(f, b):]
-watch, ctl = [0, fd, 3], b''
-while True:
-    try: ready = select.select(watch, [], [])[0]
-    except InterruptedError: continue
-    if fd in ready:
-        try: b = os.read(fd, 65536)
-        except OSError: b = b''
-        if not b: break
-        put(1, b)
-    if 0 in ready:
-        b = os.read(0, 65536)
-        if not b:
-            os.kill(pid, signal.SIGHUP); break
-        put(fd, b)
-    if 3 in ready:
-        b = os.read(3, 4096)
-        if not b: watch.remove(3)
-        ctl += b
-        while b'\\n' in ctl:
-            l, ctl = ctl.split(b'\\n', 1)
-            try:
-                c, r = map(int, l.split()); size(fd, c, r)
-            except ValueError: pass
-try: st = os.waitpid(pid, 0)[1]
-except ChildProcessError: st = 0
-sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
-`;
-const SHELL_INIT = path.join(DIR, 'shell-init');
-// zsh: ZDOTDIR points here; each file reads yours (from your ZDOTDIR, kept in IRO_ZDOTDIR), the last one cds.
-const zshStage = (f) => `IRO_WRAP=$ZDOTDIR\nZDOTDIR=$IRO_ZDOTDIR\n[[ -f $ZDOTDIR/${f} ]] && source $ZDOTDIR/${f}\nIRO_ZDOTDIR=$ZDOTDIR\nZDOTDIR=$IRO_WRAP\n`;
-const SHELL_INIT_FILES = {
-  'zsh/.zshenv': zshStage('.zshenv'),
-  'zsh/.zprofile': zshStage('.zprofile'),
-  'zsh/.zshrc': zshStage('.zshrc'),
-  'zsh/.zlogin': 'ZDOTDIR=$IRO_ZDOTDIR\n[[ -f $ZDOTDIR/.zlogin ]] && source $ZDOTDIR/.zlogin\nunset IRO_WRAP IRO_ZDOTDIR\n[[ -n $IRO_CD ]] && builtin cd -- $IRO_CD\nunset IRO_CD\n',
-  // bash: an interactive shell's rcfile that reads what a login shell would, then cds.
-  bashrc: '[ -f /etc/profile ] && . /etc/profile\n'
-    + 'if [ -f ~/.bash_profile ]; then . ~/.bash_profile; elif [ -f ~/.bash_login ]; then . ~/.bash_login; elif [ -f ~/.profile ]; then . ~/.profile; elif [ -f ~/.bashrc ]; then . ~/.bashrc; fi\n'
-    + '[ -n "$IRO_CD" ] && builtin cd -- "$IRO_CD"\nunset IRO_CD\n',
-};
-function shellInit() {
-  try {
-    for (const [f, text] of Object.entries(SHELL_INIT_FILES)) {
-      const p = path.join(SHELL_INIT, f);
-      if (fs.existsSync(p) && fs.readFileSync(p, 'utf8') === text) continue;
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, text);
-    }
-    return SHELL_INIT;
-  } catch (e) {
-    log('shell init files', e.message);
-    return '';
-  }
-}
-const SHELL_KEEP = 200_000; // characters of recent output a (re)opened tab is shown
-// Bytes waiting to go out to a page past which a shell's output waits until they have gone (a `yes` would
-// fill the daemon's memory, and what Ctrl-C prints would queue behind it).
-const SHELL_HIGH = 1 << 20;
-const shells = new Map(); // tid -> { tid, sid, name, proc, buf, total, out, timer, exited, paused }
-const shellView = (t) => ({ tid: t.tid, name: t.name, exited: t.exited ?? null });
-const shellsOf = (sid) => [...shells.values()].filter((t) => t.sid === sid);
-const sendShells = (sid) => partial(sid, { op: 'shells', shells: shellsOf(sid).map(shellView) });
-function shellOf(sid, tid) {
-  const t = shells.get(tid);
-  if (!t || t.sid !== sid) throw new Error('No such shell');
-  return t;
-}
-// Output reaches the page in small batches; `at` (characters so far) lets a tab that just read the
-// recent output skip what that read already had.
-function shellOut(t, d) {
-  if (!t.settled) { clearTimeout(t.quiet); t.quiet = setTimeout(() => homeIn(t), 300); } // the first prompt is up when output pauses
-  // (cut back only once it is half as long again: not a SHELL_KEEP copy for every chunk)
-  t.buf += d;
-  if (t.buf.length > SHELL_KEEP * 1.5) t.buf = t.buf.slice(-SHELL_KEEP);
-  t.total += d.length;
-  t.out += d;
-  t.timer ??= setTimeout(() => {
-    partial(t.sid, { op: 'shell', tid: t.tid, data: t.out, at: t.total });
-    t.out = '';
-    t.timer = null;
-    shellHold(t);
-  }, 8);
-}
-// The shell's output waits while a page's connection has more than SHELL_HIGH to send, until it has sent
-// it or gone. One 'drain'/'close' pair per connection resumes every shell waiting on it.
-const shellsHeld = new Map(); // connection -> the shells paused until it drains
-function shellHold(t) {
-  const full = !t.paused && [...subscribers].find((c) => c.writableLength > SHELL_HIGH);
-  if (!full) return;
-  t.paused = true;
-  t.proc.stdout.pause();
-  let held = shellsHeld.get(full);
-  if (!held) {
-    shellsHeld.set(full, held = new Set());
-    const go = () => {
-      full.off('drain', go).off('close', go);
-      shellsHeld.delete(full);
-      for (const x of held) { x.paused = false; x.proc.stdout.resume(); }
-      for (const x of held) shellHold(x); // (another page still behind)
-    };
-    full.on('drain', go).on('close', go);
-  }
-  held.add(t);
-}
-function openShell(sid, cwd, cols, rows) {
-  const base = path.basename(process.env.SHELL || 'sh');
-  // The lowest number no open tab has (`zsh`, `zsh 2` …): after the first closes, the next is `zsh` again, not a
-  // second `zsh 2`.
-  const taken = new Set(shellsOf(sid).map((x) => x.name));
-  let n = 1;
-  while (taken.has(n > 1 ? `${base} ${n}` : base)) n++;
-  const t = { tid: randomUUID().slice(0, 8), sid, name: n > 1 ? `${base} ${n}` : base, buf: '', total: 0, out: '', timer: null, exited: null };
-  const size = (v, d) => String(Math.max(2, Math.min(1000, Math.floor(Number(v)) || d)));
-  const home = fs.realpathSync(cwd);
-  t.proc = spawn('python3', ['-c', PTY_PY, size(cols, 80), size(rows, 24), home], {
-    cwd, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-    env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'IroWell', IRO_SHELL_INIT: shellInit() },
-  });
-  t.settled = ['fish', 'zsh', 'bash'].includes(base); // these start there themselves (above)
-  t.proc.stdout.setEncoding('utf8');
-  t.proc.stdout.on('data', (d) => shellOut(t, d));
-  t.proc.stderr.setEncoding('utf8');
-  t.proc.stderr.on('data', (d) => {
-    const m = t.pid == null && /^pid (\d+)\n/.exec(d);
-    if (m) { t.pid = Number(m[1]); d = d.slice(m[0].length); }
-    if (d.trim()) log(`[shell ${t.tid}] ${d.trimEnd()}`);
-  });
-  t.dir = cwd;
-  setTimeout(() => homeIn(t), 5000); // (a shell that has printed nothing by then)
-  for (const s of [t.proc.stdin, t.proc.stdio[3]]) s.on('error', () => {}); // it has exited
-  const ended = (code, why) => {
-    if (t.exited != null) return;
-    t.exited = code;
-    shellOut(t, `\r\n\x1b[2m[${why}]\x1b[0m\r\n`);
-    sendShells(t.sid); // (not `sid`: a reattach moves the shell to its new row)
-  };
-  t.proc.on('error', (e) => ended(-1, e.code === 'ENOENT' ? 'a shell needs python3 on this host' : e.message));
-  t.proc.on('exit', (code, sig) => ended(code ?? -1, `exited${code ? ` with ${code}` : sig ? ` (${sig})` : ''}`));
-  shells.set(t.tid, t);
-  sendShells(sid);
-  return t;
-}
-// The folder a process is in: /proc on Linux, lsof on a Mac.
-function cwdOf(pid) {
-  if (fs.existsSync(`/proc/${pid}/cwd`)) return Promise.resolve(fs.promises.realpath(`/proc/${pid}/cwd`).catch(() => null));
-  return new Promise((done) => execFile('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { timeout: 3000 }, (e, out) => done(e ? null : /^n(.*)$/m.exec(out)?.[1] ?? null)));
-}
-async function homeIn(t) {
-  if (t.settled) return;
-  t.settled = true;
-  clearTimeout(t.quiet);
-  if (t.typed || t.exited != null || t.pid == null) return;
-  const [now, want] = await Promise.all([cwdOf(t.pid), fs.promises.realpath(t.dir).catch(() => t.dir)]);
-  if (now && now !== want && !want.includes("'") && !t.typed && t.exited == null) t.proc.stdin.write(` cd '${want}'\r`);
-}
-function closeShell(t) {
-  shells.delete(t.tid);
-  if (t.exited == null) { t.proc.stdin.end(); t.proc.kill('SIGHUP'); }
-  sendShells(t.sid);
-}
-
 // ---- client commands ----
 // A command with an `id` is a request: its return value (or thrown error) is sent back as a reply.
 // ---- what the work would cost at API rates, read off the transcripts on this machine
@@ -1623,31 +1433,6 @@ try { MACHINE = fs.readFileSync(MACHINE_FILE, 'utf8').trim(); } catch {}
 if (!MACHINE) { MACHINE = randomUUID(); try { fs.writeFileSync(MACHINE_FILE, MACHINE + '\n'); } catch {} }
 
 const handlers = {
-  // Shells: listed per session; opened in its folder; their recent output read back on (re)open.
-  shellList(c, { sid }) { return shellsOf(sid).map(shellView); },
-  // Whether a shell here runs something (a training run, say): an update ends this daemon's shells, and the page
-  // asks before it does. { busy }
-  shellBusy() { return { busy: shellJobs() }; },
-  shellOpen(c, { sid, cwd, cols, rows }) {
-    const dir = resolveDir(sessions.get(sid)?.cwd || cwd);
-    if (!sid || !dir) throw new Error('No folder to open a shell in');
-    return shellView(openShell(sid, dir, cols, rows));
-  },
-  shellRead(c, { sid, tid }) { const t = shellOf(sid, tid); return { data: t.buf.slice(-SHELL_KEEP), at: t.total }; },
-  shellInput(c, { sid, tid, data }) {
-    const t = shellOf(sid, tid);
-    if (t.exited == null && typeof data === 'string') { t.typed = true; t.proc.stdin.write(data); }
-  },
-  shellResize(c, { sid, tid, cols, rows }) {
-    const t = shellOf(sid, tid);
-    if (t.exited == null && cols > 0 && rows > 0) t.proc.stdio[3].write(`${Math.floor(cols)} ${Math.floor(rows)}\n`);
-  },
-  shellRename(c, { sid, tid, name }) {
-    const t = shellOf(sid, tid);
-    const v = String(name || '').trim().slice(0, 60);
-    if (v) { t.name = v; sendShells(sid); }
-  },
-  shellClose(c, { sid, tid }) { closeShell(shellOf(sid, tid)); },
   // client.mjs's heartbeat: a connection that stops answering is dropped and made again (any reply
   // does; a daemon from before this answers "doesn't know").
   ping() { return null; },
@@ -1853,13 +1638,6 @@ const handlers = {
     await Promise.all(own.map(sid => handlers.close(c, { sid })));
     await Promise.all(theirs.map(async sid => { const r = await remote.get(sid).link.request({ type: 'close', sid }); if (r.error) throw new Error(r.error); }));
     changeFolders((all) => all.filter((d) => d !== p));
-    for (const t of [...shells.values()]) if (t.dir === p) closeShell(t); // its shells too (as archive closes a row's), of every row there
-    // The shells of a row on the previous daemon live there (in the row's folder): they are closed there.
-    for (const [sid, r] of there) {
-      r.link.request({ type: 'shellList', sid }).then((m) => {
-        for (const t of m.data || []) r.link.request({ type: 'shellClose', sid, tid: t.tid });
-      });
-    }
     return { folders };
   },
   // Subdirectories of a directory, for the folder picker.
@@ -2857,7 +2635,7 @@ function onClient(c) {
   whenReady.then(() => serve(c)); // (unread data waits in the socket meanwhile)
 }
 // A client that has taken nothing of what waits for it for STALL_MS is gone (a laptop asleep behind an ssh
-// that hasn't noticed yet): it is dropped, so its backlog doesn't grow in memory and hold up the shells.
+// that hasn't noticed yet): it is dropped, so its backlog doesn't grow in memory.
 // A live one reconnects and syncs. Only no progress at all counts, so a slow link is never cut.
 const STALL_MS = Number(process.env.IRO_STALL_MS) || 60_000;
 setInterval(() => {
@@ -2967,37 +2745,12 @@ handlers.shutdown = () => {
 
 // An unused daemon exits after IRO_IDLE_HOURS (72 by default; 0 = never). Unused means no client
 // attached and nothing going on: no turn, question waiting for approval, queued message, background
-// task or process, btw answer, or job in a shell.
+// task or process, or btw answer.
 const IDLE_MS = Number(process.env.IRO_IDLE_HOURS ?? 72) * 3600e3;
 let lastActive = Date.now();
-// Whether a shell runs something (a training run started there): its shell process has a child, which one
-// at its prompt has not. What a prompt keeps running beside the shell doesn't count: powerlevel10k's
-// gitstatusd, and the shell's own workers (zsh-async, say, a zsh under the zsh). Asked of /proc on Linux,
-// else of pgrep (a Mac); only when nothing else is going on.
-const PROMPT_HELPER = /^-?(gitstatusd.*|zsh|bash|fish|sh|dash)$/;
-function shellJobs() {
-  const pids = [...shells.values()].filter((t) => t.exited == null && t.pid != null).map((t) => t.pid);
-  if (!pids.length) return false;
-  const job = (name) => !PROMPT_HELPER.test(path.basename(name.trim()));
-  // Something in the terminal's foreground that isn't the shell (its process group is not the shell's): a job,
-  // whatever runs it (`bash train.sh` is a bash under the shell, as a prompt's worker is).
-  const ahead = ({ pgrp, tpgid }) => tpgid > 0 && tpgid !== pgrp;
-  if (HAS_PROC) {
-    if (pids.some((p) => { const st = procStat(p); return st && ahead(st); })) return true;
-    const shellPids = new Set(pids);
-    const comm = (d) => { try { return fs.readFileSync(`/proc/${d}/comm`, 'utf8'); } catch { return ''; } };
-    try { return fs.readdirSync('/proc').some((d) => /^\d+$/.test(d) && shellPids.has(procStat(d)?.ppid) && job(comm(d))); } catch { return false; }
-  }
-  try {
-    const fg = execFileSync('ps', ['-o', 'pgid=,tpgid=', '-p', pids.join(',')], { encoding: 'utf8', timeout: 3000 });
-    if (fg.split('\n').some((l) => { const [pgrp, tpgid] = l.trim().split(/\s+/).map(Number); return ahead({ pgrp, tpgid }); })) return true;
-  } catch {}
-  // (`pgrep -l`: "pid name" a line; it exits 1 for none)
-  try { return execFileSync('pgrep', ['-l', '-P', pids.join(',')], { encoding: 'utf8', timeout: 3000 }).split('\n').some((l) => l.trim() && job(l.trim().replace(/^\d+\s+/, ''))); } catch { return false; }
-}
 function idleCheck() {
   if (exiting) return;
-  if (clients.size || links.size || retiring || moving.size || btwBusy() || liveOwn().some(busy) || shellJobs()) { lastActive = Date.now(); return; }
+  if (clients.size || links.size || retiring || moving.size || btwBusy() || liveOwn().some(busy)) { lastActive = Date.now(); return; }
   if (Date.now() - lastActive >= IDLE_MS) stopDaemon(`idle for ${+(IDLE_MS / 3600e3).toFixed(3)} h`);
 }
 if (IDLE_MS > 0) setInterval(idleCheck, Math.max(1000, Math.min(10 * 60e3, IDLE_MS / 4)));
@@ -3037,8 +2790,8 @@ function compactEvents() {
     else stub.set(sid, x.state); // again for one trimmed before: what came in since goes too
   }
   // A row that goes takes its session with it, once its CLI has ended (until then a resume waits on its
-  // `done`; the end is an event of that row, so a later pass gets here again). Its shells were moved to the
-  // row of the reattach, or closed by the archive. A command for its sid then finds no such session.
+  // `done`; the end is an event of that row, so a later pass gets here again). A command for its sid then finds no
+  // such session.
   for (const sid of drop) if (sessions.get(sid)?.state === 'ended') sessions.delete(sid);
   if (!drop.size && !stub.size) return;
   const removed = [], replaced = [];

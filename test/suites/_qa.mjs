@@ -1,4 +1,4 @@
-// What the suites split from the old quick suite's part A share (basics, render, input, files, sidebar, shell).
+// What the suites split from the old quick suite's part A share (basics, render, input, files, sidebar).
 import { PORT, startClient, openPage, workDir, addFolder, check, expectSoon } from '../lib.mjs';
 
 // A project folder: a Python file, src/notes.md, and a .claude/settings.local.json that starts Claude here in plan

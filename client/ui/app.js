@@ -12,7 +12,6 @@ import { createTodo } from './todo.js';
 import { createWidgets } from './widgets.js';
 import { createPluginsPage } from './plugins.js';
 import { openPicker, closePicker, pickerOpen } from './picker.js';
-import { createShell, isShellToggle } from './shell.js';
 import { showLayer, hideLayer, isLayer, placeNear, dragEdge } from './layer.js';
 import { ask, tell } from './dialog.js';
 import { holdToRun, holding } from './hold.js';
@@ -133,13 +132,6 @@ async function call(type, body = {}, { quiet = false, failed } = {}) { // (faile
   return out.data ?? null;
 }
 
-// The open session's shells (the panel under the header); a draft has none until it starts.
-const shell = createShell({
-  post,
-  session: () => { const s = sessions[current]; return s && !s.draft ? { sid: current, cwd: s.cwd } : null; },
-  onHide: () => $('input').focus(),
-});
-const inShell = (ev) => !!ev.target?.closest?.('#shell'); // the terminal has the keys
 // The open session's progress list, at the foot of the rail once the session has started one.
 // (the anchors make room for it, unless you scrolled them to look further up: then they stay there)
 // (a session's own id: its engine's id for it)
@@ -243,7 +235,7 @@ function onStream(d) {
     sessions = Object.fromEntries(Object.entries(sessions).filter(([, s]) => s.draft && !s.pending?.sid));
     lastSeq = 0; current = keep; syncedAt = Date.now(); seenEnds = {}; btwTexts.clear(); replaying = true;
     connected = false; // until the status after the log: as it comes up, folders, limits and settings load again
-    renderList(); renderFeed(); shell.reset();
+    renderList(); renderFeed();
     // Nothing open to come back to (a fresh page, a client restart): the plan usage page, not whichever
     // session the history happens to list first.
     if (!keep && !restoreSid && !restoreId && $('usageView').hidden) showUsagePage({ quiet: true });
@@ -285,7 +277,6 @@ function onStream(d) {
     else if (d.op === 'settings') gotSettings(d.settings);
     else if (d.op === 'btw' || d.op === 'btw-done') btwPartial(d);
     else if (d.op === 'engine') engineSaid(d);
-    else if (d.op === 'shell' || d.op === 'shells') shell.onPartial(d);
     else if (d.op === 'progress') progress.onPartial(d);
     else if (d.op === 'todo') todo.onPartial(d);
     else if (d.op === 'cleared' || d.op === 'branched') queuedRan(d);
@@ -376,14 +367,7 @@ function setConn(up, text, error, t = {}) {
     b.title = install ? 'Install IroWell (this client’s server code and the newest Claude Code) on the host'
       : t.retry ? 'Try the update again. Running sessions move over as they go idle.'
       : `${t.stale || 'A new version is ready.'} Running sessions move over as they go idle.`;
-    b.onclick = async () => {
-      // (the switch ends the shells of the built-in terminal, with what runs in them: said first)
-      if (!install && !t.retry) {
-        const r = await call('shellBusy', {}, { quiet: true });
-        if (r?.busy && !await ask(null, { ok: 'Update, ending what runs in the shell' })) return; // (a confirmation is its button alone)
-      }
-      call('deploy');
-    };
+    b.onclick = () => call('deploy');
     c.append(b);
   } else if (t.target && !up && !t.stopped) {
     // Being connected again (after a drop, or an attempt that hangs): now, instead of waiting for the next try.
@@ -445,7 +429,7 @@ function forgetServer() {
   clearComposer();
   progress.reset();
   todo.reset();
-  renderList(); renderFeed(); shell.reset();
+  renderList(); renderFeed();
 }
 
 function apply(e) {
@@ -1231,7 +1215,7 @@ function select(sid) {
   fitInput(); updateGhost();
   renderList();
   opened(sid);
-  if (!shell.isOpen()) $('input').focus();
+  $('input').focus();
 }
 // `sid` is the open session now (picked, or the session a stand-in or a detached copy became): what
 // belongs to the open session follows it.
@@ -1241,7 +1225,6 @@ function opened(sid) {
   renderFeed();
   refreshBtwList();
   if (!sessions[sid]?.draft) { pollStats(); loadActivity(sid); }
-  shell.render();
 }
 
 // A session remembered from before a daemon restart has no events here: show its earlier
@@ -1263,7 +1246,6 @@ async function loadTranscript(sid) {
 
 function renderControls() {
   const s = sessions[current];
-  shell.render(); // its button shows once the session has started
   const live = connected && (s?.draft || alive(s));
   // A detached session still takes input: sending reattaches it first.
   const detached = !!s && !s.draft && !alive(s);
@@ -1907,8 +1889,6 @@ document.addEventListener('keyup', (ev) => keysDown.delete(ev.code), true);
 window.addEventListener('blur', () => keysDown.clear());
 
 document.addEventListener('keydown', (ev) => {
-  if (isShellToggle(ev)) { ev.preventDefault(); ev.stopPropagation(); shell.toggle(); return; }
-  if (inShell(ev)) return; // ⇧Tab, ⌥M and the rest belong to the shell there
   if (floating?.key && !matches('model.panel', ev)) {
     const again = !ev.repeat && keysDown.has(ev.code);
     keysDown.add(ev.code);
@@ -3605,8 +3585,8 @@ function closeModal() {
   $('modal').remove();
   const from = modalFrom;
   modalFrom = null;
-  // (a field the keys were in: btw's follow-up, a shell, a page's editor; a link or button in the conversation gives them to the input, as before)
-  const field = from?.isConnected && !from.disabled && from.offsetParent && (from.matches('input, textarea, [contenteditable]:not([contenteditable="false"])') || from.closest('#shell, #btw'));
+  // (a field the keys were in: btw's follow-up, a page's editor; a link or button in the conversation gives them to the input, as before)
+  const field = from?.isConnected && !from.disabled && from.offsetParent && (from.matches('input, textarea, [contenteditable]:not([contenteditable="false"])') || from.closest('#btw'));
   if (field) from.focus({ preventScroll: true }); else $('input').focus();
 }
 // Closes the dialog the way its user does: after its way out, if it has one (closed at once otherwise).
@@ -3775,7 +3755,7 @@ $('feed').addEventListener('contextmenu', (ev) => {
 });
 // > with text selected in the conversation quotes it (outside the text fields, where it types).
 document.addEventListener('keydown', (ev) => {
-  if (ev.key !== '>' || ev.ctrlKey || ev.altKey || ev.metaKey || imeKey(ev) || ev.defaultPrevented || inShell(ev)) return;
+  if (ev.key !== '>' || ev.ctrlKey || ev.altKey || ev.metaKey || imeKey(ev) || ev.defaultPrevented) return;
   const t = ev.target;
   if (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || $('modal')) return;
   const picked = feedSelection();
@@ -3986,7 +3966,6 @@ window.addEventListener('keydown', (ev) => {
 
 // The key hints in the buttons' tooltips follow the shortcuts.
 function keyHints() {
-  $('shellBtn').title = `Shell (${label('shell.toggle')})`;
   $('modelBtn').title = `Model and effort (${label('model.panel')})`;
   $('stop').title = `Interrupt (${label('turn.interrupt')})`;
 }
@@ -5027,13 +5006,13 @@ input.addEventListener('keydown', (ev) => {
 // Esc outside the popup closes a dialog. It does not interrupt the turn: Ctrl+C does that.
 // Not the Esc that cancels an input method's candidates.
 document.addEventListener('keydown', (ev) => {
-  if (ev.key !== 'Escape' || imeKey(ev) || ev.defaultPrevented || inShell(ev)) return;
+  if (ev.key !== 'Escape' || imeKey(ev) || ev.defaultPrevented) return;
   if ($('modal')) leaveModal();
 });
 // Ctrl+C (by default; ui/keys.js) stops the running turn (the terminal's interrupt key). Only
 // the Ctrl key: ⌘C still copies on a Mac, and elsewhere a Ctrl+C with text selected is left to copy it.
 document.addEventListener('keydown', (ev) => {
-  if (!matches('turn.interrupt', ev) || ev.defaultPrevented || inShell(ev) || covered()) return;
+  if (!matches('turn.interrupt', ev) || ev.defaultPrevented || covered()) return;
   const f = document.activeElement;
   const picked = String(window.getSelection() || '') || (f && 'selectionStart' in f && f.selectionStart !== f.selectionEnd);
   if (picked && keyOf('turn.interrupt') === 'Ctrl+KeyC' && !/Mac/.test(navigator.platform)) return;
@@ -5042,9 +5021,9 @@ document.addEventListener('keydown', (ev) => {
   $('stop').click();
 });
 // '/' outside any text field jumps to the input, as on Google: the cursor goes to the end and the
-// '/' itself is not typed. Inside a field, a dialog or the shell it types as usual.
+// '/' itself is not typed. Inside a field or a dialog it types as usual.
 document.addEventListener('keydown', (ev) => {
-  if (ev.key !== '/' || ev.ctrlKey || ev.altKey || ev.metaKey || imeKey(ev) || ev.defaultPrevented || inShell(ev)) return;
+  if (ev.key !== '/' || ev.ctrlKey || ev.altKey || ev.metaKey || imeKey(ev) || ev.defaultPrevented) return;
   const t = ev.target;
   if (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
   if ($('modal') || floating || input.disabled || !input.offsetParent) return;
