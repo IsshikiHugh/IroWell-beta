@@ -111,15 +111,16 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   }
   let gotLimits = null; // where the limits an engine reports by itself go (engineUsage, ../usage.mjs)
   const can = (id, feature) => !api(id).missing(feature);
-  // The engines a process may belong to: those that have background tasks and run or ran conversations here (looked at
-  // again every few seconds: a scan asks for each process).
-  let askedAt = 0, askable = [];
+  // The engines a process may belong to: those that have background tasks and run or ran conversations here. One that
+  // runs counts at once (a scan on Linux keeps what it was told of a process); whether one ran here is looked at again
+  // every few seconds (a scan asks for each process).
+  let askedAt = 0, ran = new Set();
   const owners = () => {
     if (Date.now() - askedAt > 5000) {
       askedAt = Date.now();
-      askable = [...declared.values()].filter((e) => e.supports.tasks === true && (running.has(e.id) || fs.existsSync(path.join(dir, 'sessions', e.id)))).map((e) => e.id);
+      ran = new Set([...declared.keys()].filter((id) => fs.existsSync(path.join(dir, 'sessions', id))));
     }
-    return askable;
+    return [...declared.values()].filter((e) => e.supports.tasks === true && (running.has(e.id) || ran.has(e.id))).map((e) => e.id);
   };
 
   // ---- what an engine reports ----
