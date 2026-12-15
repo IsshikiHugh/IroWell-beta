@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { accountKey } from '../../server/usage.mjs';
 import { PORT, REPO, addFolder, check, command, daemonAsk, endSuite, eventStream, outDir, startSuite, until, wait, routeCmd } from '../lib.mjs';
-import { usageHistory, costTranscripts, soon } from './_qb.mjs';
+import { usageHistory, costTranscripts, soon, FAKE_CLAUDE_ACCOUNT } from './_qb.mjs';
 
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'usage-eng-'));
 const DIR = process.env.IRO_DIR, now = Date.now();
@@ -19,7 +19,7 @@ fs.writeFileSync(path.join(DIR, `usage-codex-${accountKey('codex fixture@example
 fs.writeFileSync(path.join(DIR, `usage-fake-a-${accountKey('fake-a test@example.com')}.jsonl`), lower(10));
 // Codex: the level it reports (above what is on file: within a window a level only rises, for every engine), and its
 // records: an answer an hour for a day, priced, and one by a model with no price.
-const codexFive = last.five.pct - 3;
+const codexFive = last.five.pct + 3; // (above Claude's: below it, early in a 5-hour window it would be under 0)
 Object.assign(process.env, { IRO_NO_USAGE_SYNC: '1', IRO_TEST_CODEX_BIN: path.join(REPO, 'test/fixtures/codex-app-server.mjs'), IRO_TEST_CODEX_STATE: path.join(work, 'native'), CODEX_HOME: path.join(work, 'codex-home'),
   IRO_TEST_CODEX_LIMITS: JSON.stringify({ primary: { usedPercent: codexFive, windowDurationMins: 300, resetsAt: sec(last.five.resets) }, secondary: { usedPercent: last.week.pct + 1, windowDurationMins: 10080, resetsAt: sec(last.week.resets) } }),
   IRO_TEST_ENGINES: path.join(REPO, 'test/fixtures/fake-engines.mjs'), IRO_FAKE_ENGINES: 'fake-a,fake-b' });
@@ -84,7 +84,7 @@ for (const [engine, want] of [['claude', `${last.five.pct}% ${last.week.pct}%`],
   const rows = await ask('usageCost', { engine: 'codex' }), sum = (i) => rows.reduce((a, r) => a + r[i], 0);
   // (and the turn of the conversation above, by the fixture's model, which has no price: 40000 in, 30000 of it cached, 2000 out)
   check(rows.length >= 24 && Math.abs(sum(1) - 24 * 0.23) < 1e-9 && sum(2) === 25 * 50000 + 10000 && sum(3) === 25 * 50000 + 30000 && sum(4) === 25 * 10000 + 2000 && sum(5) === 110000 + 42000, `Codex's answers add up as Claude's do, the tokens with no price apart (${[1, 2, 3, 4, 5].map(sum)})`);
-  check((await ask('usageCost', { engine: 'fake-a' })).length === 1 && !(await ask('usageCost', { engine: 'fake-b' })).length && (await ask('usageCost')).every((r) => r.length === 6), 'and so do the engines of the contract');
+  check((await ask('usageCost', { engine: 'fake-a' })).length === 1 && !(await ask('usageCost', { engine: 'fake-b' })).length && (await ask('usageCost', { engine: 'claude' })).every((r) => r.length === 6), 'and so do the engines of the contract');
 }
 // What an engine can't give is said where it would be.
 await tab('Fake B').click();
@@ -135,10 +135,10 @@ check(['claude', 'codex', 'fake-a'].every((e) => dialogs[e].limits[0] === '5-hou
 // ---- samples are taken, kept and merged the same way, each engine's and account's apart ----
 {
   const dump = (await daemonAsk(DIR, { type: 'usageDump' })).data;
-  check(dump.engines.codex.account === accountKey('codex fixture@example.invalid') && dump.engines.codex.samples.length === past.length && dump.engines['fake-a'].samples.length === past.length && !('claude' in dump.engines), 'a daemon hands over each engine\'s samples with whose they are');
+  check(dump.engines.codex.account === accountKey('codex fixture@example.invalid') && dump.engines.codex.samples.length === past.length && dump.engines['fake-a'].samples.length === past.length && dump.engines.claude?.account === accountKey(FAKE_CLAUDE_ACCOUNT) && dump.engines.claude.samples.length === past.length, 'a daemon hands over each engine\'s samples with whose they are');
   const at = Math.ceil((now - 5 * 86400e3) / 1800e3) * 1800e3, sample = { t: at, five: null, week: { pct: 3, resets: last.week.resets } };
   const r = await daemonAsk(DIR, { type: 'usageMerge', engine: 'codex', account: dump.engines.codex.account, samples: [sample] }), other = await daemonAsk(DIR, { type: 'usageMerge', engine: 'codex', account: 'someone-else', samples: [sample] });
-  check(r.data?.added === 1 && other.error && (await ask('usageHistory', { engine: 'codex', days: 35 })).some((x) => x.t === at) && !(await ask('usageHistory', { days: 35 })).some((x) => x.t === at), 'and takes in what another machine of that account has, for that engine only');
+  check(r.data?.added === 1 && other.error && (await ask('usageHistory', { engine: 'codex', days: 35 })).some((x) => x.t === at) && !(await ask('usageHistory', { engine: 'claude', days: 35 })).some((x) => x.t === at), 'and takes in what another machine of that account has, for that engine only');
 }
 await T.close?.();
 await endSuite({ browser, client, errors });

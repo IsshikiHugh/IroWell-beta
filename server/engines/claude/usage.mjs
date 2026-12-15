@@ -14,6 +14,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import os from 'node:os';
 
 export const PRICE_ROWS = process.env.IRO_TEST_PRICES ? JSON.parse(process.env.IRO_TEST_PRICES) : [
   { model: 'fable-5-1|mythos-5-1', input: 10, output: 50, read: 0.25 },
@@ -85,14 +87,25 @@ export async function readCost(file, rows, models) {
   }
 }
 
-// The contract's spend: an answer each, from `from` to `to` (`id`: of that conversation alone, its subagents with it).
+// The contract's spend: an answer each, from `from` to `to` (`id`: of that conversation alone, its subagents with it). A
+// transcript is read again only when it has changed (the client asks for 14 days of them every few minutes), and an
+// answer copied into another (a resumed or branched session) counts once.
+const read = new Map(); // path -> { mtimeMs, size, rows, models }
 export async function spendRows(root, { from, to = Date.now(), id }) {
-  const files = transcriptFiles(root, { subagents: true }).filter((f) => {
-    if (id && !f.includes(`${path.sep}${id}.jsonl`) && !f.includes(`${path.sep}${id}${path.sep}subagents${path.sep}`)) return false;
-    try { return fs.statSync(f).mtimeMs >= from; } catch { return false; }
+  const files = transcriptFiles(root, { subagents: true }).flatMap((f) => {
+    if (id && !f.includes(`${path.sep}${id}.jsonl`) && !f.includes(`${path.sep}${id}${path.sep}subagents${path.sep}`)) return [];
+    try { const st = fs.statSync(f); return st.mtimeMs >= from ? [[f, st]] : []; } catch { return []; }
   });
   const rows = new Map(), models = new Map();
-  for (const f of files) try { await readCost(f, rows, models); } catch {}
+  for (const [f, st] of files) {
+    let had = read.get(f);
+    if (!had || had.mtimeMs !== st.mtimeMs || had.size !== st.size) {
+      had = { mtimeMs: st.mtimeMs, size: st.size, rows: new Map(), models: new Map() };
+      try { await readCost(f, had.rows, had.models); read.set(f, had); } catch {} // (what was read, not kept: read again next time)
+    }
+    for (const [k, row] of had.rows) if (!rows.has(k)) { rows.set(k, row); models.set(k, had.models.get(k)); }
+  }
+  if (!id) { const listed = new Set(files.map(([f]) => f)); for (const f of read.keys()) if (!listed.has(f)) read.delete(f); }
   const out = [];
   for (const [k, [t]] of rows) {
     if (t < from || t > to) continue;
@@ -101,4 +114,62 @@ export async function spendRows(root, { from, to = Date.now(), id }) {
     out.push({ at: t, model: model || '', tokens: { input: (usage.input_tokens || 0) + cache, output: usage.output_tokens || 0, ...(read ? { cached: read } : {}), ...(written ? { written } : {}) }, ...(usd == null ? {} : { cost: usd }) });
   }
   return out.sort((a, b) => a.at - b.at);
+}
+
+// ---- the plan's limits, with no session to ask ----
+// Its windows, from the usage API's answer or a CLI's rate_limits (they name them alike; none: the login has no limits).
+export function windowsOf(r) {
+  const WEEK = 7 * 24 * 60, win = (id, label, minutes, x) => (x && x.utilization != null ? [{ id, label, minutes, used: x.utilization, ...(x.resets_at ? { resets: Date.parse(x.resets_at) } : {}) }] : []);
+  return [...win('five', '5 hours', 300, r?.five_hour), ...win('week', 'Week', WEEK, r?.seven_day), ...win('opus', 'Opus', WEEK, r?.seven_day_opus), ...win('sonnet', 'Sonnet', WEEK, r?.seven_day_sonnet),
+    ...win('apps', 'Connected apps', WEEK, r?.seven_day_oauth_apps), ...win('cowork', 'Cowork', WEEK, r?.seven_day_cowork), ...(r?.model_scoped || []).flatMap((m, i) => win(`model${i}`, m.display_name || 'Model', WEEK, m))];
+}
+// The usage API: the endpoint the terminal's status line uses, with Claude Code's own OAuth token (Linux:
+// ~/.claude/.credentials.json; macOS: the Keychain). { windows }; { windows: [], retry } while it asks to wait (a 429's
+// Retry-After); null when it can't be asked with that login (none, run out, or refused): the token lives a few hours and
+// only a running CLI renews it, so a CLI is asked then. It throws when it refuses otherwise (429 for hours on end, as it
+// does): a CLI asks the same API, so that would be a second request for the same refusal.
+// (IRO_TEST_USAGE_API: the tests' own usage API, which needs no login.)
+const USAGE_API = process.env.IRO_TEST_USAGE_API || 'https://api.anthropic.com/api/oauth/usage';
+let retryUntil = 0;
+export async function fromApi(dir) {
+  if (Date.now() < retryUntil) return { windows: [], retry: retryUntil };
+  let oauth = process.env.IRO_TEST_USAGE_API ? { accessToken: 'test' } : null;
+  if (!oauth) try { oauth = JSON.parse(fs.readFileSync(path.join(dir, '.credentials.json'), 'utf8')).claudeAiOauth; } catch {}
+  if (!oauth?.accessToken && process.platform === 'darwin' && !process.env.CLAUDE_CONFIG_DIR) {
+    try {
+      const raw = await new Promise((resolve, reject) => execFile('security', ['find-generic-password', '-a', os.userInfo().username, '-s', 'Claude Code-credentials', '-w'],
+        { timeout: 5000 }, (e, out) => (e ? reject(e) : resolve(out))));
+      oauth = JSON.parse(raw).claudeAiOauth;
+    } catch {}
+  }
+  if (!oauth?.accessToken || (oauth.expiresAt && oauth.expiresAt < Date.now() + 60e3)) return null;
+  const r = await fetch(USAGE_API, {
+    headers: { authorization: `Bearer ${oauth.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20', 'content-type': 'application/json' },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (r.ok) return { windows: windowsOf(await r.json()) };
+  if (r.status === 401) return null;
+  const after = r.status === 429 ? Number(r.headers.get('retry-after')) || 0 : 0;
+  if (after > 0) return { windows: [], retry: (retryUntil = Date.now() + Math.min(after * 1000, 6 * 3600e3)) };
+  throw new Error(`the usage API answered ${r.status}`);
+}
+// The limits from a message: the answer to any carries them (the CLI passes them on as a rate_limit_event: a fraction,
+// and the reset in seconds). One message to the smallest model, and the CLI is closed as soon as the numbers are in: this
+// spends a little of the plan. (IRO_TEST_USAGE_TURN: what the message brings back in the tests, with no CLI.)
+export async function fromMessage(send) {
+  const of = (info) => {
+    const w = (id, label, minutes, x) => (x && x.utilization != null ? [{ id, label, minutes, used: Math.round(x.utilization * 100), ...(x.resetsAt ? { resets: x.resetsAt * 1000 } : {}) }] : []);
+    const list = [...w('five', '5 hours', 300, info?.unifiedWindows?.five_hour), ...w('week', 'Week', 7 * 24 * 60, info?.unifiedWindows?.seven_day)];
+    return list.length ? list : null;
+  };
+  const got = process.env.IRO_TEST_USAGE_TURN ? of(JSON.parse(process.env.IRO_TEST_USAGE_TURN)) : await send(async (q) => {
+    for await (const m of q) {
+      const got = m.type === 'rate_limit_event' && of(m.rate_limit_info);
+      if (got) return got;
+      if (m.type === 'result') break;
+    }
+    return null;
+  });
+  if (!got) throw new Error('the message brought no limits');
+  return got;
 }

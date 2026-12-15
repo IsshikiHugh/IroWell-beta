@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { PORT, check, until, wait, startClient, newContext, openPage, endSuite, workDir, routeCmd } from '../lib.mjs';
 import { usageHistory, costTranscripts, soon } from './_qb.mjs';
 
-const { file: usageFile, fiveResets } = usageHistory(process.env.IRO_DIR);
+const { current: usageFile, fiveResets } = usageHistory(process.env.IRO_DIR);
 const cost = costTranscripts();
 // (no background round of the client's: one would mix its sync bar with the page's own round)
 process.env.IRO_NO_USAGE_SYNC = '1';
@@ -90,7 +90,7 @@ check(await page.evaluate(() => { const v = document.getElementById('usageView')
       days: s.querySelectorAll('.week-day').length, today: s.querySelectorAll('.week-day.today').length, now: s.querySelectorAll('.week-now').length,
       hour: s.querySelector('.week-hour span').textContent, beside: r.left >= c.right && Math.abs(r.top - c.top) < 1 && Math.abs(r.height - c.height) < 1 };
   });
-  const priced = (await rpc({ type: 'usageCost' })).data || [];
+  const priced = (await rpc({ type: 'usageCost', engine: 'claude' })).data || [];
   const sum = priced.reduce((n, x) => n + x[1], 0);
   check(Math.abs(sum - cost.answers * 2.004 - cost.other) < 1e-6, `the cost is each answer's tokens at its model's prices (Sonnet 5.5's cache reads, Haiku 5.5's long prompts), an answer counted once (${sum} for ${cost.answers} answers and ${cost.other})`);
   const toks = priced.reduce((n, x) => n.map((v, i) => v + (x[i + 2] || 0)), [0, 0, 0]);
@@ -196,8 +196,8 @@ check(await page.evaluate(() => { const v = document.getElementById('usageView')
 }
 
 { // opened, the page draws at once from what the client has on file, then the fresh samples and cost over it as they come
-  const onFile = await rpc({ type: 'usageHistory', days: 35, cached: true }), fresh = await rpc({ type: 'usageHistory', days: 35 });
-  const costOnFile = await rpc({ type: 'usageCost', days: 35, cached: true });
+  const onFile = await rpc({ type: 'usageHistory', engine: 'claude', days: 35, cached: true }), fresh = await rpc({ type: 'usageHistory', engine: 'claude', days: 35 });
+  const costOnFile = await rpc({ type: 'usageCost', engine: 'claude', days: 35, cached: true });
   check(onFile.data?.length > 100 && onFile.data.length === fresh.data?.length && costOnFile.data?.length > 100,
     `the client answers from what it has on file when asked to (${onFile.data?.length} samples of ${fresh.data?.length}, ${costOnFile.data?.length} half hours of cost)`);
   // every answer held back, the client's on file too: the page draws what this browser drew last, at once
@@ -310,7 +310,7 @@ check(await until(async () => {
 { // the estimate runs through the level now and the level 24 hours before
   const xs = fs.readFileSync(usageFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const last = xs.at(-1), prior = xs.find((x) => x.t === last.t - 24 * 3600e3);
-  const f = (await rpc({ type: 'usageForecast' })).data?.week;
+  const f = (await rpc({ type: 'usageForecast', engine: 'claude' })).data?.week;
   const want = prior ? (last.week.pct - prior.week.pct) / 24 : NaN;
   check(f && Math.abs(f.slopePerHour - want) < 1e-6, `the estimate's slope is the last 24 hours' rise (${f?.slopePerHour} vs ${want} per hour)`);
   check(await page.locator('.usage-page .chart-svg').nth(1).locator('line.now').count() === 0, 'no vertical "now" line on the weekly chart');

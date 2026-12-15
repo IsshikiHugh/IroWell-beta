@@ -12,16 +12,16 @@ import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createCore } from './core/index.mjs';
 import { claudeEngine } from './engines/claude/index.mjs';
-import { AUTH_BIN, CLAUDE_BIN, CLAUDE_DIR, HAIKU_TURN, checkCli, defaultMode, inbox, listSessions, oneShot, setting, settingFiles } from './engines/claude/cli.mjs';
-import { PROJECTS, readRange } from './engines/claude/transcripts.mjs';
-import { PRICES_VERSION, readCost, transcriptFiles } from './engines/claude/usage.mjs';
+import { AUTH_BIN, CLAUDE_BIN, CLAUDE_DIR, checkCli, defaultMode, listSessions, setting, settingFiles } from './engines/claude/cli.mjs';
+import { readRange } from './engines/claude/transcripts.mjs';
+import { transcriptFiles } from './engines/claude/usage.mjs';
 import { parseNotifications } from './engines/claude/translate.mjs';
 import codexEngine, { installationIn } from './engines/codex/index.mjs';
 import { CodexRpc } from './engines/codex/rpc.mjs';
 import { handoverOf, migrate, relay } from './core/legacy.mjs';
 import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, SEND_WAIT_MS, sessionMessage, sessionNotes, isSessionMessage } from './shared.mjs';
 import { ago, grep, outline, show, stamp, turnsOf } from './history.mjs';
-import { KEEP_DAYS, accountKey, engineUsage, tally, usageStore } from './usage.mjs';
+import { KEEP_DAYS, engineUsage } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
 import { createForward } from './forward.mjs';
 import { machine } from './machine.mjs';
@@ -81,10 +81,6 @@ try {
   const pkg = JSON.parse(fs.readFileSync(new URL('./node_modules/@anthropic-ai/claude-agent-sdk/package.json', import.meta.url), 'utf8'));
   Object.assign(SDK, { version: pkg.version, cc: pkg.claudeCodeVersion || null });
 } catch {}
-// Which Claude account is signed in here (a fingerprint, not the address): Claude's plan usage (below) belongs to an
-// account, so two machines only compare their usage samples when this agrees. '' while unknown. Set from Claude's
-// account as the core hears it (onAccount): its `id` is the address and the organization.
-let ACCOUNT = process.env.IRO_TEST_ACCOUNT || '';
 // `node daemon.mjs --check-cli` (install.sh): exits 0 when this release's Claude Code runs, else 1 with what
 // is wrong. Nothing else of the daemon runs.
 if (process.argv[2] === '--check-cli') {
@@ -204,10 +200,11 @@ const HOLD_MS = Number(process.env.IRO_HOLD_MS ?? 5000);
 // page's suites). Claude's guesses at the next message while a page is open and Settings lets it, and takes the plan's
 // windows from IroWell's own record when no session runs. Claude's account, as the core hears it, is what Claude's plan
 // usage is kept by.
+let usages = new Map(); // engine id -> its usage (engineUsage: below, once the core is up)
 const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: () => remote, emit, partial, log, holdMs: HOLD_MS,
   signinMs: Number(process.env.IRO_AUTH_POLL_MS) || 15000, // (shorter in the tests)
-  onAccount: (engine, a) => { if (engine === 'claude' && !process.env.IRO_TEST_ACCOUNT) ACCOUNT = a.signedIn ? accountKey(...(a.id || '').split('\n')) : ''; }, resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf, defaultsOf: (engine) => settings.engineDefaults?.[engine] || null,
-  engines: [...(process.env.IRO_TEST_ENGINES_ONLY ? [] : [claudeEngine({ suggests: () => settings.suggest && subscribers.size > 0, limits: () => planWindows() }), codexEngine]),
+  onAccount: (engine, a, key) => usages.get(engine)?.know(key), resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf, defaultsOf: (engine) => settings.engineDefaults?.[engine] || null,
+  engines: [...(process.env.IRO_TEST_ENGINES_ONLY ? [] : [claudeEngine({ suggests: () => settings.suggest && subscribers.size > 0 }), codexEngine]),
     ...(process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [])],
   resetEvents: (sid, seqs) => forgetEvents(seqs), workOf: (s) => workplace(s),
   instructions: () => uiPrompt(), skills: () => skillList(),
@@ -932,157 +929,18 @@ function resolveDir(input) {
   return null;
 }
 
-// ---- status line: model, effort, context, plan limits, session totals ----
-const limitWindow = (x) => (x && x.utilization != null ? { pct: x.utilization, resets: x.resets_at } : null);
-// The plan level, from the usage API's answer or the CLI's rate_limits (both name the windows alike).
-const levelOf = (x) => ({ five: limitWindow(x.five_hour), week: limitWindow(x.seven_day) });
-// What /usage shows (plan limits, session totals), asked of the CLI of query `q`: an API the SDK marks experimental.
-async function cliUsage(q) {
-  const fn = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
-  if (typeof fn !== 'function') throw new Error('This SDK version has no usage API');
-  return fn.call(q, { skipBehaviors: true });
-}
-
 // ---- plan usage: the history (sampled on the hour and the half hour) and the level on screen ----
-// The usage API is the endpoint the terminal status line uses, with the CLI's own OAuth token
-// (Linux: ~/.claude/.credentials.json). It is asked at most once per USAGE_GAP, whoever asks (the
-// sampler, a client coming back to the page), except that the sampler's first ask in a slot goes.
+// Every engine's is kept the same way (./usage.mjs): its own limits op answers; it is asked at most once per USAGE_GAP,
+// whoever asks (the sampler, a client coming back to the page), except that the sampler's first ask in a slot goes.
 const USAGE_GAP = (Number(process.env.IRO_USAGE_GAP_MIN) || 5) * 60 * 1000;
-// What is kept of it and pushed is every engine's the same (./usage.mjs); how Claude's is asked is below.
-// (IRO_NO_USAGE_RECORD: a test that brings its own usage history, and asks no API.)
+// (IRO_NO_USAGE_RECORD: a test that brings its own usage history: nothing is sampled.)
 const USAGE_FILES = { write: writeFileAtomic, off: () => !!retiring, idle: !!process.env.IRO_NO_USAGE_RECORD, log };
-const claudeLog = usageStore({ ...USAGE_FILES, file: path.join(DIR, 'usage.jsonl'), told: (limits) => partial('', { op: 'limitsOf', engine: 'claude', account: ACCOUNT, limits }) });
-// (IRO_TEST_USAGE_API: the tests' own usage API, which needs no login and has no CLI behind it.)
-const USAGE_API = process.env.IRO_TEST_USAGE_API || 'https://api.anthropic.com/api/oauth/usage';
-let retryUntil = 0; // (a 429's Retry-After: not asked before that)
-async function usageFromApi() {
-  let oauth = process.env.IRO_TEST_USAGE_API ? { accessToken: 'test' } : null;
-  if (!oauth) try { oauth = JSON.parse(fs.readFileSync(path.join(CLAUDE_DIR, '.credentials.json'), 'utf8')).claudeAiOauth; } catch {}
-  // macOS keeps Claude Code's login in the Keychain, not in a file: without this a laptop records
-  // nothing while no session is open.
-  if (!oauth?.accessToken && process.platform === 'darwin' && !process.env.CLAUDE_CONFIG_DIR) {
-    try {
-      const raw = await new Promise((resolve, reject) => execFile('security', ['find-generic-password', '-a', os.userInfo().username, '-s', 'Claude Code-credentials', '-w'],
-        { timeout: 5000 }, (e, out) => (e ? reject(e) : resolve(out)))); // (not on the event loop)
-      oauth = JSON.parse(raw).claudeAiOauth;
-    } catch {}
-  }
-  // The token lives a few hours and only a running CLI renews it: once it has run out (no session
-  // open all night) or the API says it is no good, a CLI is asked instead, and it renews the login as
-  // it asks. Not when the API refuses otherwise (429 for hours on end, as it does): the CLI asks the
-  // same API, so that is a second request for the same refusal.
-  if (!oauth?.accessToken || (oauth.expiresAt && oauth.expiresAt < Date.now() + 60e3)) return usageFromCli();
-  try {
-    const r = await fetch(USAGE_API, {
-      headers: { authorization: `Bearer ${oauth.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20', 'content-type': 'application/json' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (r.ok) return { t: Date.now(), ...levelOf(await r.json()) };
-    log('usage API', r.status);
-    if (r.status === 401) return usageFromCli();
-    const after = r.status === 429 ? Number(r.headers.get('retry-after')) || 0 : 0;
-    if (after > 0) retryUntil = Date.now() + Math.min(after * 1000, 6 * 3600 * 1000);
-  } catch (e) { log('usage API', e.message); }
-  return null;
-}
-// The plan usage as /usage shows it, from a CLI started only to ask and closed before any message.
-async function usageFromCli() {
-  if (process.env.IRO_TEST_USAGE_API) return null;
-  try {
-    const u = await oneShot({ prompt: inbox(), options: { cwd: os.homedir(), persistSession: false, settingSources: [] } }, cliUsage, 30e3);
-    if (!u?.rate_limits) { log('usage from CLI: none'); return null; }
-    return { t: Date.now(), ...levelOf(u.rate_limits) };
-  } catch (e) {
-    log('usage from CLI', e.message);
-    return null;
-  }
-}
-// The plan usage without the usage API: the answer to any message carries it (the CLI passes it on as a
-// rate_limit_event: a fraction, and the reset in seconds). So one message goes to the smallest model, and
-// the CLI is closed as soon as the numbers are in. This spends a little of the plan, hence only for a slot
-// the usage API gave nothing for (see sampleUsage).
-// (IRO_TEST_USAGE_TURN: what the message brings back in the tests, with no CLI and no message.)
-function eventLimits(info) {
-  const win = (w) => (w && w.utilization != null ? { pct: Math.round(w.utilization * 100), resets: w.resetsAt ? new Date(w.resetsAt * 1000).toISOString() : null } : null);
-  const five = win(info?.unifiedWindows?.five_hour), week = win(info?.unifiedWindows?.seven_day);
-  return five || week ? { t: Date.now(), five, week } : null;
-}
-async function usageFromTurn() {
-  if (process.env.IRO_TEST_USAGE_TURN) return eventLimits(JSON.parse(process.env.IRO_TEST_USAGE_TURN));
-  try {
-    const got = await oneShot({ prompt: 'El Psy Congroo', options: { cwd: os.homedir(), ...HAIKU_TURN } }, async (q) => {
-      for await (const m of q) {
-        const got = m.type === 'rate_limit_event' && eventLimits(m.rate_limit_info);
-        if (got) return got;
-        if (m.type === 'result') break;
-      }
-      return null;
-    }, 60e3);
-    if (got) return got;
-  } catch (e) { log('usage from a message', e.message); return null; }
-  log('usage from a message: none');
-  return null;
-}
-// A query that brought nothing is made again USAGE_RETRY later: after 5 minutes, then 10, then 15, and
-// then no more (until the sampler's next slot, which starts over).
-const USAGE_RETRY = [1, 2, 3].map((n) => n * USAGE_GAP);
-let askedAt = 0, asking = null, lastApi = null;
-let fails = 0, nextAt = 0; // the queries in a row that brought nothing, and when the next one may go
-const span = (t) => (t < 60000 ? `${Math.round(t / 1000)} s` : `${Math.round(t / 60000)} min`);
-// The usage API, unless it was asked less than `gap` ago or is not due yet after a query that brought
-// nothing: then the answer it gave last (or null).
-function askUsage(gap = USAGE_GAP) {
-  if (asking) return asking;
-  const now = Date.now();
-  if (now - askedAt < gap || now < Math.max(nextAt, retryUntil) || process.env.IRO_NO_USAGE_RECORD) return Promise.resolve(lastApi);
-  askedAt = now;
-  asking = usageFromApi().catch((e) => { log('usage API', e.message); return null; }).then((l) => {
-    asking = null;
-    if (l) { fails = 0; nextAt = 0; lastApi = l; claudeLog.setLevel(l); return lastApi; }
-    nextAt = fails < USAGE_RETRY.length ? Date.now() + USAGE_RETRY[fails] : Infinity;
-    fails++;
-    const next = Math.max(nextAt, retryUntil);
-    log(next === Infinity ? `usage: nothing after ${fails} queries, not asked again` : `usage: nothing, asked again in ${span(next - Date.now())}`);
-    return lastApi;
-  });
-  return asking;
-}
-// One sample per interval (Settings: 30 minutes by default), taken on the local clock (:00 and :30).
-// It looks every minute, so a slot a sleeping laptop, a restart or a failed query missed is filled as
-// soon as it can be. A sample is stamped with its slot, even when it was filled late (the API refused at
-// :30 and answered at :35), so the charts only ever show samples on the clock. While the API gives
-// nothing, the level on screen will do, if it was read within the slot (a session's turn ended in it: its
-// numbers came with the API calls it made). And once no query is left that would come before the slot
-// ends (all three made again for nothing, or a slot too short for them, or a Retry-After past its end),
-// a message is sent for the numbers (usageFromTurn), once per slot.
-let slotNow = 0, slotTurn = 0; // the slot those queries are for, and the one a message went out for
-async function sampleUsage() {
+// One sample per interval (Settings: 30 minutes by default), taken on the local clock (:00 and :30), looked at every minute.
+const sampleAll = () => {
   if (retiring) return; // an update has begun: the new daemon keeps the history, one writer only
-  if (core.signins().claude?.signedIn === false) return; // (not logged in: every way of asking fails, and each starts a CLI)
-  const now = new Date();
-  const every = settings.usageInterval;
-  const slot = new Date(now).setMinutes(now.getMinutes() - (now.getMinutes() % every), 0, 0);
-  if (slotNow !== slot) { slotNow = slot; fails = 0; nextAt = 0; }
-  if (claudeLog.lastAt() >= slot) return;
-  const l = await askUsage(Math.min(USAGE_GAP, now - slot));
-  const shown = claudeLog.level();
-  let got = l && l.t >= slot ? l : shown && shown.t >= slot ? shown : null;
-  if (!got && slotTurn !== slot && Math.max(nextAt, retryUntil) >= slot + every * 60e3) {
-    slotTurn = slot;
-    log('usage: asked with a message');
-    got = await usageFromTurn();
-    claudeLog.setLevel(got);
-  }
-  if (got) claudeLog.record({ ...got, t: slot });
-}
-
-// The other engines' samples, on the same clock.
-const sampleOthers = () => {
-  if (retiring) return;
-  const now = new Date(), slot = new Date(now).setMinutes(now.getMinutes() - (now.getMinutes() % settings.usageInterval), 0, 0);
-  for (const u of usages.values()) void u.sample?.(slot);
+  const now = new Date(), every = settings.usageInterval, slot = new Date(now).setMinutes(now.getMinutes() - (now.getMinutes() % every), 0, 0);
+  for (const u of usages.values()) void u.sample(slot, every);
 };
-const sampleAll = () => { void sampleUsage(); sampleOthers(); };
 const pruneUsage = () => { for (const u of usages.values()) u.store.prune(); };
 setTimeout(sampleAll, 20 * 1000);
 setInterval(sampleAll, 60 * 1000);
@@ -1287,44 +1145,13 @@ function readForView(file) {
 
 // ---- client commands ----
 // A command with an `id` is a request: its return value (or thrown error) is sent back as a reply.
-// ---- what the work would cost at API rates, read off the transcripts on this machine
-// Every answer in a transcript carries its token counts, priced by the table below as it stood at the
-// time of the answer. $ per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing
-// (checked 2026-10-17; the update-prices skill in .claude/skills keeps it current). A row: the model ids it
-// covers (a pattern), input, output, cache read; `long`: the prices of a request whose prompt (input,
-// cache read and cache write together) is over `over` tokens; `since`: when the prices took effect (UTC).
-// An answer takes the first row that covers its model and had taken effect by then; a row with no `since`
-// has always held. So a new price goes in as a row above the old one, its `since` the day it took effect
-// or, when that isn't known, the day it was put in here (the work before keeps the old price); a wrong
-// price is mended where it stands, which reprices the work before too.
-// A cache write costs 1.25× the input price (kept 5 minutes) or 2× (kept an hour), fast mode twice the lot.
-// A model no row covers costs nothing here: its tokens are counted as unpriced. (IRO_TEST_PRICES: the tests' own table, as JSON.)
-const COST_ROOT = process.env.IRO_COST_DIR || PROJECTS; // (the tests point it at their own transcripts)
-// $ and tokens per half hour on this machine over the last KEEP_DAYS: sessions, and the subagents each ran
-// (<session>/subagents/*.jsonl).
-const claudeSpend = tally({ days: KEEP_DAYS, log, read: readCost, files: () => [...transcriptFiles(COST_ROOT, { subagents: true })].flatMap((f) => { try { return [[f, fs.statSync(f)]]; } catch { return []; } }) });
-// The usage of each engine here: Claude's, and the others' (engineUsage, ./usage.mjs).
-const told = (engine) => (account, limits) => partial('', { op: 'limitsOf', engine, account, limits }); // (a client from before this takes no notice; client.mjs passes it on as `limits`)
-// (Claude's windows, as a session reports them after each turn: the level on screen)
-const windowLevel = (windows) => {
-  const w = (id) => { const x = windows.find((y) => y.id === id); return x ? { pct: x.used, resets: x.resets ? new Date(x.resets).toISOString() : null } : null; };
-  return { t: Date.now(), five: w('five'), week: w('week') };
-};
-// The plan's windows as IroWell's own record has them (the level on screen, else the usage API), if they are recent: for
-// Claude's limits while no session of it runs here.
-async function planWindows() {
-  const fresh = (l) => (l && Date.now() - l.t < USAGE_GAP ? l : null);
-  const l = fresh(claudeLog.level()) || fresh(await askUsage());
-  const win = (id, label, minutes, w) => (w && w.pct != null ? [{ id, label, minutes, used: w.pct, ...(w.resets ? { resets: Date.parse(w.resets) } : {}) }] : []);
-  const out = l ? [...win('five', '5 hours', 300, l.five), ...win('week', 'Week', 7 * 24 * 60, l.week)] : [];
-  return out.length ? out : null;
-}
-const usages = new Map([['claude', { store: claudeLog, ask: askUsage, get account() { return ACCOUNT; }, spend: claudeSpend, prices: PRICES_VERSION, got: (r) => claudeLog.setLevel(windowLevel(r.windows)) }]]);
-for (const u of core.usages()) if (!usages.has(u.id)) usages.set(u.id, engineUsage({ ...USAGE_FILES, ...u, dir: DIR, gap: USAGE_GAP, told: told(u.id) }));
+// ---- each engine's usage: its plan's limits, sampled, and what its work on this machine cost (engineUsage, ./usage.mjs) ----
+const told = (engine) => (account, limits) => partial('', { op: 'limitsOf', engine, account, limits });
+usages = new Map(core.usages().map((u) => [u.id, engineUsage({ ...USAGE_FILES, ...u, dir: DIR, gap: USAGE_GAP, told: told(u.id) })]));
 core.onLimits((id, r) => usages.get(id).got(r));
-const usageOf = (engine = 'claude') => usages.get(engine) || (() => { throw new Error('Unknown engine'); })();
-// What every engine but Claude gives client.mjs in a dump, by engine.
-const others = async (give) => Object.fromEntries(await Promise.all([...usages].filter(([id]) => id !== 'claude').map(async ([id, u]) => [id, await give(u)])));
+const usageOf = (engine) => usages.get(engine) || (() => { throw new Error(engine ? `No engine ${engine} here` : 'Say which engine’s usage'); })();
+// What every engine gives client.mjs in a dump, by engine.
+const everyEngine = async (give) => Object.fromEntries(await Promise.all([...usages].map(async ([id, u]) => [id, await give(u)])));
 // client.mjs collects these totals from every machine it connects to and keeps them all on the computer
 // it runs on (costDump), under each machine's id: a daemon only ever counts its own machine. What Claude
 // and Codex keep in a home that machines share (client/root.mjs) each of them reads, so there the id is the home's, or that
@@ -1438,7 +1265,7 @@ const handlers = {
     const buf = readRange(file, Number(offset) || 0, n);
     return { size: st.size, mtime: st.mtimeMs, offset, data: buf.toString('base64'), eof: offset + n >= st.size };
   },
-  // Plan usage and spend, of the engine a page asks about (Claude's, when it doesn't say). The level on screen now;
+  // Plan usage and spend, of the engine a page asks about. The level on screen now;
   // the engine is asked too (at most once per USAGE_GAP), and a newer answer is pushed when it comes.
   limits(c, { engine } = {}) {
     const u = usageOf(engine);
@@ -1446,20 +1273,19 @@ const handlers = {
     return u.store.level();
   },
   usageHistory(c, { engine, days = 7 } = {}) { return usageOf(engine).store.history(Number(days) || 7); },
-  // What the work on this machine cost at API rates, by half hour (Claude's: over the last KEEP_DAYS). (The page asks
+  // What the work on this machine cost at API rates, by half hour, over the last KEEP_DAYS. (The page asks
   // client.mjs, which adds up the machines of the account; costDump is the same for it, with whose totals they are.)
   usageCost(c, { engine } = {}) { return usageOf(engine).spend(); },
   // (`prices`: which table priced them; when it changes the client takes the totals as they are, lower ones too.)
   async costDump() {
-    const [slots, engines] = await Promise.all([claudeSpend(), others(async (u) => { const spent = await u.spend().catch(() => []); return { prices: u.prices, slots: spent }; })]); // (prices: of that spend)
-    return { account: ACCOUNT, machine: MACHINE, prices: PRICES_VERSION, slots, engines };
+    return { machine: MACHINE, engines: await everyEngine(async (u) => { const spent = await u.spend().catch(() => []); return { prices: u.prices, slots: spent }; }) }; // (prices: of that spend)
   },
   // For client.mjs, which evens out the usage history of the machines it is connected to: the samples on
   // file here with the account they belong to, and those another machine of that account has that this one
   // lacks (see usageStore's merge). An account that isn't known, or not the same, merges nothing.
   async usageDump(c, { days } = {}) {
     const dump = (u) => ({ account: u.account, samples: u.store.history(Number(days) || KEEP_DAYS) });
-    return { ...dump(usageOf()), engines: await others(dump) };
+    return { engines: await everyEngine(dump) };
   },
   usageMerge(c, { engine, account, samples }) {
     const u = usageOf(engine);

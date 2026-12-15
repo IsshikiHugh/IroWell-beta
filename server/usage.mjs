@@ -152,40 +152,79 @@ export function slotsOf(rows) {
   return total(slots);
 }
 
-// The usage of an engine other than Claude (whose own ways of asking are in daemon.mjs): `id`; `ask()`: { account: the
-// key of whose it is ('': not known), windows }; `up()`: whether it runs here, so that asking starts nothing; `spend()`:
-// the totals by half hour; `prices`: which price table made them (a function: as of the last spend). Each account's samples are in a file of their own, so
-// a login changed here leaves the other's alone; until the engine has said whose it is, it is the last one's.
+// The usage of an engine: `id`; `ask({ costly })`: { account: the key of whose it is ('': not known), windows, retry? }
+// (its contract's limits); `up()`: whether it runs here and is signed in, so that asking starts nothing; `spend()`: the
+// totals by half hour; `prices`: which price table made them (a function: as of the last spend); `gap`: it is asked at
+// most once per gap, whoever asks (the sampler, a page). Each account's samples are in a file of their own, so a login
+// changed here leaves the other's alone; until the engine has said whose it is, it is the last one's.
+// An ask that brings nothing (it threw, or said to wait) is made again a gap later, then two, then three, then no more
+// until the next sample's slot (or its `retry`, if later). Once no ask is left that would come before the slot ends, it
+// is asked once the costly way (a message, for Claude: see its limits).
+const LEGACY = { claude: 'usage.jsonl' }; // (Claude's samples, from before every engine had files of its own: its account's once it is known)
 export function engineUsage({ id, dir, ask, up, spend, prices = '', gap, idle, told, log, ...files }) {
   const name = new RegExp(`^usage-${id.replace(/[^\w-]/g, '\\$&')}-([0-9a-f]{16}|none)\\.jsonl$`);
   const age = (f) => { try { return fs.statSync(`${dir}/${f}`).mtimeMs; } catch { return 0; } };
   const known = () => { try { return fs.readdirSync(dir).filter((f) => name.test(f)).sort((a, b) => age(b) - age(a)); } catch { return []; } };
-  const open = (account) => usageStore({ file: `${dir}/usage-${id}-${account || 'none'}.jsonl`, idle, log, ...files, told: (level) => told(me.account, level) });
+  const open = (account) => {
+    const file = `${dir}/usage-${id}-${account || 'none'}.jsonl`, legacy = LEGACY[id] && `${dir}/${LEGACY[id]}`;
+    if (account && legacy && !files.off?.() && !fs.existsSync(file) && fs.existsSync(legacy)) try { fs.renameSync(legacy, file); log(`usage of ${id}: ${LEGACY[id]} is now ${file.slice(dir.length + 1)}`); } catch {}
+    return usageStore({ file, idle, log, ...files, told: (level) => told(me.account, level) });
+  };
   const was = name.exec(known()[0] || '')?.[1];
+  const RETRY = [1, 2, 3].map((n) => n * gap);
+  const span = (t) => (t < 60000 ? `${Math.round(t / 1000)} s` : `${Math.round(t / 60000)} min`);
   let asking = null, askedAt = 0;
+  let fails = 0, nextAt = 0, retryAt = 0; // the asks in a row that brought nothing, when the next may go, and when the engine said it may
+  let slotNow = 0, slotCostly = 0; // the slot those asks are for, and the one it was asked the costly way for
   const me = {
     id, spend, account: was && was !== 'none' ? was : '', store: null,
     get prices() { return typeof prices === 'function' ? prices() : prices; }, // (of the last spend: an engine may tell it with its rows)
+    // Whose it is, as the engine says (asked, or when its login changes).
+    know(account) {
+      if (account === undefined || account === me.account) return;
+      me.account = account;
+      me.store = open(account);
+      told(account, me.store.level());
+    },
     // A reading as the engine reports it (asked, or by itself). `account`: undefined when it doesn't say.
-    got({ account = me.account, windows }) {
-      if (account !== me.account) {
-        me.account = account;
-        me.store = open(account);
-        told(account, me.store.level());
-      }
+    got({ account, windows }) {
+      me.know(account);
       me.store.setLevel(levelOf(windows));
     },
-    // Asked at most once per `gap`, whoever asks; the answer is told when it is news.
+    // Asked at most once per `gap` (`least`), whoever asks; the answer is told when it is news.
     ask(least = gap) {
-      if (asking || Date.now() - askedAt < least) return asking || Promise.resolve();
-      askedAt = Date.now();
-      return (asking = Promise.resolve().then(ask).then(me.got).catch((e) => log(`usage of ${id}:`, e.message)).finally(() => { asking = null; }));
+      const now = Date.now();
+      if (asking || now - askedAt < least || now < Math.max(nextAt, retryAt)) return asking || Promise.resolve();
+      askedAt = now;
+      return (asking = Promise.resolve().then(() => ask()).then((r) => {
+        me.know(r.account);
+        if (r.retry) { retryAt = r.retry; throw new Error(`not before ${new Date(r.retry).toISOString()}`); }
+        fails = 0;
+        nextAt = 0;
+        me.got(r);
+      }).catch((e) => {
+        nextAt = fails < RETRY.length ? Date.now() + RETRY[fails] : Infinity;
+        fails++;
+        const next = Math.max(nextAt, retryAt);
+        log(`usage of ${id}: nothing (${e.message}), ${next === Infinity ? `after ${fails} asks: not asked again` : `asked again in ${span(next - Date.now())}`}`);
+      }).finally(() => { asking = null; }));
     },
-    // One sample per interval, on the local clock (as Claude's: daemon.mjs, sampleUsage). Only while the engine runs.
-    async sample(slot) {
-      if (idle || !up() || me.store.lastAt() >= slot) return;
+    // One sample per interval (`every`, in minutes: Settings), stamped with its slot on the local clock (:00 and :30), even
+    // when it was filled late (refused at :30, answered at :35), so the charts only ever show samples on the clock. The
+    // sampler looks every minute, so a slot a sleeping laptop, a restart or a failed ask missed is filled as soon as it can
+    // be. The level on screen will do if it was read within the slot (a session's turn ended in it).
+    async sample(slot, every) {
+      if (idle || !up()) return;
+      if (slotNow !== slot) { slotNow = slot; fails = 0; nextAt = 0; }
+      if (me.store.lastAt() >= slot) return;
       await me.ask(Math.min(gap, Date.now() - slot));
-      const l = me.store.level();
+      let l = me.store.level();
+      if (!(l && l.t >= slot) && slotCostly !== slot && Math.max(nextAt, retryAt) >= slot + every * 60e3) {
+        slotCostly = slot;
+        log(`usage of ${id}: asked the costly way`);
+        try { const r = await ask({ costly: true }); me.got(r); } catch (e) { log(`usage of ${id}: nothing the costly way either (${e.message})`); }
+        l = me.store.level();
+      }
       if (l && l.t >= slot) me.store.record({ ...l, t: slot });
     },
   };

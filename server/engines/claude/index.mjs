@@ -10,9 +10,9 @@ import { accessValueProblem } from '../contract.mjs';
 import { mcpForm } from '../forms.mjs';
 import { defineEngine } from '../registry.mjs';
 import support from './support.mjs';
-import { AUTH_BIN, CLAUDE_BIN, HAIKU_TURN, checkCli, defaultMode, getSessionMessages, inbox, listSessions, oneShot, query, renameSession, setting, thinkingArgs } from './cli.mjs';
+import { AUTH_BIN, CLAUDE_BIN, CLAUDE_DIR, HAIKU_TURN, checkCli, defaultMode, getSessionMessages, inbox, listSessions, oneShot, query, renameSession, setting, thinkingArgs } from './cli.mjs';
 import { PROJECTS, readRange, transcriptEntries, transcriptEntry, transcriptIndex, transcriptMeta, withSchedules } from './transcripts.mjs';
-import { PRICES_VERSION, spendRows } from './usage.mjs';
+import { PRICES_VERSION, fromApi, fromMessage, spendRows, windowsOf as limitWindows } from './usage.mjs';
 import { byOf, commandOutput, createReader, endOf, limitNotice, noticeOf, originNote, parseNotifications, placeImages, pointOf, readEvents, some, sumTokens, taskNote, textOf, toolItem } from './translate.mjs';
 
 const COLD_MS = 3600e3; // (how long the API keeps a conversation cached after an answer)
@@ -87,16 +87,10 @@ const usageOf = (q) => {
   return typeof fn === 'function' ? fn.call(q, { skipBehaviors: true }) : Promise.reject(new Error('This SDK version has no usage API'));
 };
 // Its plan windows as the contract has them (none when the login has no plan limits).
-function windowsOf(u) {
-  const r = (u?.rate_limits_available !== false && u?.rate_limits) || {}, WEEK = 7 * 24 * 60;
-  const win = (id, label, minutes, x) => (x && x.utilization != null ? [{ id, label, minutes, used: x.utilization, ...(x.resets_at ? { resets: Date.parse(x.resets_at) } : {}) }] : []);
-  return [...win('five', '5 hours', 300, r.five_hour), ...win('week', 'Week', WEEK, r.seven_day), ...win('opus', 'Opus', WEEK, r.seven_day_opus), ...win('sonnet', 'Sonnet', WEEK, r.seven_day_sonnet),
-    ...win('apps', 'Connected apps', WEEK, r.seven_day_oauth_apps), ...win('cowork', 'Cowork', WEEK, r.seven_day_cowork), ...(r.model_scoped || []).flatMap((m, i) => win(`model${i}`, m.display_name || 'Model', WEEK, m))];
-}
+const windowsOf = (u) => limitWindows((u?.rate_limits_available !== false && u?.rate_limits) || {});
 
-// `deps`: suggests() whether anyone wants a guess at the next message; limits() the plan's windows as IroWell keeps
-// them (its usage store asks the API, not a CLI), or null.
-function create(host, { suggests = () => false, limits: planLimits = async () => null } = {}) {
+// `deps`: suggests() whether anyone wants a guess at the next message.
+function create(host, { suggests = () => false } = {}) {
   const live = new Map(); // native id -> the session that has it open
   const all = new Set(); // every session open here
 
@@ -798,12 +792,19 @@ function create(host, { suggests = () => false, limits: planLimits = async () =>
       await new Promise((resolve, reject) => execFile(AUTH_BIN, ['auth', 'logout'], { timeout: 20000 }, (e, out, err) => (e ? reject(new Error(String(err || e.message).trim())) : resolve())));
       void account().then((a) => host.event(null, { type: 'account', account: a }), () => {});
     },
-    // The plan's windows: a running CLI's answer has them all; else IroWell's own record (deps), else a CLI started to ask.
-    async limits() {
+    // The plan's windows: a running CLI's answer has them all; else the usage API's, else a CLI's started to ask (which
+    // renews the login as it asks). `costly`: a message to the smallest model, whose answer carries them.
+    async limits({ costly = false } = {}) {
       const S = [...all].find((x) => x.q && !x.over);
-      let u = S ? await usageOf(S.q).catch(() => null) : null;
-      if (!u) { const w = await planLimits(); if (w) return { windows: w }; u = await ask('usage', null, usageOf).catch(() => null); }
-      return { windows: windowsOf(u) };
+      const u = S && await usageOf(S.q).catch(() => null);
+      if (u?.rate_limits || u?.rate_limits_available === false) return { windows: windowsOf(u) };
+      if (costly) return { windows: await fromMessage((fn) => oneShot({ prompt: 'El Psy Congroo', options: { cwd: os.homedir(), ...HAIKU_TURN } }, fn, 60e3)) };
+      const api = await fromApi(CLAUDE_DIR);
+      if (api) return api;
+      if (process.env.IRO_TEST_USAGE_API) throw new Error('no login for the usage API'); // (the tests' API: no CLI behind it)
+      const v = await ask('usage', null, usageOf);
+      if (!v?.rate_limits && v?.rate_limits_available !== false) throw new Error('Claude Code said nothing of the limits');
+      return { windows: windowsOf(v) };
     },
     async spend({ from, to, id }) { return { prices: PRICES_VERSION, rows: await spendRows(process.env.IRO_COST_DIR || PROJECTS, { from, ...(to ? { to } : {}), ...(id ? { id } : {}) }) }; },
     async models({ cwd } = {}) {

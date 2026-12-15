@@ -1613,11 +1613,10 @@ async function round(text, stores, ask, toSend) {
 // ---- what the work cost: every machine's totals, kept on this computer ----
 // A daemon prices the answers in its own machine's transcripts, by half hour, and knows of no other
 // machine. This client asks every daemon it reaches (when one connects, every USAGE_SYNC_MS after, and
-// when a Usage page asks) and keeps the totals of them all here, by machine and with the Claude account
-// each is logged in to and the price table that priced them: { machine: { account, prices, slots: { start
-// of the half hour: $ }, tokens: { start of the half hour: [input, cache, output] }, unpriced: { start of the
-// half hour: tokens of models with no price } } }, and the other engines' the same way in its `engines`: { engine:
-// { prices, slots, tokens, unpriced } }. So a machine's
+// when a Usage page asks) and keeps the totals of them all here, by machine and engine, with the price table
+// that priced them: { machine: { engines: { engine: { prices, slots: { start of the half hour: $ }, tokens: { start of
+// the half hour: [input, cache, output] }, unpriced: { start of the half hour: tokens of models with no price } } } } }.
+// (Before 2026-12-15 Claude's were at the top of a machine's, beside `engines`: moved in as they are read.) So a machine's
 // work stays on file while it is out of reach. A half hour's total only grows as its work goes on: the
 // larger of two readings is the later one. (A daemon of a release before the token counts sends $ only.)
 // A daemon counts Claude's last SPAN_DAYS only (that is all a round brings); what is on file here is kept for good.
@@ -1627,7 +1626,18 @@ const COST_SLOT = 30 * 60 * 1000;
 const costMachine = new Map(); // connection id -> the machine its daemon is on (once it has said)
 let costPull = null; // one round at a time: a second caller waits for the one under way
 function pullCost() { return (costPull ||= pullCostNow().finally(() => { costPull = null; })); }
-const costOnFile = () => { try { return JSON.parse(fs.readFileSync(COST_FILE, 'utf8')) || {}; } catch { return {}; } };
+const costOnFile = () => {
+  let all = {};
+  try { all = JSON.parse(fs.readFileSync(COST_FILE, 'utf8')) || {}; } catch {}
+  for (const m of Object.values(all)) if (m && (m.slots || m.tokens || m.unpriced)) { // (from before: Claude's, at the top)
+    const into = ((m.engines ||= {}).claude ||= { slots: {} });
+    for (const k of ['slots', 'unpriced']) for (const [t, v] of Object.entries(m[k] || {})) if (!(v <= (into[k]?.[t] ?? -1))) (into[k] ||= {})[t] = v;
+    for (const [t, v] of Object.entries(m.tokens || {})) if (!into.tokens?.[t]) (into.tokens ||= {})[t] = v;
+    if (m.prices && !into.prices) into.prices = m.prices;
+    for (const k of ['account', 'prices', 'slots', 'tokens', 'unpriced']) delete m[k];
+  }
+  return all;
+};
 async function pullCostNow() {
   const stores = usageStores();
   const answers = await round('Reading what the work cost', stores, (s, part) => s.ask({ type: 'costDump', days: SPAN_DAYS }, part).then((a) => ({ s, d: a?.reply?.data }), () => null));
@@ -1635,16 +1645,15 @@ async function pullCostNow() {
   let changed = false;
   for (const r of answers) {
     const d = r?.d;
-    if (!d || !/^[\w-]{8,64}$/.test(d.machine || '') || !Array.isArray(d.slots)) continue;
+    if (!d || !/^[\w-]{8,64}$/.test(d.machine || '')) continue;
     costMachine.set(r.s.id, d.machine);
-    const m = (all[d.machine] ||= { account: '', slots: {} });
-    if (d.account && m.account !== d.account) { m.account = d.account; changed = true; }
-    if (takeCost(m, d)) changed = true;
-    for (const [engine, x] of Object.entries(d.engines || {})) {
+    const m = (all[d.machine] ||= {});
+    // (a daemon from before 2026-12-15 gives Claude's at the top)
+    for (const [engine, x] of Object.entries({ ...(Array.isArray(d.slots) ? { claude: { prices: d.prices, slots: d.slots } } : {}), ...d.engines })) {
       if (Array.isArray(x?.slots) && x.slots.length && takeCost(((m.engines ||= {})[engine] ||= { slots: {} }), x)) changed = true;
     }
   }
-  const none = (m) => !Object.keys(m.slots || {}).length && !Object.keys(m.tokens || {}).length && !Object.keys(m.engines || {}).length;
+  const none = (m) => !Object.keys(m.engines || {}).length;
   for (const [id, m] of Object.entries(all)) if (none(m)) { delete all[id]; changed = true; }
   if (changed) {
     try { fs.mkdirSync(LOCAL_DIR, { recursive: true }); writeAtomic(COST_FILE, JSON.stringify(all)); } catch {}
@@ -1674,14 +1683,14 @@ function takeCost(m, d) {
 // account each is logged in to (what you spent in all, not per account), as [[start of the half hour, $,
 // input, cache, output, unpriced], …]; null when its daemon doesn't say which machine it is (an older one). `cached`: what is on file now, without asking the machines first (the page draws
 // that at once, then the fresh totals).
-async function costFor(c, { engine = 'claude', cached = false } = {}) {
+async function costFor(c, { engine, cached = false } = {}) {
   const all = cached ? costOnFile() : await pullCost();
   // (an older daemon never says which machine it is; one that has, with no work on file yet, still gets the others')
   if (!costMachine.has(c.id)) return null;
   const slots = new Map();
   const at = (t) => slots.get(t) || slots.set(t, [0, 0, 0, 0, 0]).get(t);
   for (const machine of Object.values(all)) {
-    const m = engine === 'claude' ? machine : machine.engines?.[engine] || {};
+    const m = machine.engines?.[engine] || {};
     for (const [t, usd] of Object.entries(m.slots || {})) at(Number(t))[0] += usd;
     for (const [t, tok] of Object.entries(m.tokens || {})) tok.forEach((n, i) => { at(Number(t))[i + 1] += n; });
     for (const [t, n] of Object.entries(m.unpriced || {})) at(Number(t))[4] += n;
@@ -1699,16 +1708,18 @@ async function costFor(c, { engine = 'claude', cached = false } = {}) {
 // and limits from that, whichever machine the page is on: every page of an account shows the same, and
 // a machine's samples stay on file while it is out of reach. A daemon keeps (and a round brings) the last
 // USAGE_SPAN only; the samples on file here are kept for good.
-const USAGE_STORE = path.join(LOCAL_DIR, 'usage-accounts.json'); // { account (a Claude one; another engine's as engine:account): { samples: { t: { five, week } }, live: { t, five, week } | null } }
+const USAGE_STORE = path.join(LOCAL_DIR, 'usage-accounts.json'); // { engine:account: { samples: { t: { five, week } }, live: { t, five, week } | null } }
 const USAGE_SPAN = SPAN_DAYS * 24 * 3600 * 1000;
 let usageAll = {};
 try { usageAll = JSON.parse(fs.readFileSync(USAGE_STORE, 'utf8')) || {}; } catch {}
+// (before 2026-12-15 a Claude account's was under the account alone)
+for (const k of Object.keys(usageAll)) if (!k.includes(':')) { usageAll[`claude:${k}`] ||= usageAll[k]; delete usageAll[k]; }
 const saveUsage = () => { try { fs.mkdirSync(LOCAL_DIR, { recursive: true }); writeAtomic(USAGE_STORE, JSON.stringify(usageAll)); } catch {} };
 const accounts = new Map(); // connection id -> { engine: the account its daemon is logged in to (once it has said) }
 const accountIn = (id, engine) => accounts.get(id)?.[engine] || '';
 const knowAccount = (id, engine, account) => accounts.set(id, { ...accounts.get(id), [engine]: account });
 const forgetAccounts = (id) => accounts.delete(id);
-const usageOf = (engine, account) => (usageAll[engine === 'claude' ? account : `${engine}:${account}`] ||= { samples: {}, live: null });
+const usageOf = (engine, account) => (usageAll[`${engine}:${account}`] ||= { samples: {}, live: null });
 // (reading, olderReading and weekForecast: server/shared.mjs, which the daemons use too)
 // The level of an account, as a daemon just gave it: kept when it is newer than the one on file, and
 // then shown on the pages of all the account's machines.
@@ -1730,7 +1741,8 @@ async function pullUsageNow() {
   const now = Date.now();
   let changed = false;
   const got = [];
-  const said = answers.flatMap((r) => (r?.d ? [{ r, engine: 'claude', d: r.d }, ...Object.entries(r.d.engines || {}).map(([engine, d]) => ({ r, engine, d }))] : []));
+  // (a daemon from before 2026-12-15 gives Claude's at the top)
+  const said = answers.flatMap((r) => (r?.d ? [...(r.d.account ? [{ r, engine: 'claude', d: r.d }] : []), ...Object.entries(r.d.engines || {}).map(([engine, d]) => ({ r, engine, d }))] : []));
   for (const { r, engine, d } of said) {
     if (!d?.account || typeof d.account !== 'string' || !Array.isArray(d.samples)) continue;
     got.push({ ...r.s, hello: r.a.hello, engine, account: d.account, samples: d.samples });
@@ -1756,7 +1768,8 @@ async function pullUsageNow() {
 // `cached`: what is on file now, without asking the machines first (whose it is not known: the daemon
 // answers, from its own samples, as it does without `cached`).
 async function usageFor(c, cmd) {
-  const engine = cmd.engine || 'claude', mine = () => accountIn(c.id, engine);
+  const engine = cmd.engine, mine = () => accountIn(c.id, engine);
+  if (!engine) return undefined;
   if (cmd.cached && cmd.type !== 'limits') return mine() ? historyOf(usageOf(engine, mine()), cmd) : undefined;
   if (cmd.type === 'limits' && mine()) { // the daemon is still asked: that is what makes it look the level up
     const r = await request(c, cmd), account = mine();
@@ -1803,7 +1816,7 @@ async function syncUsage() {
       }
     }
     await round('Copying the samples a machine missed', lacking, async (g) => {
-      const r = await g.ask({ type: 'usageMerge', ...(g.engine === 'claude' ? {} : { engine: g.engine }), account: g.account, samples: g.missing }).catch(() => null);
+      const r = await g.ask({ type: 'usageMerge', engine: g.engine, account: g.account, samples: g.missing }).catch(() => null);
       const added = r?.reply?.data?.added;
       if (added) console.log(`usage history: ${added} sample${added > 1 ? 's' : ''} ${g.name} had missed, copied from ${g.from}`);
     }, (g) => JSON.stringify(g.missing).length);

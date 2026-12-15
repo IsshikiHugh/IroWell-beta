@@ -10,21 +10,25 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { accountKey } from '../../server/usage.mjs';
+import { FAKE_CLAUDE_ACCOUNT } from './_qb.mjs';
 
 const S = outDir();
 const LDIR = process.env.IRO_DIR; // this machine's daemon state
 // Each machine has transcripts of its own (the daemons read these instead of ~/.claude/projects).
 const LCOST = path.join(S, 'syncbox-cost-here'), RCOST = path.join(S, 'syncbox-cost-there');
-// Neither daemon samples by itself or asks the usage API; both are logged in to "the same account".
+// Neither daemon samples by itself or asks the usage API; both are logged in to the same account (the fake Claude Code's).
+const ACCT = accountKey(FAKE_CLAUDE_ACCOUNT);
 const { dir: RDIR, env } = fakeHost('syncbox', { shellEnv: { IRO_TEST_PRICES: '', IRO_COST_DIR: RCOST },
-  extra: { IRO_NO_USAGE_RECORD: '1', IRO_TEST_ACCOUNT: 'acct-one', IRO_USAGE_SYNC_MS: '1500', IRO_COST_DIR: LCOST } });
+  extra: { IRO_NO_USAGE_RECORD: '1', IRO_USAGE_SYNC_MS: '1500', IRO_COST_DIR: LCOST } });
 fs.mkdirSync(LDIR, { recursive: true });
 
 const HALF = 1800e3;
 const last = Math.floor(Date.now() / HALF) * HALF - 4 * HALF; // (well before the slot the samplers look at)
 const sample = (i) => ({ t: last - (11 - i) * HALF, five: { pct: i, resets: new Date(last + 5 * 3600e3).toISOString() }, week: { pct: 40 + i, resets: new Date(last + 4 * 24 * 3600e3).toISOString() } });
-const file = (dir) => path.join(dir, 'usage.jsonl');
-const put = (dir, xs) => fs.writeFileSync(file(dir), xs.map((x) => JSON.stringify(x) + '\n').join(''));
+// (Claude's samples: in usage.jsonl from before every engine had files of its own, which the daemon moves to its account's)
+const file = (dir) => { const now = path.join(dir, `usage-claude-${ACCT}.jsonl`); return fs.existsSync(now) || !fs.existsSync(path.join(dir, 'usage.jsonl')) ? now : path.join(dir, 'usage.jsonl'); };
+const put = (dir, xs) => fs.writeFileSync(path.join(dir, 'usage.jsonl'), xs.map((x) => JSON.stringify(x) + '\n').join(''));
 const add = (dir, x) => fs.appendFileSync(file(dir), JSON.stringify(x) + '\n');
 const read = (dir) => { try { return fs.readFileSync(file(dir), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const slots = (dir) => read(dir).map((x) => (x.t - last) / HALF + 11);
@@ -46,8 +50,9 @@ put(LDIR, [0, 1, 2, 6, 7, 11].map(sample));
 // cost in one half hour. The client keeps them for good; a round only brings the last 14 days (all a daemon keeps).
 const OLD = last - 60 * 48 * HALF, LID = 'local-machine-0001';
 fs.writeFileSync(path.join(LDIR, 'machine'), LID + '\n');
-fs.writeFileSync(path.join(LDIR, 'usage-accounts.json'), JSON.stringify({ 'acct-one': { samples: { [OLD]: { five: null, week: { pct: 7, resets: new Date(OLD + 3 * 24 * 3600e3).toISOString() } } }, live: null } }));
-fs.writeFileSync(path.join(LDIR, 'cost-machines.json'), JSON.stringify({ [LID]: { account: 'acct-one', slots: { [OLD]: 7 }, tokens: { [OLD]: [1, 2, 3] } } }));
+// (as before 2026-12-15: a Claude account's under the account alone)
+fs.writeFileSync(path.join(LDIR, 'usage-accounts.json'), JSON.stringify({ [ACCT]: { samples: { [OLD]: { five: null, week: { pct: 7, resets: new Date(OLD + 3 * 24 * 3600e3).toISOString() } } }, live: null } }));
+fs.writeFileSync(path.join(LDIR, 'cost-machines.json'), JSON.stringify({ [LID]: { account: ACCT, slots: { [OLD]: 7 }, tokens: { [OLD]: [1, 2, 3] } } })); // (as before 2026-12-15: Claude's at the top)
 put(RDIR, [0, 1, 3, 4, 5, 8, 9, 10].map(sample));
 
 const { client, token, req, cmd } = await startClient(PORT, { env, host: 'syncbox', fresh: false });
@@ -55,7 +60,7 @@ let localDaemon = null;
 try {
   const T = eventStream(PORT, token); // (what a page is sent: its sync bar is checked below)
   const on = (target, body) => req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token, 'x-target': target }, body: JSON.stringify(body) }).then((r) => JSON.parse(r.body));
-  await until(async () => (await cmd({ type: 'usageHistory', days: 35 })).data?.length === 8, 30000, 'the server is connected and lists its 8 samples');
+  await until(async () => (await cmd({ type: 'usageHistory', engine: 'claude', days: 35 })).data?.length === 8, 30000, 'the server is connected and lists its 8 samples');
   // What a page has been sent about the rounds (`msgs`: since then): each as { text, levels (percent, in order), waiting (at each level) }.
   const syncRounds = (msgs = T.msgs) => {
     const out = [];
@@ -86,9 +91,10 @@ try {
   const whole = '0,1,2,3,4,5,6,7,8,9,10,11';
   await until(() => slots(LDIR).join() === whole && slots(RDIR).join() === whole, 20000, 'both machines have all 12 samples, in order');
   check(slots(LDIR).join() === whole, `this machine got the server's samples (${slots(LDIR)})`);
+  check([LDIR, RDIR].every((d) => !fs.existsSync(path.join(d, 'usage.jsonl')) && fs.existsSync(path.join(d, `usage-claude-${ACCT}.jsonl`))), 'each daemon moved Claude\'s samples from before into its account\'s file');
   check(slots(RDIR).join() === whole, `the server got this machine's (${slots(RDIR)})`);
   check(JSON.stringify(read(LDIR)) === JSON.stringify(read(RDIR)) && JSON.stringify(read(LDIR)[3]) === JSON.stringify(sample(3)), 'a copied sample is the same on both, windows and reset times included');
-  check((await cmd({ type: 'usageHistory', days: 35 })).data?.length === 12, 'the Usage page of the server now gets 12 samples');
+  check((await cmd({ type: 'usageHistory', engine: 'claude', days: 35 })).data?.length === 12, 'the Usage page of the server now gets 12 samples');
 
   // ---- the Usage page's sync bar: each round of questions to the machines, as far as their answers have arrived ----
   {
@@ -109,46 +115,49 @@ try {
 
   // ---- what the work cost: a daemon counts its own machine only; the client keeps every machine's totals here and adds them up ----
   const both = '2:20,3:70,5:20';
-  await until(async () => costOf((await cmd({ type: 'usageCost' })).data) === both && costOf((await on('local', { type: 'usageCost' })).data) === both, 20000, 'the client knows what both machines spent');
-  check(costOf((await cmd({ type: 'usageCost' })).data) === both, `the Usage page of the server shows both machines' cost (${costOf((await cmd({ type: 'usageCost' })).data)})`);
-  check(costOf((await on('local', { type: 'usageCost' })).data) === both, `and so does this machine's (${costOf((await on('local', { type: 'usageCost' })).data)})`);
-  const own = async (dir) => costOf((await daemonAsk(dir, { type: 'usageCost' }))?.data);
+  await until(async () => costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data) === both && costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === both, 20000, 'the client knows what both machines spent');
+  check(costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data) === both, `the Usage page of the server shows both machines' cost (${costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data)})`);
+  check(costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === both, `and so does this machine's (${costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data)})`);
+  const own = async (dir) => costOf((await daemonAsk(dir, { type: 'usageCost', engine: 'claude' }))?.data);
   check(await own(RDIR) === '3:40,5:20' && await own(LDIR) === '2:20,3:30', `each daemon counts its own machine only, at the prices of the time of each answer (${await own(RDIR)} / ${await own(LDIR)})`);
   const STORE = path.join(LDIR, 'cost-machines.json');
   const kept = () => { try { return JSON.parse(fs.readFileSync(STORE, 'utf8')); } catch { return {}; } };
   const idOf = (dir) => fs.readFileSync(path.join(dir, 'machine'), 'utf8').trim();
-  check(JSON.stringify(Object.keys(kept()).sort()) === JSON.stringify([idOf(LDIR), idOf(RDIR)].sort()) && idOf(LDIR) !== idOf(RDIR) && kept()[idOf(RDIR)].account === 'acct-one',
+  check(JSON.stringify(Object.keys(kept()).sort()) === JSON.stringify([idOf(LDIR), idOf(RDIR)].sort()) && idOf(LDIR) !== idOf(RDIR) && !kept()[idOf(RDIR)].account,
     'the totals of both are kept on this computer, by machine, with the account');
-  check(Object.values(kept()[idOf(RDIR)]?.slots || {}).join() === '40,20', `as totals by half hour, not the answers (${JSON.stringify(kept()[idOf(RDIR)])})`);
+  const claudeOf = (id) => kept()[id]?.engines?.claude;
+  check(Object.values(claudeOf(idOf(RDIR))?.slots || {}).join() === '40,20', `as totals by half hour and engine, not the answers (${JSON.stringify(kept()[idOf(RDIR)])})`);
   check(!fs.existsSync(path.join(RDIR, 'cost-machines.json')) && !fs.existsSync(path.join(RDIR, 'cost.json')) && !fs.existsSync(path.join(LDIR, 'cost.json')), 'nothing of it is written on the server, and no daemon keeps another machine\'s');
   // more work in a half hour already collected: its total grows here, and nothing is counted twice
   fs.appendFileSync(path.join(RCOST, '-project', 'session.jsonl'), JSON.stringify({ type: 'assistant', timestamp: new Date(sample(5).t + 120e3).toISOString(), message: { id: 'msg_f', model: 'claude-opus-5-5', usage: { input_tokens: 0, output_tokens: 1e6 } } }) + '\n');
   const grown = '2:20,3:70,5:40';
-  check(costOf((await on('local', { type: 'usageCost' })).data) === grown, `the page gets the totals as they are now, not as they were at the last round (${costOf((await on('local', { type: 'usageCost' })).data)})`);
+  check(costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === grown, `the page gets the totals as they are now, not as they were at the last round (${costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data)})`);
   await moreRounds('Reading what the work cost', 2, 'two more rounds of reading the costs');
-  check(costOf((await on('local', { type: 'usageCost' })).data) === grown && costOf((await cmd({ type: 'usageCost' })).data) === grown, 'round after round the sums stay the same');
+  check(costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === grown && costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data) === grown, 'round after round the sums stay the same');
   // totals on file from another price table (prices mended since): taken as they are now, lower ones too;
   // a half hour no transcript is left for keeps what it had. With the same table, a lower total is not taken.
-  const R = idOf(RDIR), table = (await daemonAsk(RDIR, { type: 'costDump' }))?.data?.prices;
-  check(/^[0-9a-f]{12}$/.test(table || '') && kept()[R].prices === table && kept()[idOf(LDIR)].prices && kept()[idOf(LDIR)].prices !== table,
+  const R = idOf(RDIR), table = (await daemonAsk(RDIR, { type: 'costDump' }))?.data?.engines?.claude?.prices;
+  check(/^[0-9a-f]{12}$/.test(table || '') && claudeOf(R).prices === table && claudeOf(idOf(LDIR)).prices && claudeOf(idOf(LDIR)).prices !== table,
     `a machine says which price table priced its totals, and it is kept with them (${table} / ${JSON.stringify(kept()[R])})`);
-  const reprice = (prices, slots) => fs.writeFileSync(STORE, JSON.stringify({ ...kept(), [R]: { ...kept()[R], prices, slots: { ...kept()[R].slots, ...slots } } }));
+  const withClaude = (id, c) => ({ ...kept(), [id]: { ...kept()[id], engines: { ...kept()[id].engines, claude: c } } });
+  const reprice = (prices, slots) => fs.writeFileSync(STORE, JSON.stringify(withClaude(R, { ...claudeOf(R), prices, slots: { ...claudeOf(R).slots, ...slots } })));
   reprice('an-older-table', { [sample(5).t]: 99, [sample(6).t]: 7 });
-  check(costOf((await on('local', { type: 'usageCost' })).data) === `${grown},6:7` && kept()[R].prices === table && kept()[R].slots[sample(5).t] === 40,
-    `totals priced by an older table are replaced by the new prices, lower ones too (${costOf((await on('local', { type: 'usageCost' })).data)})`);
+  check(costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === `${grown},6:7` && claudeOf(R).prices === table && claudeOf(R).slots[sample(5).t] === 40,
+    `totals priced by an older table are replaced by the new prices, lower ones too (${costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data)})`);
   reprice(table, { [sample(5).t]: 99 });
-  check(costOf((await on('local', { type: 'usageCost' })).data) === '2:20,3:70,5:99,6:7', 'with the same table a total only grows');
-  fs.writeFileSync(STORE, JSON.stringify({ ...kept(), [R]: { ...kept()[R], slots: Object.fromEntries(Object.entries(kept()[R].slots).filter(([t]) => +t !== sample(6).t).map(([t, v]) => [t, +t === sample(5).t ? 40 : v])) } }));
-  check(costOf((await on('local', { type: 'usageCost' })).data) === grown, `(back as it was: ${costOf((await on('local', { type: 'usageCost' })).data)})`);
-  // a machine that is out of reach stays on file; one logged in to another account is added in too
-  fs.writeFileSync(STORE, JSON.stringify({ ...kept(), 'machine-away': { account: 'acct-one', slots: { [sample(7).t]: 5 } }, 'machine-of-another': { account: 'acct-two', slots: { [sample(8).t]: 9 } } }));
-  check(costOf((await cmd({ type: 'usageCost' })).data) === `${grown},7:5,8:9`, `a machine not connected now still counts, and so does another account's (${costOf((await cmd({ type: 'usageCost' })).data)})`);
+  check(costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === '2:20,3:70,5:99,6:7', 'with the same table a total only grows');
+  fs.writeFileSync(STORE, JSON.stringify(withClaude(R, { ...claudeOf(R), slots: Object.fromEntries(Object.entries(claudeOf(R).slots).filter(([t]) => +t !== sample(6).t).map(([t, v]) => [t, +t === sample(5).t ? 40 : v])) })));
+  check(costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === grown, `(back as it was: ${costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data)})`);
+  // a machine that is out of reach stays on file; one logged in to another account is added in too (written as before
+  // 2026-12-15: Claude's at the top)
+  fs.writeFileSync(STORE, JSON.stringify({ ...kept(), 'machine-away': { account: ACCT, slots: { [sample(7).t]: 5 } }, 'machine-of-another': { account: 'acct-two', slots: { [sample(8).t]: 9 } } }));
+  check(costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data) === `${grown},7:5,8:9`, `a machine not connected now still counts, and so does another account's (${costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data)})`);
   const helloC = (await daemonAsk(LDIR, { type: 'ping' }))?.hello;
   const pageDump = await req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify({ type: 'costDump' }) });
   check(helloC.commands.includes('usageCost') && !helloC.commands.includes('costDump') && pageDump.status !== 200, `the page asks for the cost only through usageCost (${pageDump.status})`);
 
   // ---- with a tab on this machine too (its connection is the one used), on the timer: later gaps are filled both ways ----
-  check((await on('local', { type: 'usageHistory', days: 35 })).data?.length === 12, 'and so does the Usage page of this machine');
+  check((await on('local', { type: 'usageHistory', engine: 'claude', days: 35 })).data?.length === 12, 'and so does the Usage page of this machine');
   const older = (k) => ({ ...sample(0), t: sample(0).t - k * HALF });
   add(RDIR, older(1));
   add(LDIR, older(2));
@@ -163,8 +172,8 @@ try {
     add(LDIR, at(3, 30));
     add(RDIR, at(3, 33));
     const fresh = { t: last + HALF, five: { pct: 12, resets: sample(0).five.resets }, week: { pct: 60, resets: sample(0).week.resets } };
-    await daemonAsk(RDIR, { type: 'usageMerge', account: 'acct-one', samples: [fresh] }); // (its level is now 60%)
-    const page = async (get) => JSON.stringify([(await get({ type: 'usageHistory', days: 35 })).data, (await get({ type: 'usageForecast' })).data, (await get({ type: 'limits' })).data]);
+    await daemonAsk(RDIR, { type: 'usageMerge', engine: 'claude', account: ACCT, samples: [fresh] }); // (its level is now 60%)
+    const page = async (get) => JSON.stringify([(await get({ type: 'usageHistory', engine: 'claude', days: 35 })).data, (await get({ type: 'usageForecast', engine: 'claude' })).data, (await get({ type: 'limits', engine: 'claude' })).data]);
     const there = await page(cmd), here = await page((b) => on('local', b));
     const h = JSON.parse(there);
     check(there === here, 'the Usage page of the server and of this machine get the same history, estimate and level');
@@ -172,24 +181,24 @@ try {
     check(h[2]?.week?.pct === 60 && h[1]?.week?.pct === 60, `the newest level any machine has is the level, and the estimate starts from it (${JSON.stringify(h[2]?.week)} / ${h[1]?.week?.pct})`);
     const own = (dir) => read(dir).find((x) => x.t === older(3).t)?.week.pct;
     check(own(LDIR) === 30 && own(RDIR) === 33, `(each daemon's own file still has its own reading: ${own(LDIR)} / ${own(RDIR)})`);
-    const acct = JSON.parse(fs.readFileSync(path.join(LDIR, 'usage-accounts.json'), 'utf8'))['acct-one'];
+    const acct = JSON.parse(fs.readFileSync(path.join(LDIR, 'usage-accounts.json'), 'utf8'))[`claude:${ACCT}`];
     check(Object.keys(acct.samples).length === h[0].length + 1 && acct.live.week.pct === 60 && !fs.existsSync(path.join(RDIR, 'usage-accounts.json')), 'the account\'s history and level are kept on this computer, not on the server');
     // what is on file here from before the last 14 days stays, round after round, and the page gets it when it asks for all
-    const all = (await cmd({ type: 'usageHistory', days: 35, all: true })).data, oldCost = (await cmd({ type: 'usageCost' })).data?.find(([t]) => t === OLD);
+    const all = (await cmd({ type: 'usageHistory', engine: 'claude', days: 35, all: true })).data, oldCost = (await cmd({ type: 'usageCost', engine: 'claude' })).data?.find(([t]) => t === OLD);
     check(all?.[0]?.t === OLD && all.length === h[0].length + 1 && !h[0].some((x) => x.t === OLD) && acct.samples[OLD]?.week?.pct === 7,
       `the client keeps the samples from before what a daemon keeps for good, and hands them over when all are asked for (${all?.length} of them, ${h[0].length} in the last 35 days)`);
-    check(JSON.stringify(oldCost) === JSON.stringify([OLD, 7, 1, 2, 3, 0]) && kept()[LID]?.slots?.[OLD] === 7, `and what the work cost then (${JSON.stringify(oldCost)})`);
+    check(JSON.stringify(oldCost) === JSON.stringify([OLD, 7, 1, 2, 3, 0]) && claudeOf(LID)?.slots?.[OLD] === 7, `and what the work cost then (${JSON.stringify(oldCost)})`);
     await until(() => read(LDIR).length === 16 && read(RDIR).length === 16, 20000, 'the newer sample reaches this machine\'s daemon too');
   }
 
   // ---- what a daemon takes ----
   const hello = (await daemonAsk(LDIR, { type: 'ping' }))?.hello;
   check(hello?.usageSync === true && !hello.commands.includes('usageDump') && !hello.commands.includes('usageMerge'), 'a daemon says it can compare usage, and keeps the commands from the page');
-  const viaPage = await req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify({ type: 'usageMerge', account: 'acct-one', samples: [older(5)] }) });
+  const viaPage = await req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify({ type: 'usageMerge', engine: 'claude', account: ACCT, samples: [older(5)] }) });
   check((viaPage.status !== 200 || JSON.parse(viaPage.body).error) && read(RDIR).length === 16, `the page cannot send them (${viaPage.status} ${viaPage.body.slice(0, 80)})`);
-  const other = await daemonAsk(LDIR, { type: 'usageMerge', account: 'acct-two', samples: [older(5)] });
+  const other = await daemonAsk(LDIR, { type: 'usageMerge', engine: 'claude', account: 'acct-two', samples: [older(5)] });
   check(other?.error && read(LDIR).length === 16, `samples of another account are refused (${other?.error})`);
-  const junk = await daemonAsk(LDIR, { type: 'usageMerge', account: 'acct-one', samples: [
+  const junk = await daemonAsk(LDIR, { type: 'usageMerge', engine: 'claude', account: ACCT, samples: [
     { ...older(5), t: older(5).t + 7 * 60e3 }, // not on the clock
     { ...older(5), t: Date.now() + HALF }, // not yet
     { t: older(5).t }, // no level
@@ -199,7 +208,7 @@ try {
   ] });
   check(junk?.data?.added === 0 && read(LDIR).length === 16, `off the clock, in the future, without a level or already on file: not taken (${JSON.stringify(junk?.data || junk?.error)})`);
   const dump = await daemonAsk(RDIR, { type: 'usageDump', days: 35 });
-  check(dump?.data?.account === 'acct-one' && dump.data.samples.length === 16, 'a daemon hands out its samples with its account');
+  check(dump?.data?.engines?.claude?.account === ACCT && dump.data.engines.claude.samples.length === 16 && !('account' in dump.data), 'a daemon hands out each engine\'s samples with its account');
 
   // ---- the sync bar goes by how much of the answers has arrived, not by how many machines have answered ----
   {
@@ -217,7 +226,7 @@ try {
     check(r && r.levels.every((v, i) => !i || v >= r.levels[i - 1]), `a long answer moves the bar as it arrives, chunk by chunk (${r?.levels.join(' > ')})`);
     const alone = r ? r.levels.filter((v, i) => r.waiting[i] === 'syncbox') : [];
     check(alone.length > 0 && alone[0] < 10, `and this machine's short answer, already in, is a small part of it: one of two machines is not half (${alone[0]}% with the server still sending)`);
-    check((await cmd({ type: 'usageHistory', days: 35 })).data?.length === 16 + many.length, 'the answers are read as before');
+    check((await cmd({ type: 'usageHistory', engine: 'claude', days: 35 })).data?.length === 16 + many.length, 'the answers are read as before');
   }
 
   // ---- a usage API that gives nothing: asked again 3 times, further and further apart, then a message is sent for the numbers ----
@@ -249,7 +258,7 @@ try {
         await until(() => fs.existsSync(path.join(dir, 'daemon.sock')), 10000, `the daemon with a refusing usage API is up (${name})`);
         const said = (re) => fs.readFileSync(logFile, 'utf8').split('\n').filter((l) => re.test(l)).map((l) => l.replace(/^\S+ /, ''));
         // (`sample`: what the sampler does every minute, here on demand; `limits`: a page asking for the level)
-        await fn({ dir, hits, said, limits: () => daemonAsk(dir, { type: 'limits' }), sample: (usageInterval = 30) => daemonAsk(dir, { type: 'setSettings', usageInterval }) });
+        await fn({ dir, hits, said, limits: () => daemonAsk(dir, { type: 'limits', engine: 'claude' }), sample: (usageInterval = 30) => daemonAsk(dir, { type: 'setSettings', usageInterval }) });
       } finally {
         killDaemon(dir);
         api.close();
@@ -285,7 +294,7 @@ try {
         `then a message is sent, and what it brings back is the slot's sample (${JSON.stringify(got)})`);
       const lim = await limits();
       check(lim?.data?.five?.pct === 7 && lim.data.week?.pct === 21, `and the level on screen (${JSON.stringify(lim?.data)})`);
-      const msgs = said(/usage: asked with a message/), again = said(/usage: nothing/);
+      const msgs = said(/usage of claude: asked the costly way/), again = said(/usage of claude: nothing \(/);
       check(msgs.length === 1 && again.length === 4 && /in 1 s/.test(again[0]) && /not asked again/.test(again[3]), `once, and the log says each step (${[...again, ...msgs].join(' | ')})`);
     });
 

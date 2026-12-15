@@ -294,7 +294,10 @@ export const OPS = {
   logout: op('engine', ['account'], {}, DONE),
   // What the Usage page is drawn from (../usage.mjs): the limits are sampled on the clock, and the rows (an answer each, or
   // a half hour's together; no cost: no price is known for the model) are added up by half hour.
-  limits: op('engine', ['usage.limits'], {}, { windows: list(WINDOW) }),
+  // limits: it throws when it can't tell now (it is asked again later); `retry`: nor now, and it is not to be asked again
+  // before then; no windows: the login has no limits. `costly`: it may spend a little of the plan to learn them (a short
+  // message), asked once in a sample's slot when nothing else told them in time.
+  limits: op('engine', ['usage.limits'], { 'costly?': 'bool' }, { windows: list(WINDOW), 'retry?': 'num' }),
   spend: op('engine', ['usage.spend'], { from: 'num', 'to?': 'num', 'id?': 'str' }, { rows: list({ at: 'num', model: 'str', tokens: TOKENS, 'cost?': 'num' }), 'prices?': 'str' }), // (id: of this conversation alone, its subagents with it; prices: which price table made the costs)
   // (default: what the engine's own configuration has chosen; cacheMs: how long the context stays cached after a turn)
   models: op('engine', ['model.list'], { 'cwd?': 'str' }, { models: list({ id: 'str', label: 'str', 'description?': 'str', 'context?': 'num', 'efforts?': list({ id: 'str', label: 'str' }), 'effort?': 'str', 'cacheMs?': 'num' }), 'default?': 'str' }),

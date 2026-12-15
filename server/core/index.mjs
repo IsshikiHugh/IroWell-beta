@@ -124,10 +124,13 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   // after a sign-in elsewhere. An engine that can't answer (not installed) has no notice.
   const signins = new Map(); // engine id -> { signedIn, command? }
   let signinTimer = null, signinAt = 0;
+  const who = new Map(); // engine id -> { key: whose its usage is (accountKey), at: when its account said so }
+  const keyOf = (id, a) => (a?.signedIn === false ? '' : accountKey(a?.id || ((a?.email || a?.name) && `${id} ${a.email || a.name}`)));
   function gotSignin(id, a) {
     const now = { signedIn: a?.signedIn !== false, ...(a?.signedIn === false && a.command ? { command: a.command } : {}) }, was = signins.get(id);
     signins.set(id, now);
-    onAccount(id, a || { signedIn: true });
+    if (a) who.set(id, { key: keyOf(id, a), at: Date.now() });
+    onAccount(id, a || { signedIn: true }, a ? keyOf(id, a) : undefined);
     if (!was || was.signedIn !== now.signedIn || was.command !== now.command) partial('', { op: 'signin', engine: id, label: declared.get(id).label, ...now });
     clearTimeout(signinTimer);
     if ([...signins.values()].some((x) => !x.signedIn)) signinTimer = setTimeout(() => checkSignins(true), signinMs);
@@ -716,16 +719,21 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     tasksOf, showTasks,
     // Each engine's side of the plan usage (engineUsage, ../usage.mjs). One that never ran a conversation here has no records to read.
     usages: () => [...declared.keys()].map((id) => { let prices = ''; return {
-      id, up: () => running.has(id) && can(id, 'usage.limits'), prices: () => prices,
+      id, up: () => running.has(id) && can(id, 'usage.limits') && signins.get(id)?.signedIn !== false, prices: () => prices,
       async spend(from = Date.now() - KEEP_DAYS * 24 * 3600 * 1000) {
         if ((!running.has(id) && !records(id).length) || !can(id, 'usage.spend')) return [];
         const r = await api(id).spend({ from });
         prices = r.prices || '';
         return slotsOf(r.rows);
       },
-      async ask() {
-        const who = can(id, 'account') ? await api(id).account() : {};
-        return { account: who.signedIn === false ? '' : accountKey((who.email || who.name) && `${id} ${who.email || who.name}`), windows: can(id, 'usage.limits') ? (await api(id).limits()).windows : [] };
+      // (whose: as its account last said, if within the last half hour, else asked)
+      async ask({ costly = false } = {}) {
+        let had = who.get(id);
+        if (!(had && Date.now() - had.at < 30 * 60e3) && can(id, 'account')) who.set(id, had = { key: keyOf(id, await api(id).account()), at: Date.now() });
+        const account = had?.key || '';
+        if (!can(id, 'usage.limits')) return { account, windows: [] };
+        const r = await api(id).limits(costly ? { costly } : {});
+        return { account, windows: r.windows, ...(r.retry ? { retry: r.retry } : {}) };
       },
     }; }),
     onLimits(fn) { gotLimits = fn; },
