@@ -33,7 +33,7 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //   resetEvents(sid, seqs)                        takes events out of the log
 //   resolveDir, addFolder, saveMedia, shownOf, workOf
 //   instructions(), skills()                      what every conversation is told, IroWell's skills
-//   toolsOf(sid)                                  IroWell's tools for that session (the contract's TOOLS_SERVER)
+//   toolsOf(sid)                                  IroWell's tools for that session, or for an agent of IroWell's (the contract's TOOLS_SERVER)
 //   turnNotes(s)                                  [text] to go with a message (the user's changes to the progress list…)
 //   toolRan(s, item)                              what there is to say about a tool that ran ('' for nothing)
 //   suggests()                                    whether anyone wants a guess at the next message
@@ -46,6 +46,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [], defaultsOf = () => null }) {
   const declared = new Map(engines.map((e) => [e.id, e]));
   const running = new Map(); // engine id -> its operations
+  const helpers = new Map(); // id of an agent of IroWell's own that runs -> { engine, cwd, title } (agent below)
   const api = (id) => {
     const engine = declared.get(id);
     if (!engine) throw new Error(`no engine ${id} on this server`);
@@ -699,6 +700,17 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       void drain(s);
       return s;
     },
+    // An agent of IroWell's own (the contract's helper.agent: `prompt`, `cwd`, `tools`, `approve`, `system`, `signal`): a
+    // temporary session in a folder, which leaves no conversation, with IroWell's tools as a session has them (helper(id)
+    // is who it is to them: { engine, cwd, title }). `engine`: the one to run it, else another here that can. Gives its answer.
+    async agent({ engine, title = 'An agent of IroWell’s', ...a }) {
+      const id = [engine, ...declared.keys()].find((x) => declared.has(x) && can(x, 'helper.agent'));
+      if (!id) throw new Error('No engine here can run an agent of IroWell’s');
+      const hid = `helper-${randomUUID()}`, tools = toolsOf(hid);
+      helpers.set(hid, { engine: id, cwd: a.cwd, title });
+      try { return await api(id).agent({ ...a, ...(tools ? { sessionTools: tools } : {}) }); } finally { helpers.delete(hid); }
+    },
+    helper: (hid) => helpers.get(hid),
     // What a session runs in the background (its tasks, as the Tasks tab lists them), and the tab told again of them
     // and of its processes (`s.procs`, `s.units`: set by the process scan).
     tasksOf, showTasks,

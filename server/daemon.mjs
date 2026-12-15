@@ -2150,7 +2150,7 @@ async function toolHere(tool, a, { self = null, from, allow }) {
 Object.assign(handlers, {
   // From the tools' process of session `sid` (tools.mjs).
   async sessionTool(c, { sid, tool, args }) {
-    const s = sessions.get(sid);
+    const s = sessions.get(sid) || core.helper(sid); // (or an agent of IroWell's: a temporary session in a folder)
     if (!s || s.closed || !core.has(s.engine)) throw new Error('This session is not open in IroWell');
     if (!TOOL_NAMES.includes(tool)) throw new Error(`No tool ${tool}`);
     const { server: named = '', ...a } = args && typeof args === 'object' ? args : {};

@@ -318,7 +318,7 @@ export const OPS = {
   // process is the conversation's, whoever runs it; once it is gone, it was left behind, of a conversation of IroWell's
   // or not. Answered at once, not by a promise: a scan asks it of every process.
   ownerOf: op('engine', ['tasks'], { env: map('str'), 'ancestors?': list({ cmd: 'str', own: 'bool' }) }, { 'id?': 'str', 'attached?': 'bool', 'runtime?': 'num' }),
-  agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', 'tools?': list('str'), 'approve?': 'any', 'system?': 'str', 'signal?': 'any' }, { text: 'str' }), // (approve: asked before each tool, ({ name, input }) → true, or why not; no tools: one question, one answer)
+  agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', 'tools?': list('str'), 'approve?': 'any', 'system?': 'str', 'sessionTools?': TOOLS_SERVER, 'signal?': 'any' }, { text: 'str' }, { sessionTools: 'session.tools' }), // (approve: asked before each tool, ({ name, input }) → true, or why not; no tools: one question, one answer. sessionTools: IroWell's tools, as a session has them, never asked about)
   start: op('engine', ['session.start'], SESSION, HANDLE, { tools: 'session.tools' }),
   resume: op('engine', ['session.resume'], { ...SESSION, id: 'str' }, HANDLE, { tools: 'session.tools' }),
   fork: op('engine', ['fork'], { ...SESSION, id: 'str', 'at?': 'str' }, HANDLE, { tools: 'session.tools' }), // (at: the last turn it keeps, none: all of them; the turns keep their ids)

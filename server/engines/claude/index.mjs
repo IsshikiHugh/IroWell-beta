@@ -870,9 +870,10 @@ function create(host, { suggests = () => false, limits: planLimits = async () =>
       const id = env.CLAUDE_CODE_SESSION_ID, cli = /^\d+$/.test(env.CLAUDE_PID || '') ? Number(env.CLAUDE_PID) : 0; // (its Bash tool says which CLI ran it)
       return id && /^[0-9a-f-]{36}$/.test(id) ? { id, ...(cli ? { runtime: cli } : {}), ...(ancestors.some((a) => !a.own && /(?:^|\/)claude(?:\s|$)/.test(a.cmd)) ? { attached: true } : {}) } : {};
     },
-    async agent({ prompt, cwd, tools = [], approve, system, signal }) {
+    async agent({ prompt, cwd, tools = [], approve, system, sessionTools, signal }) {
       let text = '';
-      await oneShot({ prompt, options: { cwd, tools, maxTurns: tools.length ? 30 : 1, persistSession: false, ...(system ? { systemPrompt: system } : {}),
+      await oneShot({ prompt, options: { cwd, tools, maxTurns: tools.length || sessionTools ? 30 : 1, persistSession: false, ...(system ? { systemPrompt: system } : {}),
+        ...(sessionTools ? { allowedTools: [`mcp__${sessionTools.name}`], mcpServers: { [sessionTools.name]: { type: 'stdio', command: sessionTools.command, args: sessionTools.args, env: sessionTools.env } } } : {}),
         ...(approve ? { canUseTool: async (name, input) => { const ok = await approve({ name, input }); return ok === true ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: String(ok || 'Not allowed') }; } } : {}) } }, async (q) => {
         signal?.addEventListener('abort', () => { try { q.close(); } catch {} }, { once: true });
         for await (const m of q) {

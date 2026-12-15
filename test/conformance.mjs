@@ -302,6 +302,10 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
     const plain = await api.agent({ prompt: say.text, cwd }), tools = await api.agent({ prompt: say.tool, cwd, tools: ['Read'], approve: async (t) => { asked.push(t.name); return 'not now'; } });
     return needs(plain.text && tools.text && asked.length, `it asked ${asked.length} times`) || needs(await list() === before, 'it is in the list of conversations');
   });
+  await may('helper.agent', 'it is given IroWell’s tools, as a session is', async () => {
+    const r = given((await api.agent({ prompt: say.given, cwd, sessionTools: TOOLS })).text);
+    return needs(String(r.tools || '').split(/[\s,]+/).includes(TOOLS.name), `it was given ${JSON.stringify(r.tools)}`);
+  });
   await may('account', 'signing out and in again, step by step', async () => {
     if (!(await api.account()).signedIn) return 'not signed in to begin with';
     await api.logout();

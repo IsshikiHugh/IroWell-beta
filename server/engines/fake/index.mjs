@@ -408,7 +408,10 @@ function create(host, can, { script, pace }) {
     async read({ id }) { return { events: load(id).turns.flatMap((t) => t.events) }; },
     async rename({ id, title }) { const c = live.get(id)?.c || load(id); c.title = title; save(c); },
     ownerOf({ env }) { return env.FAKE_SESSION ? { id: env.FAKE_SESSION } : {}; },
-    async agent({ prompt, tools = [], approve, signal }) {
+    async agent({ prompt, tools = [], approve, system, sessionTools, signal }) {
+      if (/^What were you given/.test(prompt)) return { text: JSON.stringify({ instructions: system, skills: [], tools: sessionTools, images: [] }) }; // (as a session says it)
+      const use = sessionTools && prompt.match(/^Use (list_servers|list_sessions|read_session|send_to_session)\b\s*([^]*)$/);
+      if (use) return { text: (await callTool(sessionTools, use[1], use[2].trim() ? JSON.parse(use[2]) : {}, signal)).text };
       const said = [];
       for (const name of tools) {
         if (signal?.aborted) throw new Error('stopped');

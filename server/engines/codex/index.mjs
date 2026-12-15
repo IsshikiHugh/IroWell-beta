@@ -260,9 +260,12 @@ function create(host) {
     try { ok = H.tools.length && H.approve ? await H.approve(tool) : 'This agent has no tools'; } catch (e) { ok = e.message; }
     rpc.answer(id, { decision: ok === true ? 'accept' : 'decline' });
   }
-  async function agent({ prompt, cwd, tools = [], approve, system, signal }) {
+  // (IroWell's tools, as Codex is given an MCP server: the user's own are kept beside it)
+  const toolsServer = (t) => ({ command: t.command, args: t.args, env: t.env, default_tools_approval_mode: 'approve', tool_timeout_sec: 900 });
+  async function agent({ prompt, cwd, tools = [], approve, system, sessionTools, signal }) {
     await rpc.start();
-    const { thread } = await rpc.call('thread/start', { cwd, ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only', serviceName: 'irowell', ...(system ? { developerInstructions: system } : {}) });
+    const { thread } = await rpc.call('thread/start', { cwd, ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only', serviceName: 'irowell', ...(system ? { developerInstructions: system } : {}),
+      ...(sessionTools ? { config: { [`mcp_servers.${sessionTools.name}`]: toolsServer(sessionTools) } } : {}) });
     let turn = null;
     const H = { text: '', tools, approve };
     const over = new Promise((resolve, reject) => { H.done = (e) => (e ? reject(e) : resolve()); });
@@ -311,7 +314,6 @@ function create(host) {
   // ---- a session ----
   // IroWell's tools, as one of the thread's MCP servers (beside the user's own: a key of that table, not the table): they ask
   // the user themselves where they must, so Codex runs them without asking, and lets a call wait while the user is asked.
-  const toolsServer = (t) => ({ command: t.command, args: t.args, env: t.env, default_tools_approval_mode: 'approve', tool_timeout_sec: 900 });
   async function open(method, a) {
     opening++;
     let S = null;
