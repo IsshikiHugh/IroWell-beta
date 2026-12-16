@@ -57,7 +57,7 @@ export function initDiagrams(openModal) {
     else if (act === 'copy') {
       let ok = true;
       try { await navigator.clipboard.writeText(block.querySelector('.diagram-source code').textContent); } catch { ok = false; }
-      b.dataset.done = ok ? '✓' : '✕'; // style.css shows it in place of the icon for a moment
+      b.dataset.done = ok ? '✓' : '✕'; // style/markdown.css shows it in place of the icon for a moment
       setTimeout(() => delete b.dataset.done, 1200);
     } else if (act === 'expand') {
       const body = openModal('Diagram');

@@ -1,6 +1,6 @@
 // A full page in place of the conversation, opened from Settings (UI Skills, Output style): a bar with its
 // title, a line about it and the way back, then what `build()` gives. ⌘/Ctrl-S calls `save` while it shows.
-// It is made the first time it shows; <main> has the class `mode` while it does (style.css).
+// It is made the first time it shows; <main> has the class `mode` while it does (style/pages.css).
 import { h, button, highlight, langOf } from './render.js';
 
 export function fullPage({ id, mode, title, sub, build, save }) {

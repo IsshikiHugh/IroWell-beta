@@ -157,7 +157,7 @@ function roleParts(text) {
   return parts;
 }
 
-// A log in a reply shows its first line until its dot is clicked (style.css): .more marks one that has more than that,
+// A log in a reply shows its first line until its dot is clicked (style/markdown.css): .more marks one that has more than that,
 // again whenever its width changes.
 const logObserver = new ResizeObserver((entries) => {
   for (const { target } of entries) {
@@ -178,7 +178,7 @@ export function markdown(text, bare = '') {
   const html = parts.map((p) => ({ ...p, kind: p.kind || bare })).map((p) => (p.kind ? `<div class="md-role md-${p.kind}"${p.n ? ` data-n="${p.n}"` : ''}>${p.kind === 'log' ? '<button class="md-log-dot" type="button"></button>' : ''}<div class="md-role-body">${md.parse(p.text)}</div></div>` : md.parse(p.text))).join('');
   div.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
   for (const log of div.querySelectorAll('.md-log')) logObserver.observe(log);
-  // A table sits in a wrapper so a wide one can spread past the text column (style.css: .table-wrap).
+  // A table sits in a wrapper so a wide one can spread past the text column (style/markdown.css: .table-wrap).
   for (const t of div.querySelectorAll('table')) { const w = h('div', 'table-wrap'); t.replaceWith(w); w.append(t); }
   linkPaths(div);
   if (sawDiagram) for (const el of div.querySelectorAll('.diagram-block')) { fillDiagram(el); restoreView(el); }
@@ -317,7 +317,7 @@ export const fmtK = (n) => {
   return String(Math.round(n));
 };
 // A bar filled to `w` percent (the width as given; none: not yet), coloured by `level` (limitLevel's warm or hot);
-// `cls`: its kind (style.css, after .uc-bar). set(w) fills it again.
+// `cls`: its kind (style/sidebar.css, after .uc-bar). set(w) fills it again.
 export function bar(w, { cls, level } = {}) {
   const fill = h('span', 'uc-fill' + (level ? ` ${level}` : ''));
   const el = h('div', `uc-bar ${cls}`);

@@ -4,7 +4,7 @@
 import { h } from './render.js';
 import { enhanceSelect } from './dropdown.js';
 
-// How an option is coloured: by how much it lets through (the dots of the permission modes, style.css).
+// How an option is coloured: by how much it lets through (the dots of the permission modes, style/dialogs.css).
 const TONE = { ask: 'default', auto: 'acceptEdits', open: 'bypassPermissions' };
 
 // `open()`: the session shown, { s, sid }. `mount(el)` puts the permissions control in the status line. `changed(list)`
