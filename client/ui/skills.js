@@ -4,9 +4,9 @@
 // each skill's description, how it is used and its text. IroWell's part and the skills are skills/ in the client's
 // checkout, which servers only ever get from the client (install, update; another host gets them as last
 // committed). An edit not saved yet stays as a draft while the page is closed, until saved or reverted.
-import { h, markdown, highlight, langOf, imeKey } from './render.js';
+import { h, button, markdown, imeKey } from './render.js';
 import { holdToRun, holding } from './hold.js';
-import { fullPage, askFor } from './page.js';
+import { listPage, listItem, choiceCards, fileButtons, askFor } from './page.js';
 
 const MODES = [
   ['passive', 'Passive', 'The agent uses it on its own when it fits; not a / command'],
@@ -19,26 +19,17 @@ const PROMPT = ':prompt', STYLE = ':style'; // the system prompt's two parts' ke
 
 // A text being edited, or its rendering (the reply renderer: a diagram draws as it would in a reply).
 // `mode`: 'edit' or 'preview'; `onMode`: the other one was picked.
-export function textArea({ value, mode, onMode, onInput, placeholder }) {
+function textArea({ value, mode, onMode, onInput, placeholder }) {
   const box = h('div', 'sk-text');
   const tabs = h('div', 'sk-tabs');
-  for (const [m, label] of [['edit', 'Edit'], ['preview', 'Preview']]) {
-    const t = h('button', mode === m ? 'on' : '', label);
-    t.type = 'button';
-    t.onclick = () => onMode(m);
-    tabs.append(t);
-  }
+  for (const [m, label] of [['edit', 'Edit'], ['preview', 'Preview']]) tabs.append(button(label, () => onMode(m), { cls: mode === m ? 'on' : '' }));
   box.append(tabs);
   if (mode === 'preview') {
     const p = markdown(value);
     p.classList.add('sk-preview');
     box.append(p);
   } else {
-    const ta = h('textarea', 'sk-area');
-    ta.value = value;
-    ta.spellcheck = false;
-    ta.placeholder = placeholder;
-    ta.oninput = () => onInput(ta.value);
+    const ta = h('textarea', 'sk-area', null, { value, spellcheck: false, placeholder, oninput: () => onInput(ta.value) });
     box.append(ta);
   }
   return box;
@@ -46,14 +37,10 @@ export function textArea({ value, mode, onMode, onInput, placeholder }) {
 
 // "+ New …" at the foot of a list, which turns into a box for the name: Enter makes it (`create(name)`,
 // false when refused: the box stays), Escape or leaving it empty puts the button back.
-export function newItemRow(label, placeholder, create) {
+function newItemRow(label, placeholder, create) {
   const box = h('div', 'sk-new');
-  const add = h('button', 'sk-add', label);
-  add.type = 'button';
-  add.onclick = () => {
-    const input = h('input');
-    input.placeholder = placeholder;
-    input.spellcheck = false;
+  const add = button(label, () => {
+    const input = h('input', null, null, { placeholder, spellcheck: false });
     const done = async (go) => {
       const name = input.value.trim();
       if (go && name) {
@@ -66,7 +53,7 @@ export function newItemRow(label, placeholder, create) {
     input.onblur = () => { if (!input.value.trim()) done(false); };
     box.replaceChildren(input);
     input.focus();
-  };
+  }, { cls: 'sk-add' });
   box.append(add);
   return box;
 }
@@ -77,18 +64,15 @@ export function createSkillsPage(ctx) {
   let sel = PROMPT;
   let mode = 'edit'; // or 'preview', for the text being edited
   const drafts = new Map(); // key -> the fields as edited (only while they differ from the file)
-  // A list on the left, the editor on the right, where it applies underneath.
-  const page = fullPage({
-    id: 'skillsView', mode: 'skills-mode', title: 'UI Skills', save,
-    sub: 'What the agent is told in every session: the system prompt and the skills. Servers get them from this client.',
-    build: () => {
-      const wrap = h('div', 'sk-wrap');
-      wrap.append(h('nav', 'sk-list'), h('div', 'sk-edit'));
-      wrap.addEventListener('holdend', () => setTimeout(draw));
-      return [wrap, h('div', 'sk-servers')];
-    },
-  });
   let view = null; // its <section>, once shown
+  // A list on the left, the editor on the right, where it applies underneath.
+  const page = listPage({
+    id: 'skillsView', mode: 'skills-mode', title: 'UI Skills', save, load, draw,
+    sub: 'What the agent is told in every session: the system prompt and the skills. Servers get them from this client.',
+    below: () => [h('div', 'sk-servers')],
+    opened: (v) => { view = v; },
+    failed: () => { view.querySelector('.sk-servers').replaceChildren(); data = null; },
+  });
 
   const item = (key) => (key === PROMPT ? data?.prompt : key === STYLE ? data?.style : data?.skills.find((s) => s.name === key));
   const fieldsOf = (key) => {
@@ -119,15 +103,7 @@ export function createSkillsPage(ctx) {
 
   function drawList() {
     const nav = view.querySelector('.sk-list');
-    const entry = (key, name, tag, hint) => {
-      const b = h('button', 'sk-item' + (key === sel ? ' on' : '') + (dirty(key) ? ' dirty' : ''));
-      b.type = 'button';
-      b.title = hint;
-      b.append(h('span', 'sk-name', name));
-      if (tag) b.append(h('span', `sk-tag ${tag.replace(/\W+/g, '')}`, tag));
-      b.onclick = () => { sel = key; mode = 'edit'; draw(); };
-      return b;
-    };
+    const entry = (key, name, tag, hint) => listItem(name, { tag, tagCls: tag.replace(/\W+/g, ''), cls: (key === sel ? ' on' : '') + (dirty(key) ? ' dirty' : ''), title: hint, pick: () => { sel = key; mode = 'edit'; draw(); } });
     nav.replaceChildren(
       h('div', 'sk-head', 'System prompt'),
       entry(PROMPT, 'IroWell UI', '', 'The first part: what the agent should know about this web UI (skills/system-prompt.md)'),
@@ -164,22 +140,10 @@ export function createSkillsPage(ctx) {
       );
     } else {
       const s = item(sel);
-      const desc = h('textarea', 'sk-desc');
-      desc.value = f.description;
-      desc.rows = 3;
-      desc.oninput = () => { edit(sel, { description: desc.value }); count.textContent = `${desc.value.trim().length} characters`; };
+      const desc = h('textarea', 'sk-desc', null, { value: f.description, rows: 3,
+        oninput: () => { edit(sel, { description: desc.value }); count.textContent = `${desc.value.trim().length} characters`; } });
       const count = h('span', 'sk-count', `${f.description.trim().length} characters`);
-      const modes = h('div', 'sk-modes');
-      for (const [m, label, hint] of MODES) {
-        const l = h('label', 'sk-mode' + (f.mode === m ? ' on' : ''));
-        const r = h('input');
-        r.type = 'radio';
-        r.name = 'sk-mode';
-        r.checked = f.mode === m;
-        r.onchange = () => { edit(sel, { mode: m }); drawEditor(); };
-        l.append(r, h('b', null, label), h('span', null, hint.replace('<name>', s.name)));
-        modes.append(l);
-      }
+      const modes = choiceCards('sk-mode', MODES.map(([m, label, hint]) => [m, label, hint.replace('<name>', s.name)]), f.mode, (m) => { edit(sel, { mode: m }); drawEditor(); });
       const parts = [
         h('div', 'sk-ed-head', `irowell:${s.name}`),
         h('div', 'sk-label', 'Description'),
@@ -191,22 +155,8 @@ export function createSkillsPage(ctx) {
         area(f.body, (body) => edit(sel, { body }), 'How to do it'),
       ];
       if (s.files.length) {
-        const files = h('div', 'sk-files');
-        for (const name of s.files) {
-          const b = h('button', null, name);
-          b.type = 'button';
-          b.title = 'Look at it (the page doesn\'t edit the files beside SKILL.md)';
-          b.onclick = async () => {
-            const text = await ctx.call('uiSkillFile', { name: s.name, file: name });
-            if (text == null) return;
-            const body = ctx.openModal(`skills/${s.name}/${name}`);
-            const pre = h('pre', 'sk-file');
-            pre.innerHTML = `<code class="hljs">${highlight(text, langOf(name))}</code>`;
-            body.append(pre);
-          };
-          files.append(b);
-        }
-        parts.push(h('div', 'sk-label', 'Files beside it'), files);
+        parts.push(h('div', 'sk-label', 'Files beside it'), fileButtons(s.files, { dir: `skills/${s.name}`, title: 'Look at it (the page doesn\'t edit the files beside SKILL.md)',
+          read: (file) => ctx.call('uiSkillFile', { name: s.name, file }), openModal: ctx.openModal }));
       }
       ed.replaceChildren(...parts);
     }
@@ -219,18 +169,12 @@ export function createSkillsPage(ctx) {
     const foot = view.querySelector('.sk-foot');
     if (!foot) return;
     const d = dirty(sel);
-    const revert = h('button', null, 'Revert');
-    revert.type = 'button';
-    revert.disabled = !d;
+    const revert = button('Revert', null, { disabled: !d });
     holdToRun(revert, () => { // it drops your changes: held for half a second (hold.js)
       drafts.delete(sel);
       draw();
     });
-    const saveBtn = h('button', 'primary', 'Save');
-    saveBtn.type = 'button';
-    saveBtn.disabled = !d;
-    saveBtn.onclick = save;
-    foot.replaceChildren(h('span', 'sk-state', d ? 'Not saved' : 'Saved'), revert, saveBtn);
+    foot.replaceChildren(h('span', 'sk-state', d ? 'Not saved' : 'Saved'), revert, button('Save', save, { cls: 'primary', disabled: !d }));
   }
 
   async function save() {
@@ -252,25 +196,17 @@ export function createSkillsPage(ctx) {
   // Where these files apply: a session reads skills/ as it starts; a server runs the copy it was last
   // installed or updated with.
   function drawServers() {
-    const box = view.querySelector('.sk-servers');
-    if (sel === STYLE) { // (given to each server as soon as it is saved, or the server connects)
-      const said = { ok: 'new sessions get it', older: 'runs an older IroWell, without styles: Reconnect to update', newer: 'has a newer one, from another computer', failed: 'could not be given it: it is given again when it connects', away: 'gets it when it connects again' };
-      const rows = (data.servers || []).map((s) => {
-        const r = h('div', 'sk-server' + (s.style === 'ok' ? ' ok' : ''));
-        r.append(h('span', 'dot'), h('b', null, s.host), h('span', null, said[s.style] || said.ok));
-        return r;
-      });
-      return box.replaceChildren(h('div', 'sk-head', 'Where it applies'), ...(rows.length ? rows : [h('div', 'muted', 'Not connected to a server.')]));
-    }
+    const style = sel === STYLE; // (the style: given to each server as soon as it is saved, or the server connects)
+    const said = { ok: 'new sessions get it', older: 'runs an older IroWell, without styles: Reconnect to update', newer: 'has a newer one, from another computer', failed: 'could not be given it: it is given again when it connects', away: 'gets it when it connects again' };
     const rows = (data.servers || []).map((s) => {
-      const r = h('div', 'sk-server' + (s.current && !s.uncommitted ? ' ok' : ''));
-      r.append(h('span', 'dot'), h('b', null, s.host),
-        h('span', null, !s.current ? 'runs older files (or older server code)' : s.uncommitted ? 'runs the files as last committed' : 'new sessions get these files'));
-      if (!s.current) r.append(h('span', 'muted', 'the update installs by itself: Reconnect to update, when it shows'));
-      else if (s.uncommitted) r.append(h('span', 'muted', 'edits reach it once they are committed'));
+      const r = h('div', 'sk-server' + ((style ? s.style === 'ok' : s.current && !s.uncommitted) ? ' ok' : ''));
+      r.append(h('span', 'dot'), h('b', null, s.host), h('span', null, style ? said[s.style] || said.ok
+        : !s.current ? 'runs older files (or older server code)' : s.uncommitted ? 'runs the files as last committed' : 'new sessions get these files'));
+      const more = style ? '' : !s.current ? 'the update installs by itself: Reconnect to update, when it shows' : s.uncommitted ? 'edits reach it once they are committed' : '';
+      if (more) r.append(h('span', 'muted', more));
       return r;
     });
-    box.replaceChildren(h('div', 'sk-head', 'Where it applies'), ...(rows.length ? rows : [h('div', 'muted', 'Not connected to a server.')]));
+    view.querySelector('.sk-servers').replaceChildren(h('div', 'sk-head', 'Where it applies'), ...(rows.length ? rows : [h('div', 'muted', 'Not connected to a server.')]));
   }
 
   function draw() {
@@ -280,20 +216,7 @@ export function createSkillsPage(ctx) {
     drawServers();
   }
 
-  async function show() {
-    view = page.show();
-    const error = await load();
-    if (view.hidden) return;
-    if (error) {
-      view.querySelector('.sk-wrap').replaceChildren(h('div', 'sk-error', error));
-      view.querySelector('.sk-servers').replaceChildren();
-      data = null;
-      return;
-    }
-    if (!view.querySelector('.sk-list')) view.querySelector('.sk-wrap').replaceChildren(h('nav', 'sk-list'), h('div', 'sk-edit'));
-    draw();
-  }
   // (opened on `key`: a part of the system prompt, or a skill; none: where it was left)
   const at = (key) => { if (key) { sel = key; mode = 'edit'; } };
-  return { show, hide: page.hide, at };
+  return { show: page.show, hide: page.hide, at };
 }

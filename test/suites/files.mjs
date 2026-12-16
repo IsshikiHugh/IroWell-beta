@@ -4,15 +4,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { check, wait, seen, expectSoon, endSuite, showMarkdown, onFakes } from '../lib.mjs';
-import { start, work, openBlank } from './_qa.mjs';
+import { PORT, startSuite, check, wait, seen, expectSoon, endSuite, showMarkdown, onFakes } from '../lib.mjs';
+import { work, openBlank } from './_qa.mjs';
 
 onFakes();
 
 const WORK = work('files-work');
 fs.mkdirSync(path.join(WORK, 'img'));
 fs.writeFileSync(path.join(WORK, 'img', 'dot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==', 'base64'));
-const S = await start({ clipboard: true });
+const S = await startSuite(PORT, { clipboard: true });
 const { page, cmd } = S;
 await openBlank(page, cmd, WORK); // (relative links are read against the open session's folder)
 const clipText = () => page.evaluate(() => navigator.clipboard.readText());

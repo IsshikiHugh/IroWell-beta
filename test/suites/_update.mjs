@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
-import { REPO, PORT, browserPath, newContext, answerDialogs, onFail, outDir, check, until, fakeHost, startClient, workDir, seen, pageUrl } from '../lib.mjs';
+import { REPO, PORT, openPage, check, until, fakeHost, startClient, workDir, seen, pageUrl } from '../lib.mjs';
 
 export const RECONNECT = 'Reconnect to update';
 
@@ -64,13 +64,7 @@ exit 0
   const newer = () => fs.appendFileSync(path.join(SKILLS, 'system-prompt.md'), `\nAn edit (${++edits}).\n`); // (the server's code is older now)
   const killDaemons = () => { try { execSync(`pkill -f "${daemonPat}"`); } catch {} };
 
-  const { chromium } = await import('playwright-core');
-  const browser = await chromium.launch({ executablePath: browserPath() });
-  const page = await (await newContext(browser)).newPage();
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  await answerDialogs(page);
-  onFail((n) => page.screenshot({ path: path.join(outDir(), `fail-${name}-${n}.png`) }).catch(() => {}));
+  const { browser, page, pageErrors: errors } = await openPage(PORT, { goto: false });
   const up = page.locator('#conn .dot.up');
   const button = page.locator('#updateServer');
   // The note, and the button's label and its reason, as they are now ('' when there is none: a locator would wait).

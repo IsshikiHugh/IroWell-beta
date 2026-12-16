@@ -2,7 +2,7 @@
 // requests, the controls drawn from what the engine says it has, and the same conversation drawn again. With fakes only.
 import fs from 'node:fs';
 import path from 'node:path';
-import { addFolder, check, finish, outDir, PORT, REPO, startSuite, turn, until } from '../lib.mjs';
+import { addFolder, check, finish, outDir, PORT, REPO, startSuite, turn, until, send } from '../lib.mjs';
 
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'feed-'));
 process.env.IRO_TEST_ENGINES = path.join(REPO, 'test/fixtures/fake-engines.mjs');
@@ -11,7 +11,6 @@ process.env.IRO_FAKE_ENGINE_SCRIPT = path.join(REPO, 'test/suites/feed.engine.mj
 const { client, cmd, browser, page, pageErrors } = await startSuite(PORT);
 const last = page.locator('#feed .turn').last();
 const text = (l) => l.innerText();
-const send = async (t) => { await page.fill('#input', t); await page.press('#input', 'Enter'); };
 // The last turn ended, its reply typed out to the end.
 const over = (what) => until(async () => await last.locator('.meta.result').count() === 1 && !await page.locator('#feed .assistant.live').count(), 8000, what);
 const quick = { timeout: 8000, approve: false };
@@ -54,7 +53,7 @@ await turn(page, 'Fail', quick);
 check(/overloaded/.test(await text(last.locator('.err'))) && /✗ failed/.test(await text(last.locator('.turn-foot'))), 'a failed turn says why');
 
 // ---- requests ----
-await send('Ask before rm x');
+await send(page, 'Ask before rm x');
 const box = page.locator('.approval:not(.settled)');
 await box.waitFor();
 check(await box.locator('.btns button').allInnerTexts().then((t) => t.join()) === 'Allow,Always allow,Deny', 'a request has the engine’s own choices');
@@ -64,7 +63,7 @@ await box.locator('textarea').press('Enter');
 await until(async () => /✗ denied: Use mv/.test(await text(last.locator('.approval.settled'))), 5000, 'the denial, with what to do instead');
 await over('the turn’s end');
 check(/Then: Use mv/.test(await text(last)), 'which the engine was told');
-await send('Ask me');
+await send(page, 'Ask me');
 await box.waitFor();
 await until(async () => /Waiting for your answer/.test(await text(page.locator('#act-label'))), 3000, 'a question waits for an answer');
 await box.locator('button.primary').click();
@@ -73,7 +72,7 @@ await box.locator('.opt', { hasText: 'Blue' }).click();
 await box.locator('button.primary').click();
 await over('answered');
 check(/You chose blue/.test(await text(last)) && await last.locator('.opt input:checked').count() === 1 && /✓ answered/.test(await text(last)), 'an answered question stays, with what was picked');
-await send('Ask me');
+await send(page, 'Ask me');
 await box.waitFor();
 await box.locator('button', { hasText: 'Skip' }).click();
 await until(async () => /✗ skipped/.test(await text(last)), 5000, 'a skipped question says so');
@@ -81,7 +80,7 @@ await until(async () => /✗ skipped/.test(await text(last)), 5000, 'a skipped q
 // a request about a card of an earlier turn (a background subagent's): answered at the end, in a copy of that card
 await turn(page, 'Start a helper', quick);
 const go = path.join(work, 'go-late');
-await send(`Let the helper ask, until ${go}`);
+await send(page, `Let the helper ask, until ${go}`);
 const copy = last.locator('.tool.ask-copy');
 await copy.waitFor({ timeout: 8000 });
 check(/Helper ·\s*Shell/.test(await text(copy.locator('.tool-head'))) && /rm -r build/.test(await text(copy.locator('.tool-body'))) && await copy.locator('.approval:not(.settled) .btns button').count() === 2,
@@ -95,7 +94,7 @@ await over('the turn’s end');
 
 // ---- /compact, /context, skills ----
 const turns = await page.locator('#feed .turn').count();
-await send('/compact the plan');
+await send(page, '/compact the plan');
 await until(async () => /Compacted, keeping the plan/.test(await text(page.locator('#feed'))), 5000, 'a compaction is a line');
 check(await page.locator('#feed .turn').count() === turns, 'and no turn of yours');
 await page.click('#sb-ctx');
@@ -140,9 +139,9 @@ await page.locator(`.sess[data-sid="${sid}"]`).click();
 await until(async () => (await drawn()).length === before.length, 5000, 'back in the first one');
 const { data } = await cmd({ type: 'activity', sid });
 check(data.state === 'idle', 'which stayed as it was');
-await send('Work for 1500');
+await send(page, 'Work for 1500');
 await until(async () => /Work for 1500[^]*Working/.test(await text(last)), 5000, 'the long turn');
-await send('Reply with just: later');
+await send(page, 'Reply with just: later');
 await page.locator('.q-item', { hasText: 'later' }).waitFor();
 check(true, 'a message sent meanwhile waits above the input');
 await until(async () => /later/.test(await text(last)) && await last.locator('.meta.result').count() === 1, 8000, 'and goes when the turn is over');

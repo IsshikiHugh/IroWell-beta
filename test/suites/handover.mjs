@@ -137,8 +137,6 @@ check(!closed(A) && !closed(B), 'A and B were never detached');
 const D = await start('Reply with just: delta', 'delta');
 await until(() => results(D).length, 10000, 'D answered');
 const { browser, page, pageErrors } = await openPage(PORT); // (not the console's: the restart below cuts the old stream)
-let native = 0;
-page.on('dialog', (d) => { native++; d.dismiss(); });
 const detach = async (sid, title, stream = T) => {
   await page.locator('.sess', { hasText: title }).first().click();
   await page.waitForFunction((t) => document.getElementById('title').textContent === t && document.getElementById('closeSess').textContent === 'Detach' && !document.getElementById('closeSess').disabled, title, { timeout: 10000 });
@@ -168,7 +166,6 @@ await until(() => T2.up, 10000, 'the new client\'s stream');
 await api.cmd({ type: 'rename', sid: A, title: 'alpha2' });
 check(await seen(page.locator('.sess', { hasText: 'alpha2' }), 10000), 'its stream picks up again by itself (a rename shows)');
 await detach(A, 'alpha2', T2);
-check(native === 0, `no native dialogs (${native})`);
 
 slack.close();
 await endSuite({ browser, client, errors: pageErrors });

@@ -131,9 +131,10 @@ export function fromSlack(t) {
 }
 
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
-// A question's answer from what the user wrote: { answers } (the question -> its answer, as the page gives it: labels
-// joined with ", ", or the user's own words), or { error }. One question: a letter, an option's label, or their own
-// words. Several: `1a 2b`, one of them in the user's own words (`2 use sqlite`); each must be answered.
+// A question's answer from what the user wrote: { answers } (the question's text -> its answer, as the page gives it:
+// labels joined with ", ", or the user's own words), or { error }. `questions`: the contract's (an ask's). One question:
+// a letter, an option's label, or their own words. Several: `1a 2b`, one of them in the user's own words (`2 use
+// sqlite`); each must be answered.
 export function parseAnswers(questions, text) {
   const qs = Array.isArray(questions) ? questions : [];
   const t = String(text || '').trim();
@@ -142,13 +143,13 @@ export function parseAnswers(questions, text) {
     if (!v) return null;
     const opts = q.options || [];
     const letters = /^[a-z](?:\s*[,，+&]?\s*[a-z])*$/i.test(v) ? v.toLowerCase().replace(/[^a-z]/g, '').split('') : null;
-    if (letters && letters.every((l) => LETTERS.indexOf(l) < opts.length) && (q.multiSelect || letters.length === 1)) return [...new Set(letters)].map((l) => opts[LETTERS.indexOf(l)].label).join(', ');
+    if (letters && letters.every((l) => LETTERS.indexOf(l) < opts.length) && (q.many || letters.length === 1)) return [...new Set(letters)].map((l) => opts[LETTERS.indexOf(l)].label).join(', ');
     const same = opts.find((o) => o.label.toLowerCase() === v.toLowerCase());
     return same ? same.label : v;
   };
   if (qs.length === 1) {
     const one = pick(qs[0], t.replace(/^1\s*[.):：]?\s*(?=\S)/, (m) => (/^1\s*[.):：]?\s*[a-z]\b/i.test(t) || /^1\s*[.):：]/.test(t) ? '' : m)));
-    return one ? { answers: { [qs[0].question]: one } } : { error: 'empty' };
+    return one ? { answers: { [qs[0].text]: one } } : { error: 'empty' };
   }
   // the numbers that begin an answer: 1..n, in order, at the start or after a space (or , ;)
   const marks = [];
@@ -164,7 +165,7 @@ export function parseAnswers(questions, text) {
     const v = t.slice(marks[i].body, i + 1 < marks.length ? marks[i + 1].at : undefined).replace(/^\s*[.):：]?\s*/, '');
     const a = pick(qs[i], v);
     if (!a) return { error: `Answer each of the ${qs.length} questions, e.g. \`1a 2b\`` };
-    answers[qs[i].question] = a;
+    answers[qs[i].text] = a;
   }
   return { answers };
 }
@@ -190,7 +191,7 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
   const rows = new Map();
   const rowOf = (sid) => rows.get(sid) || rows.set(sid, { cid: null, title: '', state: '', closed: false }).get(sid);
   const liveRow = (cid) => { let at = null; for (const [sid, r] of rows) if (r.cid === cid && !r.closed) at = sid; return at; };
-  const open = new Map(); // rid -> { sid, rid, tool, input, kind, title, description }
+  const open = new Map(); // rid -> its `approval` (shared.mjs, conversation)
   const on = (cid) => (cid && state.sessions[cid]) || null;
   const said = new Map(); // rid -> the words the user denied it with (for its message)
   const settledRids = new Set(); // the requests whose message here was settled lately (a late click on one is no news)
@@ -279,29 +280,27 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
   const rootButtons = (cid) => [button('Exit', 'fwd_exit', { cid })];
   const workingText = (t) => `⏳ Working… · since ${at(t)}`;
   // A request's message, and its buttons.
+  const asks = (a) => a?.ask.kind === 'question'; // (else a tool's permission)
   function requestText(a) {
-    const i = a.input || {};
-    if (a.kind === 'question') {
-      const qs = i.questions || [];
-      const many = qs.length > 1;
-      const body = qs.map((q, n) => `*${many ? `${n + 1}. ` : ''}${slackText(q.question, 500)}*${q.multiSelect ? ' _(one or more)_' : ''}\n`
-        + (q.options || []).map((o, k) => `${LETTERS[k]}. ${slackText(o.label, 150)}${o.description ? ` — _${slackText(o.description, 300)}_` : ''}`).join('\n')).join('\n\n');
+    if (asks(a)) {
+      const qs = a.ask.questions, many = qs.length > 1;
+      const body = qs.map((q, n) => `*${many ? `${n + 1}. ` : ''}${slackText(q.text, 500)}*${q.many ? ' _(one or more)_' : ''}\n`
+        + q.options.map((o, k) => `${LETTERS[k]}. ${slackText(o.label, 150)}${o.description ? ` — _${slackText(o.description, 300)}_` : ''}`).join('\n')).join('\n\n');
       const how = many ? 'Or reply `1a 2b`; your own words for one: `2 …`' : 'Or reply with a letter, or your own answer';
       return `🙋 ${body}\n\n_${how}._`;
     }
-    const one = i.command || i.file_path || i.notebook_path || i.url || i.pattern;
-    return `🙋 *${slackText(a.tool, 80)}*${one ? ` \`${slackText(String(one).replace(/`/g, "'"), 600)}\`` : ''}${a.description ? `\n${slackText(a.description, 300)}` : ''}`
+    return `🙋 *${slackText(a.tool, 80)}*${a.one ? ` \`${slackText(String(a.one).replace(/`/g, "'"), 600)}\`` : ''}${a.description ? `\n${slackText(a.description, 300)}` : ''}`
       + '\n\n_Or reply with what the session should do instead (that denies it)._';
   }
   function requestButtons(a) {
-    const qs = a.input?.questions || [];
-    if (a.kind === 'tool') return [button('Allow', 'fwd_allow', { rid: a.rid }, 'primary'), button('Deny', 'fwd_deny', { rid: a.rid }, 'danger')];
-    if (qs.length === 1 && !qs[0].multiSelect) return [...(qs[0].options || []).slice(0, 20).map((o, n) => button(o.label, `fwd_answer_${n}`, { rid: a.rid, q: qs[0].question, l: o.label })), button('Skip', 'fwd_deny', { rid: a.rid })];
+    if (!asks(a)) return [button('Allow', 'fwd_allow', { rid: a.rid }, 'primary'), button('Deny', 'fwd_deny', { rid: a.rid }, 'danger')];
+    const qs = a.ask.questions;
+    if (qs.length === 1 && !qs[0].many) return [...qs[0].options.slice(0, 20).map((o, n) => button(o.label, `fwd_answer_${n}`, { rid: a.rid, q: qs[0].text, l: o.label })), button('Skip', 'fwd_deny', { rid: a.rid })];
     return [button('Skip', 'fwd_deny', { rid: a.rid })];
   }
   const settledText = (a, e, words) => (e.cancelled ? '✖ Cancelled: the turn was stopped, or the session ended.' : e.allow ? (e.answers ? `✅ Answered: ${slackText(Object.values(e.answers).join('; '), 400)}` : '✅ Allowed.')
-    : words ? `✋ ${a?.kind === 'question' ? 'Skipped' : 'Denied'}: “${slackText(words, 400)}”`
-    : a?.kind === 'question' ? '✋ Skipped.' : '✋ Denied.');
+    : words ? `✋ ${asks(a) ? 'Skipped' : 'Denied'}: “${slackText(words, 400)}”`
+    : asks(a) ? '✋ Skipped.' : '✋ Denied.');
 
   // ---- the conversation, as it goes ----
   // The main session works: the last message says so (posted if there is none).
@@ -411,12 +410,10 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
         rows.delete(e.sid);
         if (live && on(r.cid)) stop(r.cid);
         break;
-      case 'approval': {
-        const kind = e.tool === 'AskUserQuestion' ? 'question' : 'tool';
-        open.set(e.rid, { sid: e.sid, rid: e.rid, tool: e.tool, input: e.input, kind, title: e.title, description: e.description, answer: e.answer });
+      case 'approval':
+        open.set(e.rid, e);
         if (live && on(r.cid)) later(() => request(e.rid));
         break;
-      }
       case 'approval_done': {
         const a = open.get(e.rid);
         open.delete(e.rid);
@@ -493,10 +490,10 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
 
   // ---- from Slack ----
   const rootOf = (ts) => Object.keys(state.sessions).find((cid) => state.sessions[cid].root?.ts === ts) || null;
-  // The command that answers request `a` (what it offered: `a.answer`; the answers by question and label go by question id
+  // The command that answers request `a` (what it offered: `a.ask`; the answers by question and label go by question id
   // and option id).
   function answer(a, { allow, answers, message }) {
-    const { choices, questions } = a.answer;
+    const { choices, questions } = a.ask;
     const reason = message ? { reason: message } : {};
     if (choices) return { type: 'answer', sid: a.sid, rid: a.rid, choice: choices.find((c) => (allow ? c.tone !== 'deny' : c.tone === 'deny'))?.id || choices[0].id, ...reason };
     if (!allow || !answers) return { type: 'answer', sid: a.sid, rid: a.rid, ...reason };
@@ -517,8 +514,8 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     const sid = liveRow(cid);
     if (!sid) throw new Error('the session is not running');
     const a = [...open.values()].find((x) => rows.get(x.sid)?.cid === cid);
-    if (a?.kind === 'question') {
-      const p = parseAnswers(a.input?.questions, text);
+    if (asks(a)) {
+      const p = parseAnswers(a.ask.questions, text);
       if (p.error) { enqueue(cid, { op: 'say', text: `_${p.error === 'empty' ? 'Reply with a letter, or your own answer.' : p.error}_` }); return; }
       await call(answer(a, { allow: true, answers: p.answers }));
     } else if (a) {

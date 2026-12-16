@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { REPO, PORT, onFakes, check, until, startSuite, addFolder, workDir, outDir, endSuite, eventStream, cleanEnv } from '../lib.mjs';
-import { rpcOf, blankSession } from './_qc.mjs';
+import { blankSession } from './_qc.mjs';
 
 onFakes();
 
@@ -17,8 +17,7 @@ git('worktree', 'add', '-q', '-b', 'feat', FEAT);
 const PLAIN = workDir('wp-plain');
 
 const api = await startSuite(PORT);
-const { page } = api;
-const rpc = rpcOf(api);
+const { page, cmd: rpc } = api;
 await addFolder(page, GIT);
 const work = () => page.evaluate(() => { const el = document.getElementById('sb-work'); return el.hidden ? null : { text: el.textContent, wt: el.querySelector('.wt')?.textContent ?? null, title: el.title }; });
 const sid = await blankSession(rpc, GIT, 'in git', page);

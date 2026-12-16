@@ -1,24 +1,16 @@
 // What a Codex session leaves running on its own (nohup … &), told by the CODEX_THREAD_ID it carries: in its Tasks tab
 // (a subagent's too), reported to Codex when it ends, stopped with the session, and under the ghost by the server's
 // name when it got away. No model calls.
-import { addFolder, check, cleanEnv, eventStream, finish, hold, isGuess, outDir, PORT, reloadPage, REPO, startSuite, until, wait } from '../lib.mjs';
+import { addFolder, check, cleanEnv, codexFixture, eventStream, finish, hold, isGuess, outDir, PORT, reloadPage, startSuite, until, wait, workDir } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 
-const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'codex-procs-'));
-const state = path.join(work, 'native');
-fs.mkdirSync(state);
-Object.assign(process.env, { IRO_TEST_CODEX_BIN: path.join(REPO, 'test/fixtures/codex-app-server.mjs'), IRO_TEST_CODEX_STATE: state,
-  CODEX_HOME: path.join(work, 'codex-home'), IRO_SCAN_MS: '500', IRO_KILL_GRACE_MS: '1000' });
-const { client, cmd, token, browser, page, pageErrors } = await startSuite(PORT);
+const { work, state, wire } = codexFixture(workDir('codex-procs'), { IRO_SCAN_MS: '500', IRO_KILL_GRACE_MS: '1000' });
+const { client, cmd, must, token, browser, page, pageErrors } = await startSuite(PORT);
 const stream = eventStream(PORT, token);
-const ask = async (type, args = {}) => {
-  const r = await cmd({ type, engine: 'codex', ...args });
-  if (r.error) throw Error(`${type}: ${r.error}`);
-  return r.data;
-};
+const ask = (type, args = {}) => must({ type, engine: 'codex', ...args });
 // A job: a script that writes its pid down, and runs until its `.stop` file is there.
 const pids = new Set();
 const job = (name) => {
@@ -29,12 +21,12 @@ const job = (name) => {
 };
 process.on('exit', () => { for (const pid of pids) if (pid) try { process.kill(pid, 'SIGKILL'); } catch {} });
 const runs = (j) => { const pid = j.pid(); try { return pid > 0 && process.kill(pid, 0); } catch { return false; } }; // (no pid yet: 0 would be the suite's own group)
-const turns = (sid) => stream.of(sid).filter((e) => e.kind === 'ev' && e.ev.type === 'turn.end' && !e.past).length;
+const turns = (sid) => stream.results(sid).length;
 const notes = (sid) => stream.of(sid).filter((e) => e.kind === 'notify');
 const idle = (sid, n) => until(() => turns(sid) >= n && stream.state(sid) === 'idle', 8000, `turn ${n} ends`);
 const procs = async (sid) => (await ask('activity', { sid })).procs.map((p) => p.pid);
 const listed = (sid, ...js) => until(async () => { const l = await procs(sid); return js.every((j) => l.includes(j.pid())) && l.length === js.length; }, 8000, 'the Tasks tab lists the jobs').catch(() => false);
-const started = () => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.method === 'turn/start' && !isGuess(x));
+const started = () => wire().filter((x) => x.method === 'turn/start' && !isGuess(x));
 const ghost = async (cid) => ((await cmd({ type: 'leftRunning' })).data || []).find((g) => g.cid === cid);
 const run = async (sid, text) => { const n = turns(sid); await ask('send', { sid, text }); await idle(sid, n + 1); };
 

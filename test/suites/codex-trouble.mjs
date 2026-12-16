@@ -1,28 +1,15 @@
 // What a Codex session shows and takes when something goes wrong under it: a disk that takes no write (a full
 // quota), a turn Codex refuses, one it never answers for, its runtime stopping. No model calls.
-import { addFolder, check, eventStream, finish, outDir, PORT, REPO, startSuite, until } from '../lib.mjs';
+import { addFolder, check, codexFixture, eventStream, finish, PORT, startSuite, until, workDir } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'codex-trouble-'));
-const state = path.join(work, 'native');
-fs.mkdirSync(state);
-process.env.IRO_TEST_CODEX_BIN = path.join(REPO, 'test/fixtures/codex-app-server.mjs');
-process.env.IRO_TEST_CODEX_STATE = state;
-process.env.CODEX_HOME = path.join(work, 'codex-home');
-process.env.IRO_CODEX_ANSWER_MS = '3000';
-const { client, cmd, token, browser, page, pageErrors } = await startSuite(PORT);
+const { work, state, wire, dispatched } = codexFixture(workDir('codex-trouble'), { IRO_CODEX_ANSWER_MS: '3000' });
+const { client, must, token, browser, page, pageErrors } = await startSuite(PORT);
 const stream = eventStream(PORT, token);
-const ask = async (type, args = {}) => {
-  const r = await cmd({ type, engine: 'codex', ...args });
-  if (r.error) throw Error(`${type}: ${r.error}`);
-  return r.data;
-};
-const turns = sid => stream.of(sid).filter(e => e.kind === 'ev' && e.ev.type === 'turn.end' && !e.past).length;
-const errors = sid => stream.of(sid).filter(e => e.kind === 'error').map(e => e.text);
-const queue = sid => stream.of(sid).filter(e => e.kind === 'queue').at(-1)?.items || [];
-const dispatched = text => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').split('\n').filter(Boolean)
-  .map(line => JSON.parse(line)).filter(row => row.method === 'turn/start' && row.params.input[0].text === text).length;
+const ask = (type, args = {}) => must({ type, engine: 'codex', ...args });
+const turns = sid => stream.results(sid).length;
+const { errors, queue } = stream;
 const row = sid => page.locator(`.sess[data-sid="${sid}"]`);
 let records = null; // where the sessions' records are saved
 try {
@@ -81,7 +68,7 @@ try {
   await ask('send', { sid: third, text: 'hold' });
   await until(() => stream.state(third) === 'running', 5000, 'a turn to queue behind');
   await ask('send', { sid: third, text: 'left in the queue' });
-  process.kill(JSON.parse(fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').trim().split('\n').at(-1)).pid);
+  process.kill(wire().at(-1).pid);
   await until(() => stream.state(third) === 'ended', 5000, 'the runtime is killed');
   const last = (await ask('resume', { nativeSessionId: native, cwd: work })).sid;
   check(queue(last)[0]?.text === 'left in the queue' && dispatched('left in the queue') === 0, 'a reattach keeps the queue and sends none of it by itself');

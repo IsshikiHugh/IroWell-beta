@@ -8,7 +8,7 @@
 // Triggers: turns you didn't send have a bubble at the head saying what started each (a background task, another
 // session's message, a schedule firing); a subagent's report read mid-turn sits inside that turn; the same heads come
 // back when the conversation is read again from the engine.
-import { PORT, onFakes, startSuite, startSession, check, until, expectSoon, waitResults, turn, eventStream, hold, wait, workDir, reloadPage, killDaemon, daemonPids, endSuite } from '../lib.mjs';
+import { PORT, onFakes, startSuite, startSession, check, until, expectSoon, waitResults, turn, eventStream, hold, wait, workDir, reloadPage, killDaemon, daemonPids, endSuite, send } from '../lib.mjs';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -79,12 +79,10 @@ check(await until(async () => (await has(BF1)) && (await has(BF2)), 15000), `bot
 // 4. the job ends while the engine is busy and you have queued a message: yours goes first, then the report
 const n = await results();
 const bashCmds = () => T.tools(sid, (ev) => ev.tool === 'command').map((e) => e.ev.command);
-await page.fill('#input', 'Hold on until go-turn');
-await page.press('#input', 'Enter');
+await send(page, 'Hold on until go-turn');
 await until(() => bashCmds().some((c) => c.includes('go-turn')), 10000, 'the turn is busy');
 touch('go-job');
-await page.fill('#input', 'Reply with just: second');
-await page.press('#input', 'Enter');
+await send(page, 'Reply with just: second');
 await until(async () => !(await job()), 10000, 'the job\'s end is seen while the turn runs');
 touch('go-turn');
 await waitResults(page, n + 3, { timeout: 20000, what: 'your two turns and the report' });

@@ -1,9 +1,5 @@
 // What the suites from quick parts C and D share (turns, progress, workplace, leftrunning, away).
 
-// The page's commands, sent as the page sends them: the parsed reply, or { status } for a refusal (403, 400) that has none.
-export const rpcOf = ({ req, token }) => (body) => req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify(body) })
-  .then((r) => (r.status === 200 ? JSON.parse(r.body) : { status: r.status }));
-
 // window.__iroFeed(msg) in the context's pages (those loaded from now on): a message as if it came down the page's
 // event stream, to stage what a session can't easily make happen (bursts from a remote server, forty requests).
 // A staged event takes a seq far past the log's (1e12…): the page then drops the log's own events, so stage in a

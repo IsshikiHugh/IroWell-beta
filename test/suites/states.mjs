@@ -3,7 +3,7 @@
 // and the rail's width. On the fake engine; Claude's Bash, background Bash and transcript: test/suites/claude-feed.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, startSuite, startSession, killDaemon, check, until, wait, hold, turn, waitResults, workDir, expectSoon, command, reloadPage, eventStream, endSuite, onFakes } from '../lib.mjs';
+import { PORT, startSuite, startSession, killDaemon, check, until, wait, hold, turn, waitResults, workDir, expectSoon, command, reloadPage, eventStream, endSuite, onFakes, send } from '../lib.mjs';
 
 onFakes();
 
@@ -105,8 +105,7 @@ const brand = () => page.evaluate(() => [...document.querySelectorAll('.brand-lo
 // (looked at over 0.8 s: a turn holds a shape for at most 0.5 s)
 const brandMoving = async () => { const a = await brand(); await wait(400); const b = await brand(); await wait(400); return a !== b || b !== await brand(); };
 async function turnWhileAway({ logo = false } = {}) {
-  await page.fill('#input', 'Take a moment, then reply with just: ok');
-  await page.press('#input', 'Enter');
+  await send(page, 'Take a moment, then reply with just: ok');
   await page.waitForFunction(() => !document.getElementById('stop').disabled, null, { timeout: 5000 }).catch(() => {});
   await page.click(`.folder[data-dir="${WORK}"] .folder-new`);
   await page.locator('.draft-intro').waitFor({ timeout: 5000 });
@@ -184,8 +183,7 @@ check(await turn(page, 'Reply with just: back', { timeout: 20000 }), 'sending to
 check(!/st-detached/.test(await dotClass()) && await workRows.count() === 1, 'it is live again (listed once)');
 
 // ---- Ctrl+C stops a running turn, like Stop / Esc ----
-await page.fill('#input', 'Run sleep 30, then reply with just: slept');
-await page.press('#input', 'Enter');
+await send(page, 'Run sleep 30, then reply with just: slept');
 check(await page.waitForFunction(() => !document.getElementById('stop').disabled, null, { timeout: 5000 }).then(() => true, () => false), 'Stop is enabled while the turn runs');
 await expectSoon(() => T.msgs.some((m) => m.type === 'event' && m.kind === 'ev' && m.ev.type === 'item' && m.ev.tool === 'command' && m.ev.command === 'sleep 30'), 'the turn is under way (its command started)');
 const tStop = Date.now();

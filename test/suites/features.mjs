@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { FEATURES } from '../../server/engines/contract.mjs';
-import { check, eventStream, finish, outDir, PORT, REPO, startSuite, until } from '../lib.mjs';
+import { check, eventStream, finish, outDir, PORT, REPO, startSuite, until, send } from '../lib.mjs';
 
 const optional = Object.keys(FEATURES).filter((f) => !FEATURES[f].required);
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'features-'));
@@ -14,7 +14,6 @@ delete process.env.IRO_FAKE_ENGINES;
 const { client, cmd, token, browser, page, pageErrors } = await startSuite(PORT);
 const stream = eventStream(PORT, token, cmd);
 const last = page.locator('#feed .turn').last();
-const send = async (t) => { await page.fill('#input', t); await page.press('#input', 'Enter'); };
 const over = () => until(async () => await last.locator('.meta.result').count() === 1 && !await page.locator('#feed .assistant.live').count(), 8000, 'the turn’s end');
 // (what comes by itself a little after the turn: given a second)
 const comes = (l) => l.waitFor({ timeout: 1000 }).then(() => 'on', () => 'absent');
@@ -146,7 +145,7 @@ async function look(feature, engine, label) {
   await until(async () => await page.locator('.sess.active').getAttribute('data-sid') === data.sid, 3000, 'the session is shown');
   await over();
   if (row.say) {
-    await send(row.say);
+    await send(page, row.say);
     await until(async () => (await last.locator('.turn-q-text').innerText()) === row.say, 4000, 'the message is in the conversation');
     if (row.settled !== false) await over();
   }

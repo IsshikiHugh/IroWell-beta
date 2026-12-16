@@ -7,6 +7,7 @@
 // Every frame redraws the weave: each line loses the line lying over it, widened by the gap, so the
 // crossings stay right however the lines move. The turning stops only between turns, never half way.
 import { LOGO_BARS, LOGO_GAP, LOGO_VIEWBOX } from './logo.js';
+import { svg } from './render.js';
 
 const TURN = 4000; // ms
 const deg = Math.PI / 180;
@@ -57,8 +58,6 @@ function paths({ phi, d, th }) {
   }).join('L') + 'Z');
 }
 
-const NS = 'http://www.w3.org/2000/svg';
-const el = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches; // (as the sidebar's dots: no motion then)
 
 // The logo drawn into `host` (in currentColor), able to turn. `id` prefixes its mask ids (unique per copy on a page).
@@ -68,17 +67,17 @@ const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches; // (
 //   cancel(): back at rest at once, the turn under way dropped (what it turned for never happened).
 export class LogoMotion {
   constructor(host, id) {
-    this.svg = el('svg', { viewBox: LOGO_VIEWBOX, 'aria-hidden': 'true' });
-    const defs = el('defs', {});
+    this.svg = svg('svg', { viewBox: LOGO_VIEWBOX, 'aria-hidden': 'true' });
+    const defs = svg('defs');
     this.lines = []; this.cuts = [];
     for (let i = 0; i < 4; i++) {
-      const m = el('mask', { id: `${id}-m${i}`, maskUnits: 'userSpaceOnUse', x: -32, y: -32, width: 128, height: 128 });
-      const cut = el('path', { fill: '#000', stroke: '#000', 'stroke-width': 2 * LOGO_GAP, 'stroke-linejoin': 'miter', 'stroke-miterlimit': 10 });
-      m.append(el('rect', { x: -32, y: -32, width: 128, height: 128, fill: '#fff' }), cut);
+      const m = svg('mask', { id: `${id}-m${i}`, maskUnits: 'userSpaceOnUse', x: -32, y: -32, width: 128, height: 128 });
+      const cut = svg('path', { fill: '#000', stroke: '#000', 'stroke-width': 2 * LOGO_GAP, 'stroke-linejoin': 'miter', 'stroke-miterlimit': 10 });
+      m.append(svg('rect', { x: -32, y: -32, width: 128, height: 128, fill: '#fff' }), cut);
       defs.append(m); this.cuts.push(cut);
     }
     this.svg.append(defs);
-    for (let i = 0; i < 4; i++) { const p = el('path', { fill: 'currentColor', mask: `url(#${id}-m${i})` }); this.svg.append(p); this.lines.push(p); }
+    for (let i = 0; i < 4; i++) { const p = svg('path', { fill: 'currentColor', mask: `url(#${id}-m${i})` }); this.svg.append(p); this.lines.push(p); }
     host.replaceChildren(this.svg);
     this.reasons = new Set();
     this.running = false;

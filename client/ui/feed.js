@@ -1,22 +1,18 @@
 // Draws a conversation from what its engine reports (server/engines/contract.mjs, EVENTS): turns, the reply, steps,
 // requests to you. The same for every engine; what an engine doesn't report is simply not there.
-import { h, markdown, highlight, unifiedDiff, clamped, stripAnsi, relPath, fmtK } from './render.js';
+import { h, button, markdown, highlight, unifiedDiff, clamped, stripAnsi, relPath, fmtK } from './render.js';
 
 const ICON = { command: '›_', read: '📄', edit: '✎', search: '⌕', fetch: '🌐', websearch: '🌐', agent: '⧉' };
-const button = (text, cls, run) => { const b = h('button', cls, text); b.type = 'button'; b.onclick = run; return b; };
 const link = (url, text = url) => {
   // Only web links: a javascript: URL here would run in this page, which can approve tools.
   if (!/^https?:\/\//i.test(url || '')) return h('span', null, text || '');
-  const a = h('a', null, text);
-  a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
-  return a;
+  return h('a', null, text, { href: url, target: '_blank', rel: 'noopener noreferrer' });
 };
 
 // The card of a tool, one line until it is opened: { card, name, label, children, status, expand(), update(item),
 // output(text), setApproval(el) }.
 export function itemCard(first, { cwd, mediaSrc }) {
-  const card = h('div', 'tool running');
-  card.dataset.id = first.id;
+  const card = h('div', 'tool running', null, { dataset: { id: first.id } });
   const head = h('div', 'tool-head'), name = h('span', 'tool-name', first.tool === 'mcp' ? `${first.server} · ${first.name}` : first.name);
   const sum = h('span', 'tool-sum'), extra = h('span', 'tool-extra');
   head.append(h('span', 'tool-status'), h('span', 'tool-icon', ICON[first.tool] || '⚙'), name, sum, extra);
@@ -33,9 +29,7 @@ export function itemCard(first, { cwd, mediaSrc }) {
     body.replaceChildren();
     if (i.tool === 'command') {
       sum.textContent = i.describe || oneLine(i.command); // (an engine that doesn't say what it is for: what it runs)
-      const cmd = h('div');
-      cmd.innerHTML = `<pre class="cmd"><code class="hljs">${highlight('$ ' + i.command, 'bash')}</code></pre>`;
-      body.append(cmd);
+      body.append(h('div', null, null, { innerHTML: `<pre class="cmd"><code class="hljs">${highlight('$ ' + i.command, 'bash')}</code></pre>` }));
       extra.textContent = i.background ? 'background' : i.exit ? `exit ${i.exit}` : '';
     } else if (i.tool === 'read') {
       fileLink(sum, i.path).textContent = relPath(i.path, cwd);
@@ -80,7 +74,7 @@ export function itemCard(first, { cwd, mediaSrc }) {
     else if (i.tool === 'fetch') result.append(markdown(text));
     else result.append(clamped(text));
     if (i.tool === 'read' && !extra.textContent && text) extra.textContent = `${text.replace(/\n$/, '').split('\n').length} lines`;
-    if (i.images?.length) { const row = h('div', 'thumbs'); for (const im of i.images) { const el = h('img'); el.src = mediaSrc(im); el.loading = 'lazy'; row.append(el); } result.append(row); }
+    if (i.images?.length) { const row = h('div', 'thumbs'); for (const im of i.images) row.append(h('img', null, null, { src: mediaSrc(im), loading: 'lazy' })); result.append(row); }
   }
   let said = '', raf = 0;
   asked(first);
@@ -122,7 +116,7 @@ function askBox(q, send, tell) {
     }
     let first = true;
     for (const c of q.choices) {
-      const b = button(c.label, c.tone === 'allow' && first ? 'primary' : null, () => send({ choice: c.id, ...(c === deny && instead.value.trim() ? { reason: instead.value } : {}) }));
+      const b = button(c.label, () => send({ choice: c.id, ...(c === deny && instead.value.trim() ? { reason: instead.value } : {}) }), { cls: c.tone === 'allow' && first ? 'primary' : null });
       if (c.tone === 'allow') first = false;
       if (c.scope) b.title = c.scope;
       btns.append(b);
@@ -138,9 +132,7 @@ function askBox(q, send, tell) {
       if (x.title && q.questions.length > 1) qbox.append(h('span', 'chip', x.title));
       qbox.append(h('div', 'qtext', x.text));
       for (const o of x.options) {
-        const lab = h('label', 'opt'), inp = h('input'), txt = h('span', 'opt-text');
-        Object.assign(inp, { type: x.many ? 'checkbox' : 'radio', name: `${q.id}-${n}`, value: o.label });
-        inp.dataset.id = o.id;
+        const lab = h('label', 'opt'), inp = h('input', null, null, { type: x.many ? 'checkbox' : 'radio', name: `${q.id}-${n}`, value: o.label, dataset: { id: o.id } }), txt = h('span', 'opt-text');
         txt.append(h('span', 'opt-label', o.label));
         if (o.description) txt.append(h('span', 'desc', o.description));
         if (o.preview) txt.append(h('pre', 'out', o.preview));
@@ -169,7 +161,7 @@ function askBox(q, send, tell) {
     for (const f of q.fields || []) {
       const lab = h('label', 'form-field', f.label), choice = f.kind === 'choice' || f.kind === 'choices';
       const el = h(choice ? 'select' : 'input');
-      if (choice) { el.multiple = f.kind === 'choices'; for (const o of f.options || []) { const x = h('option', null, o.label); x.value = o.id; x.selected = [].concat(f.value ?? []).includes(o.id); el.append(x); } }
+      if (choice) { el.multiple = f.kind === 'choices'; for (const o of f.options || []) el.append(h('option', null, o.label, { value: o.id, selected: [].concat(f.value ?? []).includes(o.id) })); }
       else { el.type = { number: 'number', bool: 'checkbox' }[f.kind] || 'text'; if (f.kind === 'number') el.step = 'any'; if (f.kind === 'bool') el.checked = f.value === true; else if (f.value != null) el.value = f.value; }
       if (f.description) el.title = f.description;
       lab.append(el);
@@ -186,7 +178,7 @@ function askBox(q, send, tell) {
     }
     send({ answers });
   }
-  btns.append(button('Skip', null, () => send({})), button('Submit', 'primary', submit));
+  btns.append(button('Skip', () => send({})), button('Submit', submit, { cls: 'primary' }));
   box.append(btns);
   return box;
 }

@@ -2,7 +2,7 @@
 // switched from the header; / completion; an image sent and looked at; Auto needs no approval for an edit; rename in
 // place; Esc does not interrupt; after a daemon restart a detached session is renamed, reopened from History under
 // that name, and goes on with its earlier conversation. What reaches Claude of an image and of a rename: claude-session.mjs.
-import { PORT, onFakes, startSuite, startSession, openFolderHistory, killDaemon, workDir, eventStream, check, expectSoon, until, seen, turn, endSuite, MODE } from '../lib.mjs';
+import { PORT, onFakes, startSuite, startSession, openFolderHistory, killDaemon, workDir, eventStream, check, expectSoon, until, seen, turn, endSuite, MODE, send } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -93,8 +93,7 @@ check(await seen(page.locator('.sess.active .t', { hasText: 'Calc session' })) &
 // ---- Esc does not interrupt a running command (Ctrl+C does: test/suites/states.mjs) ----
 let interrupts = 0;
 page.on('request', (r) => { if (r.url().endsWith('/cmd') && /"type":"interrupt"/.test(r.postData() || '')) interrupts++; });
-await page.fill('#input', 'Run a long command.');
-await page.press('#input', 'Enter');
+await send(page, 'Run a long command.');
 await page.locator('.tool.running .tool-name', { hasText: 'Shell' }).waitFor({ state: 'attached', timeout: 15000 });  // (it may sit folded in the turn's steps)
 await page.locator('#feed').click({ position: { x: 5, y: 5 } }); // focus away from the input
 await page.keyboard.press('Escape');

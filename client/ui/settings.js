@@ -3,7 +3,7 @@
 // Slack app, kept on this computer and sent to every server). One per engine: what a new session of it starts with on this server
 // (model, effort, permissions), and its own features (the others' as their declarations offer them). Each change is saved as soon as it
 // is made. Unset values follow the engine's own configuration, which IroWell never edits.
-import { h, imeKey } from './render.js';
+import { h, button, onEnter } from './render.js';
 import { ask } from './dialog.js';
 
 export function openSettings(ctx) {
@@ -12,30 +12,28 @@ export function openSettings(ctx) {
   const body = ctx.openModal('Settings');
   body.classList.add('settings');
   body.parentElement.style.width = 'min(620px, 100%)';
-  const tabs = h('div', 'set-tabs'), content = h('div');
-  tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Settings category');
+  const tabs = h('div', 'set-tabs', null, { role: 'tablist', 'aria-label': 'Settings category' }), content = h('div');
   body.append(h('div', 'set-note', host), tabs, content);
-  const button = (label, run) => { const b = h('button', 'set-open', label); b.type = 'button'; b.onclick = run; return b; };
   const note = text => h('div', 'set-note', text);
   const group = text => h('h4', null, text);
+  // A row's text (in `tag`s): its name, then what it is (a line, or a node).
+  const about = (tag, label, hint) => { const t = h(tag, 'set-text'); t.append(h(tag, 'set-label', label), typeof hint === 'string' ? h(tag, 'set-hint', hint) : hint); return t; };
   const link = (label, hint, text, open) => {
-    const r = h('div', 'set-row'), info = h('div', 'set-text');
-    info.append(h('div', 'set-label', label), h('div', 'set-hint', hint));
-    r.append(info, button(`${text} →`, open)); return r;
+    const r = h('div', 'set-row');
+    r.append(about('div', label, hint), button(`${text} →`, open, { cls: 'set-open' })); return r;
   };
   const select = (name, options, value, save) => {
-    const el = h('select', 'set-select'); el.name = name; el.save = save;
+    const el = h('select', 'set-select', null, { name, save });
     for (const entry of options) {
       const { value: v, label, disabled, description } = Array.isArray(entry) ? { value: entry[0], label: entry[1] } : entry;
-      const o = h('option', null, label); o.value = v; o.disabled = !!disabled; o.title = description || ''; el.append(o);
+      el.append(h('option', null, label, { value: v, disabled: !!disabled, title: description || '' }));
     }
-    if (value && ![...el.options].some(o => o.value === value)) { const o = h('option', null, `${value} (not currently listed)`); o.value = value; el.append(o); }
+    if (value && ![...el.options].some(o => o.value === value)) el.append(h('option', null, `${value} (not currently listed)`, { value }));
     el.value = value || ''; return el;
   };
   const row = (label, hint, control) => {
-    const r = h('label', 'set-row'), info = h('span', 'set-text'), saved = h('span', 'set-saved');
-    info.append(h('span', 'set-label', label), typeof hint === 'string' ? h('span', 'set-hint', hint) : hint);
-    r.append(info, saved, control);
+    const r = h('label', 'set-row'), saved = h('span', 'set-saved');
+    r.append(about('span', label, hint), saved, control);
     let last = control.value;
     control.onchange = async () => {
       saved.textContent = ''; control.disabled = true;
@@ -122,8 +120,7 @@ export function openSettings(ctx) {
       return !why && r !== undefined;
     }
     const server = (x) => {
-      const r = h('div', 'set-row'), info = h('div', 'set-text'), on = x.state !== 'off', a = { name: x.name };
-      info.append(h('div', 'set-label', x.name), h('div', 'set-hint', [state[x.state], x.why].filter(Boolean).join(' · ')));
+      const r = h('div', 'set-row'), info = about('div', x.name, [state[x.state], x.why].filter(Boolean).join(' · ')), on = x.state !== 'off', a = { name: x.name };
       say(info, x.name);
       r.append(info);
       if (x.state === 'signin') {
@@ -133,24 +130,18 @@ export function openSettings(ctx) {
             if (tab) { tab.opener = null; tab.location.href = got.open; }
             return 'Sign in on the page that opened, then come back and Reconnect';
           }).then((ok) => { if (!ok) tab?.close(); });
-        })));
+        }, { cls: 'set-open' })));
       }
-      r.append(control(button('Reconnect', () => act(x.name, 'mcpReconnect', { ...a, ...where }))),
-        control(button(on ? 'Switch off' : 'Switch on', () => act(x.name, 'mcpSwitch', { ...a, on: !on, ...where }))),
-        control(button('Remove', async () => { if (await ask(null, { ok: `Remove ${x.name}` })) await act(x.name, 'mcpRemove', { ...a, cwd: where.cwd }); })));
+      r.append(control(button('Reconnect', () => act(x.name, 'mcpReconnect', { ...a, ...where }), { cls: 'set-open' })),
+        control(button(on ? 'Switch off' : 'Switch on', () => act(x.name, 'mcpSwitch', { ...a, on: !on, ...where }), { cls: 'set-open' })),
+        control(button('Remove', async () => { if (await ask(null, { ok: `Remove ${x.name}` })) await act(x.name, 'mcpRemove', { ...a, cwd: where.cwd }); }, { cls: 'set-open' })));
       return r;
     };
     const typed = { name: '', line: '' }; // (what is in the add row, kept over the redraw; gone once it is added)
     const adder = () => {
       const r = h('div', 'set-row set-add'), info = h('div', 'set-text');
-      const field = (key, label) => {
-        const f = control(h('input', 'set-token'));
-        Object.assign(f, { placeholder: label, value: typed[key], autocomplete: 'off', spellcheck: false });
-        f.setAttribute('aria-label', label);
-        f.oninput = () => { typed[key] = f.value; };
-        f.onkeydown = (ev) => { if (ev.key === 'Enter' && !imeKey(ev)) { ev.preventDefault(); add.click(); } };
-        return f;
-      };
+      const field = (key, label) => control(h('input', 'set-token', null, { placeholder: label, value: typed[key], autocomplete: 'off', spellcheck: false, 'aria-label': label,
+        oninput: (ev) => { typed[key] = ev.target.value; }, onkeydown: onEnter(() => add.click()) }));
       const add = control(button('Add', async () => {
         const name = typed.name.trim(), config = serverConfig(typed.line);
         if (!name || !config) {
@@ -159,7 +150,7 @@ export function openSettings(ctx) {
         }
         add.disabled = true;
         await act('', 'mcpSave', { name, cwd: where.cwd, config }, () => { typed.name = typed.line = ''; });
-      }));
+      }, { cls: 'set-open' }));
       info.append(field('name', 'Name'), field('line', 'Command or URL'));
       say(info, '');
       r.append(info, add);
@@ -181,15 +172,14 @@ export function openSettings(ctx) {
   async function show(name) {
     st = ctx.getSettings();
     for (const tab of tabs.children) tab.setAttribute('aria-selected', String(tab.dataset.tab === name));
-    const pane = h('div', 'set-content'); pane.id = `settings-${name}`; pane.setAttribute('role', 'tabpanel'); pane.setAttribute('aria-labelledby', `settings-tab-${name}`);
+    const pane = h('div', 'set-content', null, { id: `settings-${name}`, role: 'tabpanel', 'aria-labelledby': `settings-tab-${name}` });
     content.replaceChildren(pane);
     const e = ctx.engines.find((x) => x.id === name);
     await (e ? engineTab(pane, e) : general(pane));
   }
   for (const name of ['general', ...ctx.engines.map((e) => e.id)]) {
-    const tab = button(name === 'general' ? 'General' : ctx.engines.find((e) => e.id === name).label, () => show(name));
-    tab.className = 'set-tab'; tab.dataset.tab = name; tab.id = `settings-tab-${name}`;
-    tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', `settings-${name}`); tabs.append(tab);
+    tabs.append(button(name === 'general' ? 'General' : ctx.engines.find((e) => e.id === name).label, () => show(name),
+      { cls: 'set-tab', dataset: { tab: name }, id: `settings-tab-${name}`, role: 'tab', 'aria-controls': `settings-${name}` }));
   }
   void show(ctx.engines.some((e) => e.id === ctx.engine) ? ctx.engine : 'general');
 }
@@ -222,9 +212,7 @@ function serverConfig(text) {
 function slackSection(slack, { call }) {
   const out = [];
   const head = h('div', 'set-row');
-  const copy = h('a', null, 'Copy the app manifest');
-  copy.href = '#';
-  copy.className = 'set-link';
+  const copy = h('a', 'set-link', 'Copy the app manifest', { href: '#' });
   copy.onclick = async (ev) => {
     ev.preventDefault();
     try { await navigator.clipboard.writeText(slack.manifest || ''); copy.textContent = 'Copied'; } catch { copy.textContent = 'Could not copy'; }
@@ -234,14 +222,10 @@ function slackSection(slack, { call }) {
   out.push(head);
   const field = (label, id, placeholder, set) => {
     const r = h('div', 'set-row set-field');
-    const lab = h('label', 'set-text set-label', label);
-    lab.htmlFor = id;
-    const inp = h('input', 'set-token');
-    inp.id = id;
-    inp.autocomplete = 'off';
-    inp.spellcheck = false;
-    inp.placeholder = set ? `${placeholder} (saved)` : placeholder;
-    r.append(lab, inp);
+    const inp = h('input', 'set-token', null, { id, autocomplete: 'off', spellcheck: false });
+    inp.saved = (on) => { inp.value = ''; inp.placeholder = on ? `${placeholder} (saved)` : placeholder; }; // (emptied, it says whether one is kept)
+    inp.saved(set);
+    r.append(h('label', 'set-text set-label', label, { htmlFor: id }), inp);
     out.push(r);
     return inp;
   };
@@ -251,10 +235,8 @@ function slackSection(slack, { call }) {
   member.value = slack.userId || '';
   const foot = h('div', 'set-row set-foot');
   const saved = h('span', 'set-saved');
-  const save = h('button', 'primary', 'Save');
-  save.type = 'button';
   const note = (text, ms = 1500) => { saved.textContent = text; clearTimeout(note.t); note.t = setTimeout(() => { saved.textContent = ''; }, ms); };
-  save.onclick = async () => {
+  const save = button('Save', async () => {
     const body = {};
     if (app.value.trim()) body.appToken = app.value.trim();
     if (bot.value.trim()) body.botToken = bot.value.trim();
@@ -266,30 +248,22 @@ function slackSection(slack, { call }) {
     save.disabled = false;
     if (!r) return;
     slack = r;
-    app.value = bot.value = '';
-    app.placeholder = 'xapp-… (saved)';
-    bot.placeholder = 'xoxb-… (saved)';
+    app.saved(true); bot.saved(true);
     disconnect.hidden = false;
     note('Saved');
-  };
+  }, { cls: 'primary' });
   // Slack taken off: the tokens and the member ID go, here and on every server (as a change to them goes).
-  const disconnect = h('button', null, 'Disconnect');
-  disconnect.type = 'button';
-  disconnect.title = 'Take the Slack tokens and member ID off';
-  disconnect.hidden = !(slack.appToken || slack.botToken || slack.userId);
-  disconnect.onclick = async () => {
+  const disconnect = button('Disconnect', async () => {
     if (!await ask(null, { ok: 'Disconnect Slack' })) return;
     disconnect.disabled = true;
     const r = await call('slackClear');
     disconnect.disabled = false;
     if (!r) return;
     slack = r;
-    app.value = bot.value = member.value = '';
-    app.placeholder = 'xapp-…';
-    bot.placeholder = 'xoxb-…';
+    app.saved(false); bot.saved(false); member.value = '';
     disconnect.hidden = true;
     note('Disconnected');
-  };
+  }, { title: 'Take the Slack tokens and member ID off', hidden: !(slack.appToken || slack.botToken || slack.userId) });
   foot.append(saved, disconnect, save);
   out.push(foot);
   return out;

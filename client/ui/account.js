@@ -1,9 +1,7 @@
 // An engine's runtime and account on this server, as its declaration offers them (server/engines/contract.mjs: runtime,
 // install, account, login, loginCancel, logout): whether it can run here and installing it, who is signed in, signing
 // in step by step and out. The same for every engine on the contract; /login and Settings open it.
-import { h, imeKey } from './render.js';
-
-const button = (text, run, cls = '') => { const b = h('button', cls, text); b.type = 'button'; b.onclick = run; return b; };
+import { h, button, onEnter } from './render.js';
 
 // `engine`: its declaration ({ id, label, supports }). `op(name, args)`: the answer of one of its operations, or
 // undefined (the page has said why). `failed`: the error text of the last op that failed. `onChange`: its models,
@@ -21,7 +19,7 @@ export function openAccount({ engine, body, op, ask, where, onChange, onClose })
     if (me !== gen || !live()) return;
     body.replaceChildren();
     if (note) body.append(h('div', 'login-err', note));
-    if (!rt) return void body.append(button('Try again ↻', () => draw(), 'primary'));
+    if (!rt) return void body.append(button('Try again ↻', () => draw(), { cls: 'primary' }));
     body.append(h('p', null, rt.ok ? `${engine.label} ${rt.version || ''}`.trim() + ` on ${where()}` : rt.why || `${engine.label} can’t run on ${where()}`));
     if (rt.path) body.append(h('code', 'set-path', rt.path));
     if (!rt.ok) {
@@ -32,7 +30,7 @@ export function openAccount({ engine, body, op, ask, where, onChange, onClose })
         if (!live()) return;
         if (r !== undefined) onChange();
         draw();
-      }, 'primary');
+      }, { cls: 'primary' });
       return void body.append(go);
     }
     if (!has('account')) return;
@@ -43,7 +41,7 @@ export function openAccount({ engine, body, op, ask, where, onChange, onClose })
     body.append(h('p', null, a.signedIn ? `Signed in${[a.email || a.name, a.plan, how].filter(Boolean).map((x) => ` · ${x}`).join('')}` : 'Not signed in'));
     if (a.provider) body.append(h('p', 'muted', `Model provider: ${a.provider}`));
     const steps = h('div', 'login-steps');
-    const begin = button(a.signedIn ? 'Sign in again' : 'Sign in', () => step({}, a.signedIn), 'primary');
+    const begin = button(a.signedIn ? 'Sign in again' : 'Sign in', () => step({}, a.signedIn), { cls: 'primary' });
     steps.append(begin);
     if (a.signedIn) steps.append(button('Sign out', async () => {
       if (!await ask(`This signs ${engine.label} out on ${where()}, for its other clients there too.`, { ok: 'Sign out' })) return;
@@ -64,7 +62,7 @@ export function openAccount({ engine, body, op, ask, where, onChange, onClose })
       if (r.methods) {
         for (const m of r.methods) {
           const row = h('div', 'login-row login-method');
-          row.append(button(m.label, () => step({ method: m.id }), steps.children.length ? '' : 'primary'));
+          row.append(button(m.label, () => step({ method: m.id }), { cls: steps.children.length ? '' : 'primary' }));
           if (m.description) row.append(h('span', 'muted small', m.description));
           steps.append(row);
         }
@@ -72,15 +70,13 @@ export function openAccount({ engine, body, op, ask, where, onChange, onClose })
         return;
       }
       if (r.open) {
-        const link = h('a', 'login-open', 'Open the sign-in page ↗');
-        Object.assign(link, { href: r.open, target: '_blank', rel: 'noopener noreferrer' });
+        const link = h('a', 'login-open', 'Open the sign-in page ↗', { href: r.open, target: '_blank', rel: 'noopener noreferrer' });
         steps.append(h('div', 'login-step', 'Sign in and approve on the page this opens' + (r.code ? ', with this code:' : ':')), link);
         if (r.code) steps.append(h('pre', 'login-code-shown', r.code));
       }
       const err = h('div', 'login-err');
       if (r.ask) {
-        const inp = h('input', 'login-code');
-        Object.assign(inp, { placeholder: r.ask.label, type: r.ask.secret ? 'password' : 'text', autocomplete: 'off', spellcheck: false });
+        const inp = h('input', 'login-code', null, { placeholder: r.ask.label, type: r.ask.secret ? 'password' : 'text', autocomplete: 'off', spellcheck: false });
         const go = button('Sign in', async () => {
           if (!inp.value.trim()) return inp.focus();
           go.disabled = inp.disabled = true;
@@ -88,13 +84,13 @@ export function openAccount({ engine, body, op, ask, where, onChange, onClose })
           inp.value = '';
           await finish({ id: signing, answer }, err);
           go.disabled = inp.disabled = false;
-        }, 'primary');
-        inp.onkeydown = (ev) => { if (ev.key === 'Enter' && !imeKey(ev)) { ev.preventDefault(); go.click(); } };
+        }, { cls: 'primary' });
+        inp.onkeydown = onEnter(() => go.click());
         const row = h('div', 'login-row');
         row.append(inp, go);
         steps.append(row);
         inp.focus();
-      } else steps.append(button('I have signed in', () => finish({ id: signing }, err), 'primary'));
+      } else steps.append(button('I have signed in', () => finish({ id: signing }, err), { cls: 'primary' }));
       steps.append(err, button('Cancel', () => { if (signing) void op('loginCancel', { id: signing }); signing = null; draw(); }));
     }
     async function finish(args, err) {

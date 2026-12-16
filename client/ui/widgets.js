@@ -24,7 +24,7 @@
 // The tile and the dialog's body have the class plugin-<name>, for the plugin's ui.css (loaded when there is
 // one) to style them with the page's own colours (var(--fg), var(--muted), …). Its plugin.json gives the
 // title the tile's tooltip and the dialog show.
-import { h } from './render.js';
+import { h, button } from './render.js';
 
 const MAX_COLS = 4;
 
@@ -47,11 +47,7 @@ export function createWidgets({ post, openModal, leaveModal, onClose, onLeave, c
       box.hidden = true;
       return;
     }
-    const tiles = r.data.map((p) => {
-      const tile = h('div', `widget plugin-${p.name}`);
-      tile.title = p.title || p.name;
-      return { p, tile };
-    });
+    const tiles = r.data.map((p) => ({ p, tile: h('div', `widget plugin-${p.name}`, null, { title: p.title || p.name }) }));
     box.style.setProperty('--cols', String(Math.min(tiles.length, MAX_COLS)));
     box.replaceChildren(...tiles.map((t) => t.tile));
     box.hidden = !tiles.length;
@@ -111,7 +107,7 @@ function apiFor(p, post, leaveModal, connected) {
 async function mount(p, slot, { post, openModal, leaveModal, onClose, onLeave, connected }) {
   if (p.error) return broken(slot, p, p.error);
   const css = `/plugins/${p.name}/ui.css`;
-  if (p.css && !document.querySelector(`link[href="${css}"]`)) document.head.append(Object.assign(h('link'), { rel: 'stylesheet', href: css }));
+  if (p.css && !document.querySelector(`link[href="${css}"]`)) document.head.append(h('link', null, null, { rel: 'stylesheet', href: css }));
   let ui;
   try {
     ui = (await import(`/plugins/${p.name}/ui.js`)).default;
@@ -119,8 +115,8 @@ async function mount(p, slot, { post, openModal, leaveModal, onClose, onLeave, c
   } catch (e) { return broken(slot, p, e.message); }
   // A tile that opens a page is a button.
   const opens = typeof ui.open === 'function';
-  const tile = opens ? h('button', slot.className) : slot;
-  if (opens) { tile.type = 'button'; tile.title = slot.title; slot.replaceWith(tile); }
+  const tile = opens ? button(null, null, { cls: slot.className, title: slot.title }) : slot;
+  if (opens) slot.replaceWith(tile);
   const api = apiFor(p, post, leaveModal, connected);
   let stop;
   try { stop = ui.tile(tile, api); } catch (e) { return broken(tile, p, e.message); }

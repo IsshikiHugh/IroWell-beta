@@ -3,7 +3,7 @@
 // test/suites/claude-sidebar.mjs.)
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, check, until, startClient, openPage, endSuite, addFolder, hold, outDir, routeCmd, workDir, onFakes, eventStream, MODE } from '../lib.mjs';
+import { PORT, check, until, startClient, openPage, endSuite, addFolder, hold, outDir, routeCmd, workDir, onFakes, eventStream, newDraft, MODE } from '../lib.mjs';
 import { skillsCopy, openSettings, answered, soon, drop400s, dropNotice } from './_qb.mjs';
 
 onFakes();
@@ -18,7 +18,6 @@ for (const dir of [REM, WORK]) await rpc({ type: 'addFolder', path: dir });
 const { browser, page, errors } = await openPage(PORT);
 const FOLDER = `.folder[data-dir="${WORK}"]`, REMF = `.folder[data-dir="${REM}"]`;
 const save = () => page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s');
-const newDraft = async (folder) => { await page.locator(`${folder} .folder-head`).hover(); await page.click(`${folder} .folder-new`); };
 // (a model without efforts shows none: not waited for)
 const draftNow = async () => ({ mode: await page.inputValue(MODE), effort: ((await page.locator('#modelBtn .dd-effort .dd-label').textContent({ timeout: 300 }).catch(() => '')) || '').toLowerCase(), model: await page.locator('#modelBtn .mb-name').textContent() });
 
@@ -30,7 +29,7 @@ const liveTitle = await page.evaluate(() => document.querySelector('.sess.active
 await page.waitForFunction(() => !/^(Model|Default)?$/.test(document.querySelector('#modelBtn .mb-name')?.textContent || ''), null, { timeout: 10000 });
 
 // ---- Settings: the defaults of a new session ----
-await newDraft(FOLDER);
+await newDraft(page, WORK);
 await page.waitForFunction((m) => document.querySelector(m)?.value === 'auto', MODE, { timeout: 5000 });
 { // the model panel starts on the model the button names (it used to start on the first one while a draft had not chosen)
   const name = await page.locator('#modelBtn .mb-name').textContent();
@@ -161,7 +160,7 @@ await page.locator('.modal-head button').click();
 }
 
 // a draft opened later starts with the defaults from Settings too, over its folder's own mode
-await newDraft(REMF);
+await newDraft(page, REM);
 await soon(draftNow, (d) => d.mode === 'ask' && d.effort === 'max' && d.model === wantModelName, 'a new draft starts with the defaults from Settings, over its folder\'s own mode');
 await rpc({ type: 'setSettings', engine: 'fake-a', defaults: { model: null, effort: null, access: null }, usageInterval: 30 });
 

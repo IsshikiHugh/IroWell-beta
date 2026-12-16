@@ -7,7 +7,7 @@ import { check, eventStream, finish, killDaemon, outDir, PORT, REPO, startClient
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'core-'));
 process.env.IRO_TEST_ENGINES = path.join(REPO, 'test/fixtures/fake-engines.mjs');
 process.env.IRO_HOLD_MS = '700';
-let { client, cmd, token } = await startClient(PORT);
+let { client, cmd, must, token } = await startClient(PORT);
 let st = eventStream(PORT, token);
 await until(() => st.up, 10000, 'the daemon');
 
@@ -16,11 +16,8 @@ const ends = (sid) => evs(sid, 'turn.end').length;
 const texts = (sid) => evs(sid, 'item').filter((e) => e.ev.kind === 'text' && e.ev.phase === 'end').map((e) => e.ev.text);
 const asks = (sid) => evs(sid, 'ask').filter((e) => !evs(sid, 'ask.done').some((d) => d.ev.id === e.ev.id));
 const sent = (sid) => st.of(sid).filter((e) => e.kind === 'user_text').map((e) => e.text);
-const queue = (sid) => st.of(sid).filter((e) => e.kind === 'queue').pop()?.items.map((m) => m.text) || [];
 const native = (sid) => st.of(sid).filter((e) => e.kind === 'init').pop()?.nativeSessionId;
-const errors = (sid) => st.of(sid).filter((e) => e.kind === 'error').map((e) => e.text);
 const partials = (sid, op) => st.msgs.filter((m) => m.type === 'partial' && m.sid === sid && m.op === op);
-const must = async (body) => { const r = await cmd(body); if (r.error) throw new Error(`${body.type}: ${r.error}`); return r.data; };
 async function open(engine = 'fake-a', more = {}) { return (await must({ type: 'new', engine, cwd: work, blank: true, ...more })).sid; }
 async function say(sid, text, more = {}) {
   const n = ends(sid);
@@ -76,7 +73,7 @@ await until(() => ends(a) === 1, 15000, 'the first turn');
   await must({ type: 'send', sid: s, text: 'Work for 4000' });
   await until(() => evs(s, 'turn.start').length === 1, 5000, 'a long turn');
   for (const t of ['Reply with just: one', 'Reply with just: two', 'Reply with just: three']) await must({ type: 'send', sid: s, text: t });
-  await until(() => queue(s).length === 3, 3000, 'three wait');
+  await until(() => st.queue(s).length === 3, 3000, 'three wait');
   const items = st.of(s).filter((e) => e.kind === 'queue').pop().items;
   await must({ type: 'queue', sid: s, op: 'remove', qid: items[0].qid });
   const t0 = Date.now();
@@ -84,7 +81,7 @@ await until(() => ends(a) === 1, 15000, 'the first turn');
   await until(() => ends(s) === 3 && st.state(s) === 'idle', 10000, 'the rest of the queue');
   check(evs(s, 'turn.end')[0].ev.how === 'interrupted' && Date.now() - t0 < 3500, 'Send now cuts the running turn short');
   check(JSON.stringify(texts(s).slice(-2)) === JSON.stringify(['three', 'two']), `it goes first, the others after it in their order (${texts(s)})`);
-  check(!sent(s).includes('Reply with just: one') && !queue(s).length, 'the one removed was never sent');
+  check(!sent(s).includes('Reply with just: one') && !st.queue(s).length, 'the one removed was never sent');
 }
 
 // ---- the engine asks ----
@@ -159,7 +156,7 @@ let b;
   check(evs(s, 'turn.end')[0].ev.error === 'the model is overloaded', 'a failed turn says why');
   await must({ type: 'send', sid: s, text: 'Crash' });
   await until(() => st.state(s) === 'ended', 5000, 'the engine dies');
-  check(/Reattach to go on/.test(errors(s).at(-1)), 'a session whose engine died says how to go on');
+  check(/Reattach to go on/.test(st.errors(s).at(-1)), 'a session whose engine died says how to go on');
   const again = (await must({ type: 'resume', engine: 'fake-a', nativeSessionId: native(s), cwd: work })).sid;
   check(await say(again, 'Reply with just: alive') === 'alive', 'and it does');
 }
@@ -174,7 +171,7 @@ let b;
   const id = native(s);
   await must({ type: 'close', sid: s });
   const again = (await must({ type: 'resume', engine: 'fake-b', nativeSessionId: id, cwd: work })).sid;
-  check(await say(again, 'How many turns') === '2 before this one' && !errors(again).length, 'it resumes, without the past it cannot show');
+  check(await say(again, 'How many turns') === '2 before this one' && !st.errors(again).length, 'it resumes, without the past it cannot show');
 }
 {
   const s = await open();
@@ -191,13 +188,13 @@ let b;
   await must({ type: 'send', sid: busy, text: 'Work for 60000' });
   await until(() => evs(busy, 'turn.start').length, 5000, 'a turn runs');
   await must({ type: 'send', sid: busy, text: 'Reply with just: kept' });
-  await until(() => queue(busy).length === 1, 3000, 'one waits');
+  await until(() => st.queue(busy).length === 1, 3000, 'one waits');
   const busyId = native(busy);
   st.req.destroy();
   client.kill();
   killDaemon();
   await wait(500);
-  ({ client, cmd, token } = await startClient(PORT));
+  ({ client, cmd, must, token } = await startClient(PORT));
   st = eventStream(PORT, token);
   const row = (n) => st.events.find((e) => e.kind === 'created' && e.nativeSessionId === n);
   await until(() => row(id) && row(busyId), 10000, 'the sessions of before are there');

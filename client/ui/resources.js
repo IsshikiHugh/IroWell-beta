@@ -16,7 +16,7 @@
 // A video this browser can't decode (e.g. OpenCV's 'mp4v') is converted on this computer: the bytes
 // already downloaded go to the local client (client/main.mjs, POST /convert), which runs ffmpeg here.
 // The server never needs ffmpeg.
-import { h, viewPad } from './render.js';
+import { h, bar, viewPad } from './render.js';
 import { watchView } from './diagram.js';
 import { frameTimes, frameBar } from './frames.js';
 
@@ -28,14 +28,10 @@ const CHUNK = 1 * MB;
 const PARALLEL = 2;
 const KEEP = 3600e3; // a file not opened for this long is dropped
 
-const KIND = (p) => {
-  const ext = (p.split('.').pop() || '').toLowerCase();
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif'].includes(ext)) return 'image';
-  if (['mp4', 'webm', 'mov', 'm4v', 'ogv'].includes(ext)) return 'video';
-  return null; // anything else is shown as text
-};
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
   svg: 'image/svg+xml', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', m4v: 'video/mp4', ogv: 'video/ogg' };
+const extOf = (p) => (p.split('.').pop() || '').toLowerCase();
+const KIND = (p) => /^(image|video)\//.exec(MIME[extOf(p)])?.[1] || null; // (anything else is shown as text)
 
 const fmtSize = (n) => (n >= MB ? `${(n / MB).toFixed(n >= 10 * MB ? 0 : 1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 const tooBig = (size, kind) => `too big to preview (${fmtSize(size)}; ${kind}s up to ${fmtSize(CAP[kind])})`;
@@ -73,11 +69,7 @@ export function createResources({ call, post, openModal, closeModal, label, show
     const wait = h('div', 'res-wait');
     wait.append(h('div', 'meta', statusText(it)));
     if ((it.status === 'loading' && it.size) || it.status === 'converting') {
-      const bar = h('div', 'res-bar' + (it.status === 'converting' ? ' converting' : ''));
-      const fill = h('div', 'res-fill');
-      fill.style.width = `${Math.round((it.status === 'converting' ? it.progress || 0 : it.got / it.size) * 100)}%`;
-      bar.append(fill);
-      wait.append(bar);
+      wait.append(bar(Math.round((it.status === 'converting' ? it.progress || 0 : it.got / it.size) * 100), { cls: 'res-bar' + (it.status === 'converting' ? ' converting' : '') }));
     }
     it.body.replaceChildren(wait);
   }
@@ -139,7 +131,7 @@ export function createResources({ call, post, openModal, closeModal, label, show
         paint(it);
       }
       if (it.status !== 'loading') return; // dropped while the last chunk was on its way
-      const ext = (it.path.split('.').pop() || '').toLowerCase();
+      const ext = extOf(it.path);
       const blob = new Blob(parts, { type: MIME[ext] || (it.kind === 'text' ? 'text/plain' : 'application/octet-stream') });
       // An SVG gets a data: URL, not a blob: one. A blob: URL has this page's origin, so an SVG opened
       // from it in a tab of its own would run its scripts with the page's token.
@@ -233,9 +225,7 @@ export function createResources({ call, post, openModal, closeModal, label, show
       if (it.body !== body || !shown(it)) return; // closed, or opened again, meanwhile
       return showText(body, { path: it.path, size: it.size, binary: bytes.subarray(0, 8000).includes(0), text: new TextDecoder().decode(bytes) }, it.lines);
     }
-    const media = it.kind === 'video' ? h('video') : h('img');
-    media.src = it.url;
-    media.className = 'res-media';
+    const media = h(it.kind === 'video' ? 'video' : 'img', 'res-media', null, { src: it.url });
     if (it.kind === 'video') { media.controls = true; media.autoplay = true; media.playsInline = true; }
     media.onerror = () => {
       if (it.kind === 'video' && !it.converted && it.status === 'ready') return convert(it);
@@ -249,8 +239,7 @@ export function createResources({ call, post, openModal, closeModal, label, show
     }
     // Shown whole to begin with (at its own size when that is smaller), zooming up to 40 times that. Zoomed
     // until one of its pixels covers three or more of the screen's, they are drawn as squares, not blurred.
-    const block = h('div', 'diagram-block expanded res-image');
-    block.innerHTML = `<div class="diagram" data-max-zoom="40"><div class="diagram-view"></div>${viewPad(['zoom-in', 'zoom-out', 'reset'])}</div>`;
+    const block = h('div', 'diagram-block expanded res-image', null, { innerHTML: `<div class="diagram" data-max-zoom="40"><div class="diagram-view"></div>${viewPad(['zoom-in', 'zoom-out', 'reset'])}</div>` });
     block.querySelector('.diagram-view').append(media);
     media.draggable = false;
     if (!it.url.startsWith('data:image/svg')) {

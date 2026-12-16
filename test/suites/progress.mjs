@@ -5,13 +5,12 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { REPO, PORT, check, until, wait, expectSoon, startSuite, addFolder, workDir, logNow, reloadPage, endSuite, onFakes, cleanEnv } from '../lib.mjs';
-import { rpcOf, stageFeed, sidePage, blankSession } from './_qc.mjs';
+import { stageFeed, sidePage, blankSession } from './_qc.mjs';
 
 onFakes();
 const WORK = workDir('progress-work');
 const api = await startSuite(PORT);
-const { page, errors, token } = api;
-const rpc = rpcOf(api);
+const { page, errors, token, cmd: rpc } = api;
 await stageFeed(page.context());
 await reloadPage(page); // (so this page has __iroFeed too)
 await addFolder(page, WORK);

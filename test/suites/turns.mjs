@@ -4,8 +4,8 @@
 // request cards. On the fake engine (turns.engine.mjs: the codeword it was told, if it was).
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, check, until, wait, startSuite, addFolder, eventStream, workDir, logNow, routeCmd, endSuite, onFakes } from '../lib.mjs';
-import { rpcOf, stageFeed, sidePage, blankSession, openSession } from './_qc.mjs';
+import { PORT, check, until, wait, startSuite, addFolder, eventStream, workDir, logNow, routeCmd, endSuite, onFakes, send } from '../lib.mjs';
+import { stageFeed, sidePage, blankSession, openSession } from './_qc.mjs';
 
 onFakes();
 
@@ -14,21 +14,17 @@ process.env.IRO_COMPACT_MS = '500'; // the event log is trimmed every half secon
 const WORK = workDir('turns-work');
 const FOLDER = `.folder[data-dir="${WORK}"]`;
 const api = await startSuite(PORT);
-const { page, errors, token } = api;
-const rpc = rpcOf(api);
+const { page, errors, token, cmd: rpc } = api;
 await stageFeed(page.context());
-let nativeDialogs = 0;
-page.on('dialog', (d) => { nativeDialogs++; d.dismiss(); }); // the page draws its own (ui/dialog.js)
 await addFolder(page, WORK);
 
 // One stream for the whole suite: what the pages hear.
 const T = eventStream(PORT, token);
 await until(() => T.up, 10000, 'the event stream');
-const of = (sid) => T.events.filter((e) => e.sid === sid);
+const { of, results } = T;
 const has = (sid, kind) => of(sid).some((e) => e.kind === kind);
 const at = (sid, test) => of(sid).find(test)?.seq ?? 0;
 const isResult = (e) => e.kind === 'ev' && !e.past && e.ev.type === 'turn.end';
-const results = (sid) => of(sid).filter(isResult);
 const texts = (sid) => of(sid).filter((e) => e.kind === 'user_text');
 const logOf = async (sid) => (await logNow(PORT, token)).filter((e) => e.sid === sid);
 const active = () => page.evaluate(() => document.querySelector('.sess.active .sess-title')?.textContent);
@@ -101,8 +97,7 @@ const engineGot = (sid) => {
   // typed with nothing going on: at once, and /detach asks nothing
   const D = await blankSession(rpc, WORK, 'queue-idle', page);
   const asked = await page.locator('.dlg-back').count();
-  await page.fill('#input', '/detach');
-  await page.press('#input', 'Enter');
+  await send(page, '/detach');
   await until(() => has(D, 'closed'), 10000);
   check(has(D, 'closed') && !has(D, 'queue') && await page.locator('.dlg-back').count() === asked, 'typed in an idle session, /detach detaches it at once, without asking');
   await page.waitForFunction(() => document.querySelector('.sess.active .dot')?.classList.contains('st-detached'), null, { timeout: 5000 }).catch(() => {});
@@ -170,8 +165,7 @@ const engineGot = (sid) => {
   // in the page: Enter, then Ctrl+C
   await openSession(page, 'hold-rewind');
   await page.waitForFunction(() => !document.getElementById('input').disabled, null, { timeout: 10000 }).catch(() => {});
-  await page.fill('#input', 'half a sentence');
-  await page.press('#input', 'Enter');
+  await send(page, 'half a sentence');
   await page.waitForFunction(() => !document.getElementById('stop').disabled, null, { timeout: 5000 }).catch(() => {});
   const thinking = () => page.evaluate(() => { const t = document.querySelector('#feed .feed-thinking'); return !!t && !t.classList.contains('idle'); });
   check(await page.$eval('#input', (e) => e.value) === '' && await thinking(), 'the message shows as sent: the input is empty, Stop can be pressed, the logo under the feed turns');
@@ -189,8 +183,7 @@ const engineGot = (sid) => {
   await page.click(`${FOLDER} .folder-new`);
   await page.locator('.draft-intro').waitFor({ timeout: 5000 });
   const before = T.events.length;
-  await page.fill('#input', 'a new session');
-  await page.press('#input', 'Enter');
+  await send(page, 'a new session');
   await page.waitForFunction(() => !document.querySelector('.draft-intro') && !document.getElementById('stop').disabled, null, { timeout: 10000 }).catch(() => {});
   await until(() => T.events.slice(before).some((e) => e.kind === 'created'), 5000);
   const made = T.events.slice(before).find((e) => e.kind === 'created')?.sid;
@@ -304,8 +297,7 @@ const engineGot = (sid) => {
   let unroute = await slow('new', true);
   await page.click(`.folder[data-dir="${fresh}"] .folder-new`);
   await page.locator('.draft-intro').waitFor({ timeout: 5000 });
-  await page.fill('#input', 'shown at once');
-  await page.press('#input', 'Enter');
+  await send(page, 'shown at once');
   await pending();
   const early = await look();
   check(early.q === 'shown at once' && /starting/.test(early.note || '') && early.input === '' && early.row === 'shown at once' && early.dot === 'dot st-busy',
@@ -316,8 +308,7 @@ const engineGot = (sid) => {
   await unroute();
 
   unroute = await slow('new', false, { text: 'the server\'s one' }); // (named apart, to tell the server's session from the stand-in)
-  await page.fill('#input', 'shown then real');
-  await page.press('#input', 'Enter');
+  await send(page, 'shown then real');
   await pending();
   const ok = await look();
   check(ok.row === 'shown then real' && ok.q === 'shown then real' && /starting/.test(ok.note || ''), `again, shown at once (${JSON.stringify(ok)})`);
@@ -486,5 +477,4 @@ const unmarkedSid = await blankSession(rpc, WORK, 'unmarked', p3);
 await p3.close();
 
 T.req.destroy();
-check(nativeDialogs === 0, `no native confirm/alert (${nativeDialogs})`);
 await endSuite(api);

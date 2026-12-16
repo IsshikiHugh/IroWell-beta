@@ -2,6 +2,8 @@
 // fades the page into a dark one with a circle that grows as you breathe in and shrinks as you breathe out.
 // Each breath done lights a spot at the top; the fifth ends it. It leaves the way it came: the circle fades,
 // then the dark page.
+import { h } from '/ui/render.js';
+
 // seconds: breathe in, hold, breathe out, hold
 const IN = 4, HOLD_IN = 1, OUT = 6, HOLD_OUT = 1, BREATHS = 5;
 const CYCLE = IN + HOLD_IN + OUT + HOLD_OUT;
@@ -16,15 +18,13 @@ const CURSOR = 1500; // ms the mouse pointer stays after it moves (to reach ✕)
 // The ripples: rings that breathe the same way, this many ms ahead (so you see a turn coming), this strong.
 const LEADS = [{ ms: 500, alpha: 0.5 }, { ms: 1000, alpha: 0.25 }];
 
-const div = (cls) => Object.assign(document.createElement('div'), { className: cls });
-
 export default {
   tile(el) {
     el.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/></svg>';
   },
   open(el, api) {
     const back = el.closest('.modal-back');
-    const circle = div('mf-circle'), dots = div('mf-dots');
+    const circle = h('div', 'mf-circle'), dots = h('div', 'mf-dots');
     el.append(circle);
     const anims = [back?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: DIM, easing: 'ease-out' })].filter(Boolean);
     // breathed out: small, the gradient as it is in ui.css (76.6%: its far corner, the default); breathed in:
@@ -42,12 +42,12 @@ export default {
     const breath = breathe(circle, small, big);
     anims.push(fadeIn(circle), breath);
     for (const { ms, alpha } of LEADS) {
-      const ring = div('mf-ring');
+      const ring = h('div', 'mf-ring');
       ring.style.setProperty('--mf-a', alpha);
       el.append(ring); // (after the circle: drawn over it, seen while it is smaller)
       anims.push(fadeIn(ring), breathe(ring, { '--mf-s': SMALL }, { '--mf-s': 1 }, ms));
     }
-    for (let i = 0; i < BREATHS; i++) dots.append(div('mf-slot')); // (unseen: each spot's fixed place)
+    for (let i = 0; i < BREATHS; i++) dots.append(h('div', 'mf-slot')); // (unseen: each spot's fixed place)
     el.append(dots);
 
     // A spot for each breath done, read off the circle's own animation (so it keeps time with it).
@@ -55,7 +55,7 @@ export default {
     const count = () => {
       const done = Math.max(0, Math.min(BREATHS, Math.floor((breath.currentTime - START) / (CYCLE * 1000))));
       while (lit < done) {
-        const dot = div('mf-dot');
+        const dot = h('div', 'mf-dot');
         dots.children[lit++].append(dot);
         anims.push(dot.animate([{ opacity: 0, transform: 'scale(.4)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 700, easing: 'ease-out', fill: 'both' }));
       }

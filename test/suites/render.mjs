@@ -4,11 +4,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { check, expectSoon, endSuite, showMarkdown, newDraft, addFolder } from '../lib.mjs';
-import { start, work } from './_qa.mjs';
+import { PORT, startSuite, check, expectSoon, endSuite, showMarkdown, newDraft, addFolder } from '../lib.mjs';
+import { work } from './_qa.mjs';
 
 const WORK = work('render-work');
-const S = await start({ clipboard: true });
+const S = await startSuite(PORT, { clipboard: true });
 const { page } = S;
 // (a draft, so the conversation area is laid out as for a session)
 await addFolder(page, WORK);

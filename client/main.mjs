@@ -10,7 +10,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { listSkills, savePrompt, saveSkill, newSkill, skillFile, writeAtomic } from './skills.mjs';
 import { onHost, ownRoot, shq } from './root.mjs';
-import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderReading, weekForecast, privateDir, PEER_ALLOW_MS, GRANT_MS, SEND_WAIT_MS, PROTOCOL } from '../server/shared.mjs';
+import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, parseLine, askDaemon, isPort, portList, onLoopback, listenError, portAnswers, reading, olderReading, weekForecast, privateDir, readJson, PEER_ALLOW_MS, GRANT_MS, SEND_WAIT_MS, PROTOCOL } from '../server/shared.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(HERE, '..', 'server');
@@ -29,9 +29,7 @@ const PLUGINS_DIR = process.env.IRO_PLUGINS_DIR || path.join(HERE, '..', 'plugin
 const PLUGIN_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/; // (a class name too: plugin-<name>)
 const pluginsFile = () => path.join(LOCAL_DIR, 'plugins.json');
 function readPluginsConfig() {
-  let j = null;
-  try { j = JSON.parse(fs.readFileSync(pluginsFile(), 'utf8')); } catch {}
-  if (!j || typeof j !== 'object' || Array.isArray(j)) return { where: {}, order: [] };
+  const j = readJson(pluginsFile(), {});
   if (!('where' in j) && !('order' in j)) return { where: j, order: [] }; // (the first version: the where map alone)
   return { where: j.where && typeof j.where === 'object' ? j.where : {}, order: Array.isArray(j.order) ? j.order.filter((n) => typeof n === 'string') : [] };
 }
@@ -190,6 +188,10 @@ function pluginFile({ name, file }) {
 // at start: after an edit or a pull while this client runs, a server updated to the new files would
 // otherwise look outdated for good.
 let codeSeen = { key: '', code: '' };
+// What a release carries of server/: CODE_FILES, and package*.json (not in the fingerprint: npm rewrites them).
+const RELEASE_OWN = ['package.json', 'package-lock.json', ...CODE_FILES];
+// The files of a release as they are here now, skills/'s after server/'s: [path in the release, path here].
+const releaseFiles = () => [...RELEASE_OWN.map((f) => [f, path.join(SERVER_DIR, f)]), ...(fs.existsSync(SKILLS_DIR) ? filesUnder(SKILLS_DIR).map((f) => [`skills/${f}`, path.join(SKILLS_DIR, f)]) : [])];
 function localCode() {
   try {
     const skills = fs.existsSync(SKILLS_DIR) ? SKILLS_DIR : null;
@@ -223,7 +225,7 @@ async function readHead() {
   }));
   const read = (e) => git('cat-file', 'blob', e.sha);
   const mode = (e) => (e.mode === '100755' ? 0o755 : 0o644);
-  const own = ['package.json', 'package-lock.json', ...CODE_FILES];
+  const own = RELEASE_OWN;
   const missing = own.filter((f) => !entries.has(`${server}/${f}`));
   if (missing.length) { head = { commit, error: `server/${missing.join(', server/')} ${missing.length > 1 ? 'are' : 'is'} not committed yet` }; return; }
   const skillFiles = [...entries].filter(([p, e]) => p.startsWith(`${skills}/`) && e.type === 'blob' && e.mode !== '120000' && !isLitter(path.posix.basename(p)))
@@ -278,40 +280,6 @@ const remoteNode = ((n) => (n.startsWith('~/') ? `~/${shq(n.slice(2))}` : shq(n)
 // The ssh command that runs attach.mjs on the host (exit NOT_INSTALLED when there is none). The part
 // for the login shell is quoted once more: the sh around it reads it first.
 const attachCmd = (args = '') => onHost(`test -f "$IRO_ROOT/attach.mjs" || exit ${NOT_INSTALLED}; exec "$SHELL" -lc ${shq(`cd "$IRO_ROOT" && exec ${remoteNode} attach.mjs${args}`)}`);
-// A line of a daemon's as the object it is, or null. Text a login profile prints without a newline (a
-// terminal title, a printf in .bash_profile) comes glued to the front of the daemon's first line, the
-// hello: such a line is read from its first `{"`.
-function parseLine(l) {
-  let m = null;
-  try { m = JSON.parse(l); } catch {
-    const i = l.indexOf('{"');
-    if (i > 0) try { m = JSON.parse(l.slice(i)); } catch {}
-  }
-  return m && typeof m === 'object' ? m : null;
-}
-// One command to a daemon over a connection of its own (`io`: the daemon's socket, or an ssh running
-// attach.mjs), sent as id 1 once the daemon has said hello. Resolves to { hello, reply } when the reply
-// has come; reply is null when the connection closed first, or `timeout` ms passed. `io` is left as it
-// is. (`part`: as for `request`.)
-function askDaemon(io, cmd, { timeout = 0, part } = {}) {
-  const [input, output] = io.stdin ? [io.stdin, io.stdout] : [io, io];
-  return new Promise((resolve) => {
-    let hello = null, size = 0;
-    const end = (reply) => { clearTimeout(timer); resolve({ hello, reply }); };
-    const timer = timeout && setTimeout(() => end(null), timeout);
-    output.setEncoding('utf8');
-    output.on('data', lines((l) => {
-      const m = parseLine(l);
-      if (m?.type === 'hello') { hello = m; input.write(JSON.stringify({ ...cmd, id: 1, ...(part && { sized: true }) }) + '\n'); }
-      else if (m?.type === 'replySize' && m.id === 1) size = m.size;
-      else if (m?.type === 'reply' && m.id === 1) { if (size) part?.(size, size); end(m); } // (all in: a short one has its size too)
-    }, (n) => { if (n && size) part?.(n, size); }));
-    if (input !== io) input.on('error', () => {}); // (ssh gone: 'close' follows)
-    io.on('error', () => {}); // no daemon (a socket), no ssh: 'close' follows
-    io.on('close', () => end(null));
-  });
-}
-
 if (!Number.isInteger(port) || (argv.includes('--stop') && !host && !local)) {
   console.error('usage: node client.mjs [--host <ssh-host> | --local] [--port 4777] [--remote-node node] [--stop]');
   process.exit(1);
@@ -535,21 +503,11 @@ async function install(c) {
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'iro-release-'));
   try {
     fs.chmodSync(stage, 0o755); // (the release folder gets its mode, less the umask it is unpacked under there: for this user only)
-    if (shipHead) {
-      if (!head || head.error) throw new Error(head?.error || 'the last commit could not be read');
-      for (const [f, data, mode] of head.files) {
-        fs.mkdirSync(path.dirname(path.join(stage, f)), { recursive: true });
-        fs.writeFileSync(path.join(stage, f), data, { mode });
-      }
-    } else {
-      for (const f of ['package.json', 'package-lock.json', ...CODE_FILES]) {
-        fs.mkdirSync(path.dirname(path.join(stage, f)), { recursive: true });
-        fs.copyFileSync(path.join(SERVER_DIR, f), path.join(stage, f));
-      }
-      if (fs.existsSync(SKILLS_DIR)) for (const f of filesUnder(SKILLS_DIR)) {
-        fs.mkdirSync(path.dirname(path.join(stage, 'skills', f)), { recursive: true });
-        fs.copyFileSync(path.join(SKILLS_DIR, f), path.join(stage, 'skills', f)); // (with its mode, as scp did)
-      }
+    if (shipHead && (!head || head.error)) throw new Error(head?.error || 'the last commit could not be read');
+    for (const [f, from, mode] of shipHead ? head.files : releaseFiles()) {
+      fs.mkdirSync(path.dirname(path.join(stage, f)), { recursive: true });
+      if (shipHead) fs.writeFileSync(path.join(stage, f), from, { mode }); // (`from`: its contents)
+      else fs.copyFileSync(from, path.join(stage, f)); // (with its mode, as scp did)
     }
     await checkParses(stage);
     await tarTo(stage, [...opts, host], dir);
@@ -916,6 +874,8 @@ const warnLogin = (c, only) => {
   for (const [id, x] of Object.entries(c.signins || {})) if ((!only || id === only) && x.signedIn === false)
     console.error(`${x.label || id} is not logged in on ${c.host || 'this machine'}${x.command ? `: run \`${x.command}\` there` : ''}`);
 };
+// The answer to the daemon's question `m` (`ask()`: a promise of its fields), as message `type`, by the connection it came by.
+const answerDaemon = (c, m, type, ask) => { const me = c.pipe; ask().then((r) => { if (c.pipe === me) me.write(JSON.stringify({ type, rid: m.rid, ...r }) + '\n'); }); };
 function onLine(c, l) {
   const m = parseLine(l);
   if (!m) return; // e.g. noise printed by a login profile
@@ -969,14 +929,10 @@ function onLine(c, l) {
     forgetAccounts(c.id); // (until the sync has asked: its levels go to its pages as the daemon has them)
     syncUsageSoon();
   } else if (m.type === 'portRequest') { // a session on the server wants one of its ports reachable here
-    const me = c.pipe;
     // (an error is worded for the page, where "this computer" is the user's: the session reads it on the server)
-    openPort(c, m.port, 'session', m.local).then((p) => ({ local: p.local, why: p.why }), (e) => ({ error: e.message.replace(/\bthis computer\b/g, 'the user\'s computer') }))
-      .then((r) => { if (c.pipe === me) me.write(JSON.stringify({ type: 'portReply', rid: m.rid, ...r }) + '\n'); });
+    answerDaemon(c, m, 'portReply', () => openPort(c, m.port, 'session', m.local).then((p) => ({ local: p.local, why: p.why }), (e) => ({ error: e.message.replace(/\bthis computer\b/g, 'the user\'s computer') })));
   } else if (m.type === 'peersAsk') { // a session on the server wants a session on another of our servers
-    const me = c.pipe;
-    peersAsk(c, m).then((data) => ({ data }), (e) => ({ error: e.message, elsewhere: !!e.elsewhere }))
-      .then((r) => { if (c.pipe === me) me.write(JSON.stringify({ type: 'peersReply', rid: m.rid, ...r }) + '\n'); });
+    answerDaemon(c, m, 'peersReply', () => peersAsk(c, m).then((data) => ({ data }), (e) => ({ error: e.message, elsewhere: !!e.elsewhere })));
   } else if (m.type === 'replySize') { // the reply that follows, as long as this (asked for: see `request`)
     c.arriving = { id: m.id, size: m.size };
   } else if (m.type === 'reply') {
@@ -1183,23 +1139,12 @@ function keepForwards(c) {
 const CTL_DIR = os.tmpdir().length <= 60 ? os.tmpdir() : '/tmp';
 let nextCtl = 1;
 const MAX_PORTS = 64; // per host
-const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
-const onLoopback = (probe) => Promise.all(['127.0.0.1', '::1'].map(probe));
 // Whether a listener could take `port` on this computer, on both loopback addresses (ssh listens on the two,
 // and calls one of them a success). Nothing connects: a connection to a forward's port would go through it
 // to the host.
-const bindable = async (port) => (await onLoopback((host) => new Promise((resolve) => {
-  const s = net.createServer();
-  s.once('error', (e) => resolve(e.code === 'EADDRNOTAVAIL' || e.code === 'EAFNOSUPPORT')); // (no IPv6 here)
-  s.listen({ port, host, exclusive: true }, () => s.close(() => resolve(true)));
-}))).every(Boolean);
+const bindable = async (port) => (await onLoopback((host) => listenError(port, host))).every((e) => e === null || e === 'EADDRNOTAVAIL' || e === 'EAFNOSUPPORT'); // (no IPv6 here)
 // Whether something on this computer answers on `port`.
-const listening = async (port) => (await onLoopback((host) => new Promise((resolve) => {
-  const s = net.connect({ port, host });
-  s.setTimeout(1000, () => { s.destroy(); resolve(false); });
-  s.once('connect', () => { s.destroy(); resolve(true); });
-  s.once('error', () => resolve(false));
-}))).some(Boolean);
+const listening = async (port) => (await onLoopback((host) => portAnswers(port, host))).some(Boolean);
 // Whether nothing on this computer has `port`: it can be listened on, and nothing answers there either
 // (where a listener on every address doesn't stop one on 127.0.0.1, as on macOS, the forward would take
 // localhost:<port> away from it).
@@ -1208,9 +1153,8 @@ const portFree = async (port) => await bindable(port) && !await listening(port);
 // forward) or a forward could take them (`free`), and whether anything listens on the host's (`remote`; null
 // when the server can't say: not connected, or from before it could).
 async function portStatus(c, { local, remote, free }) {
-  const nums = (xs) => [...new Set((Array.isArray(xs) ? xs : []).map(Number).filter(isPort))].slice(0, 100);
-  const table = async (xs, fn) => Object.fromEntries(await Promise.all(nums(xs).map(async (p) => [p, await fn(p)])));
-  const far = !c.local && c.pipe && c.up && nums(remote).length ? await request(c, { type: 'portsBusy', ports: nums(remote) }) : null;
+  const table = async (xs, fn) => Object.fromEntries(await Promise.all(portList(xs).map(async (p) => [p, await fn(p)])));
+  const far = !c.local && c.pipe && c.up && portList(remote).length ? await request(c, { type: 'portsBusy', ports: portList(remote) }) : null;
   return { local: await table(local, async (p) => !await bindable(p)), free: await table(free, portFree), remote: far?.data && typeof far.data === 'object' ? far.data : null };
 }
 // The local port for the host's `remote`, and why it is another number: the same one when it is free here
@@ -1484,7 +1428,7 @@ async function peersAsk(c, { op, server, tool, args, from = {}, to, what }) {
 // first change. (A daemon from before this answers neither command: it keeps its own.)
 const SLACK_KEYS = ['appToken', 'botToken', 'userId'];
 const slackFile = () => path.join(LOCAL_DIR, 'away-shared.json'); // { slack: the tokens, null: taken off, at: { slack: when, ms } } (named after away mode, which had it first)
-const readSlack = () => { try { return JSON.parse(fs.readFileSync(slackFile(), 'utf8')); } catch { return null; } };
+const readSlack = () => readJson(slackFile(), null);
 function keepSlack(slack, at) {
   fs.mkdirSync(LOCAL_DIR, { recursive: true });
   fs.writeFileSync(slackFile(), JSON.stringify({ slack, at: { slack: at } }), { mode: 0o600 });
@@ -1519,7 +1463,7 @@ async function slackTo(c) {
 // saved, if newer than the one it has (see the daemon's STYLE_FILE). `c.style`: whether that daemon has this copy
 // ('ok'), or is from before styles ('older').
 const styleFile = () => path.join(LOCAL_DIR, 'my-style.json'); // { text, at } (the daemon's own copy, on this machine too: style.json)
-const readStyle = () => { try { const j = JSON.parse(fs.readFileSync(styleFile(), 'utf8')); return { text: String(j.text ?? ''), at: Number(j.at) || 0 }; } catch { return { text: '', at: 0 }; } };
+const readStyle = () => { const j = readJson(styleFile(), {}); return { text: String(j.text ?? ''), at: Number(j.at) || 0 }; };
 const styleVersion = (text) => createHash('sha1').update(text).digest('hex').slice(0, 12);
 async function styleTo(c) {
   const kept = readStyle();
@@ -1641,8 +1585,7 @@ const costMachine = new Map(); // connection id -> the machine its daemon is on 
 let costPull = null; // one round at a time: a second caller waits for the one under way
 function pullCost() { return (costPull ||= pullCostNow().finally(() => { costPull = null; })); }
 const costOnFile = () => {
-  let all = {};
-  try { all = JSON.parse(fs.readFileSync(COST_FILE, 'utf8')) || {}; } catch {}
+  const all = readJson(COST_FILE, null) || {};
   for (const m of Object.values(all)) if (m && (m.slots || m.tokens || m.unpriced)) { // (from before: Claude's, at the top)
     const into = ((m.engines ||= {}).claude ||= { slots: {} });
     for (const k of ['slots', 'unpriced']) for (const [t, v] of Object.entries(m[k] || {})) if (!(v <= (into[k]?.[t] ?? -1))) (into[k] ||= {})[t] = v;
@@ -1724,8 +1667,7 @@ async function costFor(c, { engine, cached = false } = {}) {
 // USAGE_SPAN only; the samples on file here are kept for good.
 const USAGE_STORE = path.join(LOCAL_DIR, 'usage-accounts.json'); // { engine:account: { samples: { t: { five, week } }, live: { t, five, week } | null } }
 const USAGE_SPAN = SPAN_DAYS * 24 * 3600 * 1000;
-let usageAll = {};
-try { usageAll = JSON.parse(fs.readFileSync(USAGE_STORE, 'utf8')) || {}; } catch {}
+let usageAll = readJson(USAGE_STORE, null) || {};
 // (before 2026-12-15 a Claude account's was under the account alone)
 for (const k of Object.keys(usageAll)) if (!k.includes(':')) { usageAll[`claude:${k}`] ||= usageAll[k]; delete usageAll[k]; }
 const saveUsage = () => { try { fs.mkdirSync(LOCAL_DIR, { recursive: true }); writeAtomic(USAGE_STORE, JSON.stringify(usageAll)); } catch {} };
@@ -1980,6 +1922,27 @@ function sendLog(res, c) {
   send(res, status(c));
 }
 
+// The page's commands this client answers itself, not a daemon: (cmd, the tab's server) -> the data. Before any server is
+// looked up (the picker's, the Plugins page's), and then those of the tab's server, (it, cmd) -> the data.
+const OWN = new Map(Object.entries({
+  targets: (cmd, tab) => targets(tab), forgetTarget: (cmd, tab) => { forgetTarget(String(cmd.target)); return targets(tab); },
+  plugins: (cmd, tab) => listPlugins().filter((p) => showsOn(p.where, tab)), pluginPage: (cmd, tab) => pluginPage(tab),
+  pluginSet: (cmd, tab) => { setPluginWhere(cmd); return pluginPage(tab); }, pluginOrder: (cmd, tab) => { setPluginOrder(cmd); return pluginPage(tab); },
+  siteIcon, pluginFile, pluginData,
+  // (a save answers null to a page that sent no `base`, as before; with one, { version })
+  pluginSave: (cmd) => (cmd.base != null ? savePluginData(cmd) : (savePluginData(cmd), null)),
+  peerAllow: (cmd) => { peerAllows.get(String(cmd.id))?.done(cmd.allow === true); return null; },
+  // (newTab: for a tab the picker opens on it; this tab's server, and the one picked last, stay)
+  connect: (cmd) => { if (!cmd.newTab) selectTarget(cmd.target); else if (!parseTarget(cmd.target)) throw new Error(`Not a server: ${cmd.target}`); else idleCheck(getConn(cmd.target)); return null; },
+}));
+const OWN_OF_SERVER = new Map(Object.entries({
+  deploy: (c) => deploy(c).then(() => null), start: (c) => { start(c); return null; }, reconnect: (c) => { reconnectNow(c); return null; },
+  // The host's ports at localhost: this client's own doing, like deploy.
+  portStatus, openPort: async (c, cmd) => (await openPort(c, cmd.port, 'user', cmd.local)) ?? null, closePort: async (c, cmd) => (await closePort(c, cmd.port)) ?? null,
+}));
+// The ones that answer an error with it.
+const OWN_ANSWERS = new Set(['forgetTarget', 'pluginSet', 'pluginOrder', 'pluginFile', 'pluginData', 'pluginSave', 'connect', 'deploy', 'portStatus', 'openPort', 'closePort']);
+
 const COOKIE = `iro_t_${port}`; // (a cookie of 127.0.0.1 is every port's: one each)
 function handle(req, res) {
   if (!okHost.has(req.headers.host) || !okOrigin(req.headers.origin)) return res.writeHead(403).end(); // DNS-rebinding guard; another page's request
@@ -2051,24 +2014,13 @@ function handle(req, res) {
       let cmd;
       try { cmd = JSON.parse(body); } catch { return res.writeHead(400).end(); }
       const json = (out) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
-      if (cmd?.type === 'targets') return json({ data: targets(req.headers['x-target'] || lastTarget) });
-      if (cmd?.type === 'forgetTarget') {
-        try { forgetTarget(String(cmd.target)); return json({ data: targets(req.headers['x-target'] || lastTarget) }); } catch (e) { return json({ error: e.message }); }
-      }
-      // The widgets of the tab's server, and the Plugins page.
+      // (one of OWN_ANSWERS answers what it throws; the others don't throw)
+      const answer = async (fn) => {
+        try { return json({ data: await fn() }); } catch (e) { if (!OWN_ANSWERS.has(cmd.type)) throw e; return json({ error: e.message, ...(e.conflict ? { conflict: e.conflict } : {}) }); }
+      };
+      // The tab's server: the picker marks it, the widgets and the Plugins page are its own.
       const tabServer = req.headers['x-target'] || lastTarget;
-      if (cmd?.type === 'plugins') return json({ data: listPlugins().filter((p) => showsOn(p.where, tabServer)) });
-      if (cmd?.type === 'pluginPage') return json({ data: pluginPage(tabServer) });
-      if (cmd?.type === 'pluginSet' || cmd?.type === 'pluginOrder') {
-        try { (cmd.type === 'pluginSet' ? setPluginWhere : setPluginOrder)(cmd); return json({ data: pluginPage(tabServer) }); } catch (e) { return json({ error: e.message }); }
-      }
-      if (cmd?.type === 'siteIcon') return json({ data: await siteIcon(cmd) });
-      if (cmd?.type === 'pluginFile') { try { return json({ data: pluginFile(cmd) }); } catch (e) { return json({ error: e.message }); } }
-      if (cmd?.type === 'pluginData' || cmd?.type === 'pluginSave') {
-        // (a save answers null to a page that sent no `base`, as before; with one, { version })
-        try { return json({ data: cmd.type === 'pluginData' ? pluginData(cmd) : (cmd.base != null ? savePluginData(cmd) : (savePluginData(cmd), null)) }); }
-        catch (e) { return json({ error: e.message, ...(e.conflict ? { conflict: e.conflict } : {}) }); }
-      }
+      if (OWN.has(cmd?.type)) return answer(() => OWN.get(cmd.type)(cmd, tabServer));
       // The UI Skills page: this checkout's skills/ (a server gets them from here), and which servers run them.
       if (/^ui(Skill|Style)/.test(cmd?.type || '')) {
         try {
@@ -2089,28 +2041,11 @@ function handle(req, res) {
           return json({ data: { ...listSkills(SKILLS_DIR), style: { text: st.text, version: styleVersion(st.text) }, servers } });
         } catch (e) { return json({ error: e.message }); }
       }
-      if (cmd?.type === 'peerAllow') { peerAllows.get(String(cmd.id))?.done(cmd.allow === true); return json({ data: null }); }
-      // (newTab: for a tab the picker opens on it; this tab's server, and the one picked last, stay)
-      if (cmd?.type === 'connect') {
-        try {
-          if (!cmd.newTab) selectTarget(cmd.target);
-          else if (!parseTarget(cmd.target)) throw new Error(`Not a server: ${cmd.target}`);
-          else idleCheck(getConn(cmd.target));
-          return json({ data: null });
-        } catch (e) { return json({ error: e.message }); }
-      }
       // The tab's server (x-target); without one (scripts, tests), the one picked last.
       const id = req.headers['x-target'] || lastTarget;
       const c = id ? connFor(id) : null;
       if (id && !c) return res.writeHead(400).end();
-      if (c && cmd?.type === 'deploy') return json(await deploy(c).then(() => ({ data: null }), (e) => ({ error: e.message }))); // handled here, not by the daemon
-      if (c && cmd?.type === 'start') { start(c); return json({ data: null }); }
-      if (c && cmd?.type === 'reconnect') { reconnectNow(c); return json({ data: null }); }
-      // The host's ports at localhost: this client's own doing, like deploy.
-      if (c && cmd?.type === 'portStatus') return json(await portStatus(c, cmd).then((data) => ({ data }), (e) => ({ error: e.message })));
-      if (c && (cmd?.type === 'openPort' || cmd?.type === 'closePort')) {
-        return json(await (cmd.type === 'openPort' ? openPort(c, cmd.port, 'user', cmd.local) : closePort(c, cmd.port)).then((data) => ({ data: data ?? null }), (e) => ({ error: e.message })));
-      }
+      if (c && OWN_OF_SERVER.has(cmd?.type)) return answer(() => OWN_OF_SERVER.get(cmd.type)(c, cmd));
       // A daemon from before other engines had their usage kept answers with Claude's, whichever is asked about: not asked.
       const ofOther = ['usageHistory', 'usageForecast', 'usageCost', 'limits'].includes(cmd?.type) && cmd.engine && cmd.engine !== 'claude';
       if (ofOther && c?.up && !c.lastHello?.usageEngines?.includes(cmd.engine)) {

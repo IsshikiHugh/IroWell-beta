@@ -4,14 +4,13 @@
 // each NVIDIA GPU, the numbers in its tooltip. A click opens htop and nvitop on one page: the cores, memory
 // and swap, then the GPUs (none without nvidia-smi), the processes on them, and every process, by CPU or by
 // memory.
-import { h } from '/ui/render.js';
+import { h, svg, bar, pct, two } from '/ui/render.js';
 
 const TILE_MS = 5000, PAGE_MS = 2000; // how often each reads: the tile every 5 s, the open page every 2 s
 const IDLE = 10, FULL = 90; // % of use: below IDLE idle, from FULL on full, busy between
 const GPU_IDLE_MEM = 0.05; // a GPU with more of its memory taken than this is busy even when it computes nothing
 const MAX_ROWS = 300; // processes listed (the busiest)
 
-const pct = (x) => `${Math.round(x)}%`;
 function bytes(n) {
   if (n == null) return '–';
   const u = ['B', 'K', 'M', 'G', 'T'];
@@ -20,7 +19,7 @@ function bytes(n) {
   return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)}${u[i]}`;
 }
 function uptime(s) {
-  const d = Math.floor(s / 86400), hh = String(Math.floor(s / 3600) % 24).padStart(2, '0'), mm = String(Math.floor(s / 60) % 60).padStart(2, '0');
+  const d = Math.floor(s / 86400), hh = two(Math.floor(s / 3600) % 24), mm = two(Math.floor(s / 60) % 60);
   return `${d ? `${d}d ` : ''}${hh}:${mm}`;
 }
 const avg = (xs) => xs.reduce((a, b) => a + b, 0) / (xs.length || 1);
@@ -43,9 +42,8 @@ function every(ms, read, draw, fail) {
 
 // A meter: a bar (the page's own, as on the usage card) filled to `share` (0–1).
 function meter(cls) {
-  const bar = h('div', `uc-bar mc-bar ${cls}`), fill = h('span', 'uc-fill');
-  bar.append(fill);
-  return { bar, set: (share) => { fill.style.width = `${Math.max(0, Math.min(1, share || 0)) * 100}%`; } };
+  const b = bar(null, { cls: `mc-bar ${cls}` });
+  return { bar: b, set: (share) => b.set(Math.max(0, Math.min(1, share || 0)) * 100) };
 }
 
 // The icons (16 × 16): the outline always, and its filled part: `fill` when full; when busy, `half`, or else
@@ -60,15 +58,13 @@ const HUB = '<circle cx="8" cy="8" r="1.6"/>';
 const FAN = { outline: blades([0, 90, 180, 270]) + HUB, fill: blades([0, 90, 180, 270]), half: blades([0, 180]) }; // (the hub stays open)
 let clips = 0;
 function icon(shape, cls, state) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('class', `mc-sym ${cls} ${state}`);
+  const sym = svg('svg', { viewBox: '0 0 16 16', class: `mc-sym ${cls} ${state}` });
   const id = `mc-clip-${++clips}`;
-  svg.innerHTML = `<clipPath id="${id}"><polygon points="0,16 16,16 16,0"/></clipPath>`
+  sym.innerHTML = `<clipPath id="${id}"><polygon points="0,16 16,16 16,0"/></clipPath>`
     + (state === 'full' ? `<g class="mc-fill">${shape.fill}</g>`
       : state === 'busy' ? (shape.half ? `<g class="mc-fill">${shape.half}</g>` : `<g class="mc-fill" clip-path="url(#${id})">${shape.fill}</g>`) : '')
     + `<g class="mc-line">${shape.outline}</g>`;
-  return svg;
+  return sym;
 }
 
 function drawTile(el, d) {
@@ -97,8 +93,7 @@ const GPU_PROC_COLS = [
 // A command as htop shows it: the program's name, then its arguments, quieter.
 function command(p) {
   const text = p.command || '', prog = p.prog || text.split(' ')[0];
-  const td = h('td', 'cmd');
-  td.title = text;
+  const td = h('td', 'cmd', null, { title: text });
   td.append(h('span', 'mc-prog', prog.split('/').pop() || prog));
   const args = text.slice(prog.length);
   if (args) td.append(h('span', 'mc-args', args));
@@ -112,8 +107,7 @@ function cell(key, p) {
 function table(cols, onSort) {
   const t = h('table', 'mc-procs'), head = h('tr'), body = h('tbody');
   for (const [key, label, cls, sorts] of cols) {
-    const th = h('th', `${cls || ''}${sorts ? ' sorts' : ''}`, label);
-    th.dataset.key = key;
+    const th = h('th', `${cls || ''}${sorts ? ' sorts' : ''}`, label, { dataset: { key } });
     if (sorts) th.onclick = () => onSort(key);
     head.append(th);
   }

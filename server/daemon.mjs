@@ -14,8 +14,8 @@ import { openEngine } from './engines/registry.mjs';
 import { claudeEngine } from './engines/claude/index.mjs';
 import codexEngine from './engines/codex/index.mjs';
 import { handoverOf, migrate, relay } from './core/legacy.mjs';
-import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, SEND_WAIT_MS, sessionMessage, sessionNotes, isSessionMessage, taskNotifications, readRange } from './shared.mjs';
-import { ago, grep, outline, show, stamp, turnsOf } from './history.mjs';
+import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, SEND_WAIT_MS, sessionMessage, sessionNotes, isSessionMessage, taskNotifications, readRange, readJson, writeFileAtomic, isPort, portList, onLoopback, listenError, portAnswers } from './shared.mjs';
+import { ago, grep, oneLine, outline, show, stamp, turnsOf } from './history.mjs';
 import { KEEP_DAYS, engineUsage } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
 import { createForward } from './forward.mjs';
@@ -54,7 +54,7 @@ const readPrompt = (file) => { try { return fs.readFileSync(file, 'utf8').trim()
 // The user's style (Settings → System prompt → Your style): kept by the client on the user's computer and given to
 // every daemon it connects to (styleSet), the same on every server; it follows IroWell's own part.
 const STYLE_FILE = path.join(DIR, 'style.json'); // { text, at }
-const style = () => { try { const j = JSON.parse(fs.readFileSync(STYLE_FILE, 'utf8')); return { text: typeof j.text === 'string' ? j.text : '', at: Number(j.at) || 0 }; } catch { return { text: '', at: 0 }; } };
+const style = () => { const j = readJson(STYLE_FILE, {}); return { text: typeof j.text === 'string' ? j.text : '', at: Number(j.at) || 0 }; };
 const uiPrompt = () => [readPrompt(UI_PROMPT_FILE), style().text.trim(), remotePrompt()].filter(Boolean).join('\n\n');
 // Fingerprint of this release's code (CODE_FILES, beside this file) as it started and of skills/ as it is
 // now (what the next session gets): the client takes the same one of its checkout (client/main.mjs) to
@@ -118,28 +118,7 @@ if (!USER_NAME) try { USER_NAME = os.userInfo().username; } catch {}
 
 // State files are shared with a daemon of the previous version while it hands its sessions over (see
 // "rolling updates"), so every write re-reads the file and changes only its own entry.
-// A file that holds JSON of another shape than `dflt` (an array for [], an object for {}) reads as `dflt`.
-const jsonKind = (v) => (Array.isArray(v) ? 'array' : typeof v);
-const readJson = (file, dflt) => {
-  try {
-    const v = JSON.parse(fs.readFileSync(file, 'utf8')) ?? dflt;
-    return dflt == null || jsonKind(v) === jsonKind(dflt) ? v : dflt;
-  } catch { return dflt; }
-};
-// `text` into `file` by way of a file beside it, renamed over it: never a half-written file for a reader.
-// Throws when it can't (and removes what it wrote).
-function writeFileAtomic(file, text) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(tmp, text);
-    // (the file keeps its permissions: a settings.json made 600 for the keys in it stays so)
-    try { fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777); } catch {}
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.rmSync(tmp, { force: true }); } catch {}
-    throw e;
-  }
-}
+// (readJson, writeFileAtomic: ./shared.mjs)
 function writeJson(file, value) {
   try { writeFileAtomic(file, JSON.stringify(value)); } catch (e) { log('cannot save', file, e.message); }
 }
@@ -177,21 +156,22 @@ const tap = (raw, replay = false) => { const e = conversationEvent(raw); if (!e)
 
 const line = (obj) => JSON.stringify(obj) + '\n';
 // (lines: a 'data' listener that calls its function with each complete line, from ./shared.mjs)
+const toSubscribers = (l) => { for (const c of subscribers) c.write(l); };
 
 // Streaming deltas are live-only: not logged, not replayed.
 function partial(sid, p) {
-  if (movedAway(sid)) return;
-  const l = line({ type: 'partial', sid, ...p });
-  for (const c of subscribers) c.write(l);
+  if (!movedAway(sid)) toSubscribers(line({ type: 'partial', sid, ...p }));
 }
 
 function emit(sid, ev, replay = false) {
   if (movedAway(sid)) return; // the new daemon carries this session on, under the same sid
   const s = sessions.get(sid);
-  const e = { type: 'event', seq: ++seq, sid, ts: Date.now(), ...(s ? { engine: s.engine, nativeSessionId: s.nativeSessionId } : {}), ...ev };
+  return logged({ type: 'event', seq: ++seq, sid, ts: Date.now(), ...(s ? { engine: s.engine, nativeSessionId: s.nativeSessionId } : {}), ...ev }, replay);
+}
+// An event into the log: to the pages, and to what else reads it. Its seq.
+function logged(e, replay) {
   events.push(e);
-  const l = line(e);
-  for (const c of subscribers) c.write(l);
+  toSubscribers(line(e));
   tap(e, replay);
   return e.seq;
 }
@@ -222,7 +202,7 @@ function forgetEvents(seqs) {
   const gone = new Set(seqs), keep = events.filter((e) => !gone.has(e.seq));
   events.length = 0;
   for (const e of keep) events.push(e);
-  for (const c of subscribers) c.write(line({ type: 'compact', removed: seqs, replaced: [] }));
+  toSubscribers(line({ type: 'compact', removed: seqs, replaced: [] }));
 }
 // IroWell's skills, as an engine is told of them: { name, description, path } of each skills/<name>/SKILL.md.
 function skillList() {
@@ -519,7 +499,7 @@ async function sendLeftBehind(scan) {
   leftKey = key;
   const list = await leftBehindList(scan);
   if (leftKey !== key) return; // (a newer list was sent meanwhile: this one is older)
-  for (const c of subscribers) c.write(line({ type: 'partial', sid: '', op: 'leftRunning', list }));
+  toSubscribers(line({ type: 'partial', sid: '', op: 'leftRunning', list }));
 }
 // ---- systemd units: what a session started with `systemd-run --user` ----
 // A unit runs under the user's systemd, in an environment of its own: it carries no session id, so procScan
@@ -1578,7 +1558,7 @@ function relayEvent(e, link, replay = false) {
   const { type, seq: was, ...rest } = e;
   for (const x of older.from(rest, link?.protocol)) {
     if (x.event) relayOne(x.event, was, link, replay);
-    else if (!replay) { const out = line({ type: 'partial', ...x.partial }); for (const c of subscribers) c.write(out); }
+    else if (!replay) toSubscribers(line({ type: 'partial', ...x.partial }));
   }
 }
 function relayOne(rest, was, link, replay) {
@@ -1590,10 +1570,7 @@ function relayOne(rest, was, link, replay) {
     // (one whose message never came here: from the first of ours that came after it there)
     if (rest.kind === 'rewound') ev.from = map.get(rest.from) ?? [...map].find(([o]) => o > rest.from)?.[1] ?? ev.seq;
   }
-  events.push(ev);
-  const l = line(ev);
-  for (const c of subscribers) c.write(l);
-  tap(ev, replay);
+  logged(ev, replay);
 }
 
 // An old daemon that doesn't answer within ADOPT_MS is left out: a new daemon never waits on one for good
@@ -1658,8 +1635,7 @@ function fromUpstream(link, l) {
   } else if (m.type === 'partial' && r?.link === link) {
     // (one from before every engine was on the contract names a Claude session by claudeSessionId)
     if (m.claudeSessionId && !m.nativeSessionId) { const { claudeSessionId, ...rest } = m; m = { ...rest, engine: 'claude', nativeSessionId: claudeSessionId }; }
-    const out = line(m);
-    for (const c of subscribers) c.write(out);
+    toSubscribers(line(m));
   } else if (m.type === 'handover' && r?.link === link) {
     remote.delete(m.sid);
     // Detached or archived there before it moved (a daemon of an older release hands those over too): it
@@ -1806,8 +1782,22 @@ function remotePrompt() {
   return readPrompt(REMOTE_PROMPT_FILE).replace(/\{\{(ssh|host)\}\}/g, (_, k) => vars[k]);
 }
 const OLD_CLIENT = 'This IroWell client is older than the server: update IroWell on that computer and restart its client';
-const portWaits = new Map(); // rid -> a port asked of the clients: { left, errors, resolve, reject, timer }
-const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
+// A question to the clients `to`, all under one rid (`type`: the message; they answer it with portReply, peersReply):
+// the first answer, else the first error once each has failed, or `late` after `ms`. `drop`: a client that goes away
+// has failed (`elsewhere`).
+const clientWaits = new Map(); // rid -> { done(answer), fail(error) }
+function askClients(to, type, cmd, { ms, late, drop = false }) {
+  const rid = randomUUID().slice(0, 8);
+  return new Promise((resolve, reject) => {
+    let left = to.length;
+    const errors = [], end = () => { clearTimeout(timer); clientWaits.delete(rid); if (drop) for (const x of to) x.off('close', gone); };
+    const w = { done: (v) => { end(); resolve(v); }, fail: (e) => { errors.push(e); if (--left > 0) return; end(); reject(errors[0]); } };
+    const timer = setTimeout(() => { end(); reject(new Error(late)); }, ms);
+    const gone = () => w.fail(Object.assign(new Error('The IroWell client went away before it answered'), { elsewhere: true }));
+    clientWaits.set(rid, w);
+    for (const x of to) { if (drop) x.once('close', gone); x.write(line({ type, rid, ...cmd })); }
+  });
+}
 Object.assign(handlers, {
   // (`peers`: a client from before IroWell's tools, which carried a session's reader to the other servers. `tools`: it
   // carries their calls, and asks the user before a session reaches into another folder: sessionTool. `asks`: it never
@@ -1831,24 +1821,13 @@ Object.assign(handlers, {
       if (reach.size ? [...reach.values()].some((r) => !r.remote) : REACH.remote === false) return { here: true };
       throw new Error('No IroWell client that can forward a port is connected to this host right now');
     }
-    const rid = randomUUID().slice(0, 8);
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { portWaits.delete(rid); reject(new Error('The IroWell client did not answer')); }, 40000);
-      portWaits.set(rid, { left: able.length, errors: [], resolve, reject, timer });
-      for (const x of able) x.write(line({ type: 'portRequest', rid, port, local }));
-    });
+    return askClients(able, 'portRequest', { port, local }, { ms: 40000, late: 'The IroWell client did not answer' });
   },
   portReply(c, { rid, local, why, error }) {
-    const w = portWaits.get(rid);
+    const w = clientWaits.get(rid);
     if (!w) return;
-    if (error == null && Number.isInteger(local)) w.resolve({ local, why: typeof why === 'string' ? why : '' });
-    else {
-      w.errors.push(String(error || 'The IroWell client could not forward the port'));
-      if (--w.left > 0) return;
-      w.reject(new Error(w.errors[0]));
-    }
-    clearTimeout(w.timer);
-    portWaits.delete(rid);
+    if (error == null && Number.isInteger(local)) w.done({ local, why: typeof why === 'string' ? why : '' });
+    else w.fail(new Error(String(error || 'The IroWell client could not forward the port')));
   },
   // Whether something on this host has each of `ports` (at localhost, where a forward connects): the Ports
   // dialog shows it beside the port. Asked by trying to listen there, which a port in use refuses: no
@@ -1857,20 +1836,8 @@ Object.assign(handlers, {
   // listening says nothing (a listener on every address doesn't stop one on 127.0.0.1 on macOS; a port
   // below 1024) is the port connected to.
   async portsBusy(c, { ports }) {
-    const list = [...new Set((Array.isArray(ports) ? ports : []).map(Number).filter(isPort))].slice(0, 100);
-    const taken = (port, host) => new Promise((resolve) => {
-      const s = net.createServer();
-      s.once('error', (e) => resolve(e.code === 'EADDRINUSE'));
-      s.listen({ port, host, exclusive: true }, () => s.close(() => resolve(false)));
-    });
-    const answers = (port, host) => new Promise((resolve) => {
-      const s = net.connect({ port, host });
-      s.setTimeout(1000, () => { s.destroy(); resolve(false); });
-      s.once('connect', () => { s.destroy(); resolve(true); });
-      s.once('error', () => resolve(false));
-    });
-    const either = async (fn, port) => (await Promise.all(['127.0.0.1', '::1'].map((host) => fn(port, host)))).some(Boolean);
-    return Object.fromEntries(await Promise.all(list.map(async (p) => [p, await either(taken, p) || await either(answers, p)])));
+    const either = async (probe) => (await onLoopback(probe)).some(Boolean);
+    return Object.fromEntries(await Promise.all(portList(ports).map(async (p) => [p, await either(async (host) => await listenError(p, host) === 'EADDRINUSE') || await either((host) => portAnswers(p, host))])));
   },
   // What the next session is told on top of its engine's own prompt (the tests read it).
   uiPrompt: () => uiPrompt(),
@@ -1883,27 +1850,12 @@ Object.assign(handlers, {
 // daemon (`sessionToolFor`). The user allows a session's folder to reach into another folder, or onto another server, in
 // the page, by way of the client, which keeps it allowed for 4 hours after its last use (client/main.mjs, allowPeer).
 // (Later, what acts for the user from Slack can use the same: toolHere.)
-const peerWaits = new Map(); // rid -> { resolve, reject, timer, drop }
 const TOOL_NAMES = ['list_servers', 'list_sessions', 'read_session', 'send_to_session'];
 const READ_MAX = 60000; // (characters of one read: the session reading it has to hold them)
 const WAIT_MS = Number(process.env.IRO_SEND_WAIT_MS) || SEND_WAIT_MS; // (shorter in the tests)
 const SENT_NOTE = 'This message was not written by the user: another session sent it with IroWell’s send_to_session tool (its <from> says which). Answer it as the work needs, in your reply: the sender reads that with read_session.';
 // One question to client `x` (it answers with `peersReply`): its data, or it throws its error.
-function peerAsk(x, cmd, ms) {
-  const rid = randomUUID().slice(0, 8);
-  return new Promise((resolve, reject) => {
-    const end = () => { clearTimeout(w.timer); x.off('close', w.drop); peerWaits.delete(rid); };
-    const w = {
-      resolve: (v) => { end(); resolve(v); },
-      reject: (e) => { end(); reject(e); },
-      timer: setTimeout(() => w.reject(new Error('The IroWell client did not answer in time')), ms),
-      drop: () => w.reject(Object.assign(new Error('The IroWell client went away before it answered'), { elsewhere: true })),
-    };
-    peerWaits.set(rid, w);
-    x.once('close', w.drop);
-    x.write(line({ type: 'peersAsk', rid, ...cmd }));
-  });
-}
+const peerAsk = (x, cmd, ms) => askClients([x], 'peersAsk', cmd, { ms, late: 'The IroWell client did not answer in time', drop: true });
 // The clients that can carry it, one after another until one can (`elsewhere`: that one couldn't).
 async function viaClients(cmd, ms) {
   const able = [...clients].filter((x) => reach.get(x)?.tools);
@@ -1916,7 +1868,6 @@ async function viaClients(cmd, ms) {
   throw err;
 }
 const ASK_MS = 2 * PEER_ALLOW_MS + 60e3; // (the user is asked on one computer, then maybe another)
-const oneLine = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const engineLabel = (id) => core.handlers.engines().find((e) => e.id === id)?.label || id;
 // A tool's call on this server. `self`: the session that calls, when it is on this server; `from`: who it is, as the one
 // a message is sent to is told ({ title, folder, server, id }); `allow(x)`: throws if that session may not be reached.
@@ -1976,10 +1927,10 @@ Object.assign(handlers, {
       : viaClients({ op: 'grant', from, to: { folder: x.cwd }, what: tool === 'read_session' ? `read “${x.title}”` : `send “${x.title}” a message:\n${text}` }, ASK_MS)) });
   },
   peersReply(c, { rid, data, error, elsewhere }) {
-    const w = peerWaits.get(rid);
+    const w = clientWaits.get(rid);
     if (!w) return;
-    if (error == null) w.resolve(data ?? null);
-    else w.reject(Object.assign(new Error(String(error)), { elsewhere: !!elsewhere }));
+    if (error == null) w.done(data ?? null);
+    else w.fail(Object.assign(new Error(String(error)), { elsewhere: !!elsewhere }));
   },
   // From a client: a session on another server (`from`) calls a tool here; `to`: the folder the user allowed it.
   async sessionToolFor(c, { tool, args, from = {}, to }) {
@@ -1998,13 +1949,15 @@ Object.assign(handlers, {
 // Ending a list (the user's End, or the session's `end` once the user said yes) empties and hides it; the
 // log keeps what it held, and the session's next `add` starts a new one.
 // The file is the only state, so a session still on the previous daemon shares it (see "rolling updates").
+// A conversation's file in `dir`, by the engine's id for it (one of another form is no session's).
+const sessionFile = (dir) => (id) => {
+  if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('No such session');
+  return path.join(dir, `${id}.json`);
+};
 const PROGRESS_DIR = path.join(DIR, 'progress');
 const PROGRESS_STATES = ['todo', 'doing', 'done'];
 const PROGRESS_MAX = 200, PROGRESS_LOG = 300; // items in a list; log entries kept
-function progressFile(id) {
-  if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('No such session');
-  return path.join(PROGRESS_DIR, `${id}.json`);
-}
+const progressFile = sessionFile(PROGRESS_DIR);
 const progressView = (list) => (list && !list.ended ? { items: list.items } : null);
 // One change to a list by 'user' or 'agent', then saved and shown on every page. Throws on a change that
 // can't be made (nothing is saved then).
@@ -2154,10 +2107,7 @@ Object.assign(handlers, {
 // written only from the page: no skill, no note, nothing in what the session reads. Items as in a progress list
 // (changeItems), without a log.
 const TODO_DIR = path.join(DIR, 'todo');
-function todoFile(id) {
-  if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('No such session');
-  return path.join(TODO_DIR, `${id}.json`);
-}
+const todoFile = sessionFile(TODO_DIR);
 Object.assign(handlers, {
   todo(c, { nativeSessionId, claudeSessionId }) { return { items: readJson(todoFile(nativeSessionId || claudeSessionId), null)?.items ?? [] }; },
   todoEdit(c, { nativeSessionId, claudeSessionId, ...cmd }) {
@@ -2180,10 +2130,7 @@ Object.assign(handlers, {
 // and message.
 const WORKPLACE_DIR = path.join(DIR, 'workplace');
 const WORKPLACE_SCRIPT = SKILLS_DIR && path.join(SKILLS_DIR, 'workplace', 'workplace.mjs');
-function workplaceFile(id) {
-  if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('No such session');
-  return path.join(WORKPLACE_DIR, `${id}.json`);
-}
+const workplaceFile = sessionFile(WORKPLACE_DIR);
 const gitCache = new Map(); // dir -> { at, place }
 // The git working tree `dir` is in: { root, branch } (branch: the short commit when detached), or null.
 // Asked again after 15 s off the event loop (the status line asks after every turn and on every poll, and a
@@ -2476,8 +2423,7 @@ function compactEvents() {
   if (!removed.length && !replaced.length) return;
   events.length = 0;
   for (const e of keep) events.push(e); // (not push(...keep): past ~100k arguments that throws, with the log already emptied)
-  const l = line({ type: 'compact', removed, replaced });
-  for (const c of subscribers) c.write(l);
+  toSubscribers(line({ type: 'compact', removed, replaced }));
 }
 setInterval(compactEvents, COMPACT_MS);
 

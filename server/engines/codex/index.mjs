@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { accessValueProblem } from '../contract.mjs';
 import { defineEngine } from '../registry.mjs';
+import { within } from '../util.mjs';
 import { CodexRpc, codexInstallation } from './rpc.mjs';
 import support from './support.mjs';
 import { INSIDE, accountOf, accessOf, bareCommand, configProfile, deltaOf, itemEvent, modelsOf, picture, profileId, profileSettings, readEvents, requestOf, SANDBOX, serverOf, startedBy, tokensOf, turnEnd, windowsOf } from './translate.mjs';
@@ -30,7 +31,6 @@ The tests passed.
 
 :::`;
 const ANSWER_MS = 15000; // (how long a conversation may take to be let go of)
-const within = (p, ms, else_) => { let t; return Promise.race([p, new Promise((r) => { t = setTimeout(() => r(else_), ms); t.unref?.(); })]).finally(() => clearTimeout(t)); };
 const readJson = (file, none) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return none; } };
 const runs = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 

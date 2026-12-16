@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { askDaemon } from './shared.mjs';
 
 const SOCK = path.join(process.env.IRO_DIR || path.join(os.homedir(), '.iro-coding'), 'daemon.sock');
 const SID = process.env.IRO_SID || '';
@@ -29,26 +30,16 @@ export const TOOLS = [
 ];
 
 // One question to the daemon: its data, or it throws its error.
-function ask(cmd) {
-  return new Promise((resolve, reject) => {
-    const sock = net.connect(SOCK);
-    sock.setEncoding('utf8');
-    let buf = '', done = false;
-    const end = (fn, v) => { if (done) return; done = true; clearTimeout(timer); sock.destroy(); fn(v); };
-    const timer = setTimeout(() => end(reject, new Error('The IroWell daemon did not answer in time')), CALL_MS);
-    sock.on('error', (e) => end(reject, new Error(`Cannot reach the IroWell daemon of this host (${e.code || e.message})`)));
-    sock.on('close', () => end(reject, new Error('The IroWell daemon closed the connection')));
-    sock.on('data', (d) => {
-      buf += d;
-      for (let i; (i = buf.indexOf('\n')) >= 0;) {
-        let m;
-        try { m = JSON.parse(buf.slice(0, i)); } catch {}
-        buf = buf.slice(i + 1);
-        if (m?.type === 'hello') sock.write(JSON.stringify({ ...cmd, id: 1 }) + '\n');
-        else if (m?.type === 'reply' && m.id === 1) end(m.error != null ? reject : resolve, m.error != null ? new Error(/doesn't know "sessionTool"/.test(m.error) ? 'This server runs an older IroWell daemon: the user updates it (Reconnect to update)' : m.error) : m.data);
-      }
-    });
-  });
+async function ask(cmd) {
+  const sock = net.connect(SOCK);
+  let why = '';
+  sock.on('error', (e) => { why ||= `Cannot reach the IroWell daemon of this host (${e.code || e.message})`; });
+  const { reply } = await askDaemon(sock, cmd, { timeout: CALL_MS });
+  const closed = sock.destroyed; // (else no answer in time)
+  sock.destroy();
+  if (!reply) throw new Error(why || (closed ? 'The IroWell daemon closed the connection' : 'The IroWell daemon did not answer in time'));
+  if (reply.error != null) throw new Error(/doesn't know "sessionTool"/.test(reply.error) ? 'This server runs an older IroWell daemon: the user updates it (Reconnect to update)' : reply.error);
+  return reply.data;
 }
 
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');

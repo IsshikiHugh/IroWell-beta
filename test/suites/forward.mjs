@@ -19,7 +19,7 @@ function formats() {
   check(t.text === '*Bold* and _it_, `a&lt;b`, <https://x.org/d|docs>, `p.png`, `train.py:3-9`.\n\n*Head*\n• one\n\n```\na     b\n中文  2\n```\n\n_(diagram: open in IroWell)_\n\n🙋 *2.*\n> Delete it?'
     && t.files.length === 1 && t.files[0] === '/tmp/p.png' && toSlack(':::log\n\nonly a log\n\n:::').text === '' && toSlack('No marker: a reply.').text === 'No marker: a reply.',
     `the session's text in Slack's markup: logs left out, a question in a quote under its number, a table aligned, a picture to upload (${JSON.stringify(t)})`);
-  const qs = [{ question: 'A?', options: [{ label: 'x' }, { label: 'y' }] }, { question: 'B?', options: [{ label: 'p' }, { label: 'q' }] }];
+  const qs = [{ text: 'A?', options: [{ label: 'x' }, { label: 'y' }] }, { text: 'B?', options: [{ label: 'p' }, { label: 'q' }] }];
   check(JSON.stringify(parseAnswers(qs, '1a 2b').answers) === '{"A?":"x","B?":"q"}' && parseAnswers(qs, '1b 2 use sqlite').answers['B?'] === 'use sqlite'
     && /Answer each/.test(parseAnswers(qs, 'a').error) && parseAnswers([qs[0]], 'b').answers['A?'] === 'y' && parseAnswers([qs[0]], 'Y').answers['A?'] === 'y'
     && parseAnswers([qs[0]], '10 epochs').answers['A?'] === '10 epochs',

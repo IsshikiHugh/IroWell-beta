@@ -32,7 +32,7 @@ process.on('exit', () => { try { killUnits(); } catch {} });
 
 const { client, token, cmd } = await startClient(PORT);
 const T = eventStream(PORT, token, cmd);
-const { of, results, claudeId, ask } = T;
+const { of, results, claudeId, ask, userTexts, turnOf } = T;
 await until(() => T.up, 15000, 'transport up');
 const items = (sid, pick = () => true) => of(sid).filter((e) => e.kind === 'ev' && e.ev.type === 'item' && pick(e.ev)).map((e) => e.ev);
 const notes = (sid, past = false) => of(sid).filter((e) => e.kind === 'ev' && !!e.past === past && e.ev.type === 'item' && e.ev.kind === 'note').map((e) => e.ev);
@@ -108,8 +108,6 @@ check(await until(async () => (work = (await cmd({ type: 'stats', sid: S3 })).da
 
 // ---- branch and rewind: which point of the transcript it goes on from (branch.mjs) ----
 const BR = workDir('cs-branch'), RW = workDir('cs-rewind', { 'a.txt': 'one\n' });
-const userTexts = (sid) => of(sid).filter((e) => e.kind === 'user_text' || (e.kind === 'ev' && e.ev.type === 'item' && e.ev.kind === 'user')).map((e) => (e.kind === 'ev' ? { text: e.ev.text, turn: e.ev.turn } : e));
-const turnOf = (sid, u) => u?.turn || of(sid).find((e) => e.kind === 'ev' && e.ev.type === 'turn.start' && e.of === u?.uuid)?.ev.turn;
 const ASK = 'What is the codeword now?';
 const A = await start(BR, 'Remember the codeword PELICAN. Reply with just: ok', 'default');
 const at = T.assistants(A).pop()?.ev.turn;

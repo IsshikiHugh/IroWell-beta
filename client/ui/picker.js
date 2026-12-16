@@ -2,7 +2,7 @@
 // servers). Shown on start (until one is picked) and from ⇄ next to the connection status. Lists this machine first, then the servers connected to most
 // recently, then the rest of ~/.ssh/config in its own order (the client builds the list); any other
 // ssh host can be typed in.
-import { h, ago, imeKey } from './render.js';
+import { h, button, ago, imeKey } from './render.js';
 import { hideLayer } from './layer.js';
 
 const SSH_HOST = /^[\w.@%:[\]+-]+$/; // what the client accepts as an ssh destination
@@ -16,18 +16,10 @@ export function closePicker() { pickerOpen()?.remove(); }
 export async function openPicker({ post, onPick, required = false }) {
   closePicker();
   hideLayer();
-  const back = h('div', 'picker-back');
-  back.id = 'picker';
-  back.dataset.required = required ? '1' : '';
+  const back = h('div', 'picker-back', null, { id: 'picker', dataset: { required: required ? '1' : '' } });
   const box = h('div', 'picker');
-  const close = h('button', 'picker-close', '✕');
-  close.title = 'Close (Esc)';
-  close.hidden = required;
-  close.onclick = closePicker;
-  const filter = h('input', 'picker-filter');
-  filter.placeholder = 'Filter, or type an ssh host (user@host)…';
-  filter.spellcheck = false;
-  filter.autocomplete = 'off';
+  const close = h('button', 'picker-close', '✕', { title: 'Close (Esc)', hidden: required, onclick: closePicker });
+  const filter = h('input', 'picker-filter', null, { placeholder: 'Filter, or type an ssh host (user@host)…', spellcheck: false, autocomplete: 'off' });
   const list = h('div', 'picker-list');
   const err = h('div', 'picker-err');
   box.append(close, h('div', 'picker-brand', 'IroWell'), h('h2', 'picker-title', 'Connect to a server'),
@@ -62,19 +54,14 @@ export async function openPicker({ post, onPick, required = false }) {
   }
   // Off the recent list: a host from ~/.ssh/config goes back to its place there, one typed in by hand leaves the list.
   function forgetButton(t) {
-    const x = h('button', 'pr-x', '✕');
-    x.type = 'button';
-    x.title = 'Remove from recent';
-    x.setAttribute('aria-label', x.title);
-    x.onclick = async (ev) => {
+    return button('✕', async (ev) => {
       ev.stopPropagation(); // not a pick
       err.textContent = '';
       const r = await post('forgetTarget', { target: t.id });
       if (r.error) { err.textContent = r.error; return; }
       data = r.data;
       draw();
-    };
-    return x;
+    }, { cls: 'pr-x', title: 'Remove from recent', 'aria-label': 'Remove from recent' });
   }
   function draw() {
     const q = filter.value.trim(), lq = q.toLowerCase();

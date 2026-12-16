@@ -20,6 +20,11 @@
 // An answer that isn't priced costs nothing here: its tokens are counted as unpriced.
 import { createHash } from 'node:crypto';
 
+// The contract's tokens from an answer's counts (one not given: 0), with the kinds it has none of left out; addTokens:
+// several answers' together, as one.
+export const tokens = ({ input = 0, cached = 0, written = 0, output = 0, thinking = 0 }) => ({ input, output, ...(cached ? { cached } : {}), ...(written ? { written } : {}), ...(thinking ? { thinking } : {}) });
+export const addTokens = (list) => tokens(list.reduce((a, x) => ({ input: a.input + x.input, output: a.output + x.output, cached: (a.cached || 0) + (x.cached || 0), written: (a.written || 0) + (x.written || 0), thinking: (a.thinking || 0) + (x.thinking || 0) }), { input: 0, output: 0 }));
+
 export function priceTable(rows, { modes = {} } = {}) {
   const list = rows.map((r) => ({ ...r, re: new RegExp(r.model), from: r.since ? Date.parse(r.since) : -Infinity }));
   return {

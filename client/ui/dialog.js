@@ -55,9 +55,7 @@ function show(text, ok, also, signal, clickOnly) {
     hideLayer();
     const before = document.activeElement;
     const back = h('div', 'dlg-back');
-    const box = h('div', 'ctx-menu dlg');
-    box.setAttribute('role', 'alertdialog');
-    box.setAttribute('aria-label', ok);
+    const box = h('div', 'ctx-menu dlg', null, { role: 'alertdialog', 'aria-label': ok });
     const yes = h('button', 'ctx-item dlg-ok', ok);
     // (one from elsewhere: its text first, read before the button is reached, and in the middle of the window)
     const say = text ? [h('div', 'dlg-text', text)] : [];
@@ -105,8 +103,7 @@ function show(text, ok, also, signal, clickOnly) {
 // else ends it at once (it would otherwise cover what you go on to, e.g. the next page's buttons).
 export function tell(text) {
   document.querySelector('.toast.note')?.remove();
-  const t = h('div', 'toast note', String(text));
-  t.setAttribute('role', 'status');
+  const t = h('div', 'toast note', String(text), { role: 'status' });
   document.body.append(t);
   place(t, anchor());
   requestAnimationFrame(() => t.classList.add('show'));

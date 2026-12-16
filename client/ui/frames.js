@@ -87,12 +87,7 @@ export function frameBar(video, times) {
   };
   const bar = h('div', 'res-frames');
   const back = chevronButton('Previous frame', true, () => go(cur - 1)), on = chevronButton('Next frame', false, () => go(cur + 1));
-  const num = h('input', 'res-frame');
-  num.inputMode = 'numeric';
-  num.autocomplete = 'off';
-  num.spellcheck = false;
-  num.title = 'Frame (the first is 0): type a number to go to it';
-  num.setAttribute('aria-label', 'Frame');
+  const num = h('input', 'res-frame', null, { inputMode: 'numeric', autocomplete: 'off', spellcheck: false, title: 'Frame (the first is 0): type a number to go to it', 'aria-label': 'Frame' });
   num.style.width = `${String(n - 1).length + 3}ch`;
   bar.append(back, num, h('span', 'res-frame-of', `/ ${n - 1}`), on);
 

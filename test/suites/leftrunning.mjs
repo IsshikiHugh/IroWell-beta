@@ -6,14 +6,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { CLIENT, PORT, check, until, wait, startSuite, cleanEnv, hold, seen, endSuite } from '../lib.mjs';
-import { rpcOf } from './_qc.mjs';
 
 process.env.IRO_KILL_GRACE_MS = '2500'; // (a hold takes 1.2 s of it: the check that it still runs comes after)
 const api = await startSuite(PORT);
-const { page } = api;
-const rpc = rpcOf(api);
-let nativeDialogs = 0;
-page.on('dialog', (d) => { nativeDialogs++; d.dismiss(); }); // the page draws its own (ui/dialog.js)
+const { page, cmd: rpc } = api;
 
 {
   // (as a session's Bash tool leaves them: its id in the environment, and the pid of a CLI that has exited: one
@@ -90,5 +86,4 @@ page.on('dialog', (d) => { nativeDialogs++; d.dismiss(); }); // the page draws i
   api.errors.splice(0, Infinity, ...api.errors.filter((e) => !/status of 503/.test(e)));
 }
 
-check(nativeDialogs === 0, `no native confirm/alert (${nativeDialogs})`);
 await endSuite(api);

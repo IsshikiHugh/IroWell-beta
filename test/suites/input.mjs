@@ -1,12 +1,12 @@
 // The composer and what sits around it, on a blank session: the rail, menus, the input's growth, pasting,
 // /color, ⌥M's dead key, /keybindings, and @ completion. On the fake engine.
-import { check, wait, seen, expectSoon, endSuite, command, reloadPage, onFakes } from '../lib.mjs';
-import { start, work, openBlank } from './_qa.mjs';
+import { PORT, startSuite, check, wait, seen, expectSoon, endSuite, command, reloadPage, onFakes, send } from '../lib.mjs';
+import { work, openBlank } from './_qa.mjs';
 
 onFakes();
 
 const WORK = work('input-work');
-const S = await start({ clipboard: true });
+const S = await startSuite(PORT, { clipboard: true });
 const { page, cmd } = S;
 await page.evaluate(() => localStorage.setItem('iro-rail-tab', 'resources')); // (a tab of an earlier version)
 await reloadPage(page);
@@ -20,8 +20,7 @@ check(/st-idle/.test(await page.locator('.sess.active .dot').getAttribute('class
     await wait(600);
     route.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: null }) });
   });
-  await page.fill('#input', 'sent message');
-  await page.press('#input', 'Enter');
+  await send(page, 'sent message');
   await wait(100);
   await page.evaluate(() => { const i = document.getElementById('input'); i.value += '\n\ntyped meanwhile'; });
   await expectSoon(async () => await page.$eval('#input', (e) => e.value) === 'typed meanwhile', 'text typed during a send stays in the input', 5000);

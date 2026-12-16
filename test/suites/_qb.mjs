@@ -1,7 +1,7 @@
 // Fixtures and helpers shared by the plugins, settings and usage suites (not a suite itself).
 import fs from 'node:fs';
 import path from 'node:path';
-import { REPO, check, wait, workDir } from '../lib.mjs';
+import { REPO, workDir, expectSoon } from '../lib.mjs';
 import { accountKey } from '../../server/usage.mjs';
 
 // Whose the fake Claude Code says it is (test/fakeclaude: auth status): its address and organization.
@@ -107,17 +107,7 @@ export async function openSettings(page, row) {
 export const answered = (page, type) => page.waitForResponse((r) => r.url().endsWith('/cmd') && !!r.request().postData()?.startsWith(`{"type":"${type}"`), { timeout: 5000 });
 
 // Polls `get` until `ok(value)` holds, then passes `what`; past `ms`, fails it with the last value.
-export async function soon(get, ok, what, ms = 5000) {
-  const end = Date.now() + ms;
-  let v;
-  for (;;) {
-    try { v = await get(); } catch (e) { v = { error: String(e.message).split('\n')[0] }; }
-    let good = false;
-    try { good = !!ok(v); } catch {}
-    if (good || Date.now() > end) { check(good, `${what}${good ? '' : ` (${JSON.stringify(v)?.slice(0, 400)})`}`); return v; }
-    await wait(100);
-  }
-}
+export const soon = (get, ok, what, ms = 5000) => expectSoon(get, what, ms, ok);
 
 // The faked 400s some steps answer with are logged by the browser as failed loads: expected, not the page's errors.
 export const drop400s = (errors) => { for (let i = errors.length - 1; i >= 0; i--) if (/status of 400/.test(errors[i])) errors.splice(i, 1); };

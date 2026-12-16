@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountKey } from '../../server/usage.mjs';
-import { PORT, REPO, addFolder, check, command, daemonAsk, endSuite, eventStream, outDir, startSuite, until, wait, routeCmd } from '../lib.mjs';
+import { PORT, REPO, addFolder, check, codexFixture, command, daemonAsk, endSuite, eventStream, outDir, startSuite, until, wait, routeCmd } from '../lib.mjs';
 import { usageHistory, costTranscripts, soon, FAKE_CLAUDE_ACCOUNT } from './_qb.mjs';
 
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'usage-eng-'));
@@ -20,7 +20,7 @@ fs.writeFileSync(path.join(DIR, `usage-fake-a-${accountKey('fake-a test@example.
 // Codex: the level it reports (above what is on file: within a window a level only rises, for every engine), and its
 // records: an answer an hour for a day, priced, and one by a model with no price.
 const codexFive = last.five.pct + 3; // (above Claude's: below it, early in a 5-hour window it would be under 0)
-Object.assign(process.env, { IRO_NO_USAGE_SYNC: '1', IRO_TEST_CODEX_BIN: path.join(REPO, 'test/fixtures/codex-app-server.mjs'), IRO_TEST_CODEX_STATE: path.join(work, 'native'), CODEX_HOME: path.join(work, 'codex-home'),
+codexFixture(work, { IRO_NO_USAGE_SYNC: '1',
   IRO_TEST_CODEX_LIMITS: JSON.stringify({ primary: { usedPercent: codexFive, windowDurationMins: 300, resetsAt: sec(last.five.resets) }, secondary: { usedPercent: last.week.pct + 1, windowDurationMins: 10080, resetsAt: sec(last.week.resets) } }),
   IRO_TEST_ENGINES: path.join(REPO, 'test/fixtures/fake-engines.mjs'), IRO_FAKE_ENGINES: 'fake-a,fake-b' });
 const rollouts = path.join(work, 'codex-home', 'sessions');
@@ -31,9 +31,9 @@ const model = (m) => JSON.stringify({ type: 'turn_context', payload: { model: m 
 fs.writeFileSync(path.join(rollouts, 'rollout-a.jsonl'), [JSON.stringify({ type: 'session_meta', payload: { model_provider: 'openai' } }), model('gpt-5.6-terra'),
   ...Array.from({ length: 24 }, (_, i) => answer(now - (24 - i) * 3600e3, i + 1)), model('gpt-unknown'), answer(now - 60e3, 25)].join('\n'));
 
-const { client, cmd, token, browser, page, pageErrors: errors } = await startSuite(PORT);
+const { client, must, token, browser, page, pageErrors: errors } = await startSuite(PORT);
 const T = eventStream(PORT, token);
-const ask = async (type, args = {}) => { const r = await cmd({ type, ...args }); if (r.error) throw new Error(`${type}: ${r.error}`); return r.data; };
+const ask = (type, args = {}) => must({ type, ...args });
 await addFolder(page, work);
 // A conversation of each engine with one turn (Fake A's is what its Usage page counts).
 const sids = {};

@@ -6,9 +6,24 @@ import hljs from '/vendor/hljs/es/highlight.min.js';
 import { parsePatch } from '/vendor/diff/index.js';
 import { restoreView } from './diagram.js';
 
-export function h(tag, cls, text) {
+// `props`: properties to set, in order (`dataset`: its data- attributes; `role` and aria-*: attributes).
+export function h(tag, cls, text, props) {
   const el = document.createElement(tag);
   if (cls) el.className = cls;
+  if (text != null) el.textContent = text;
+  for (const k in props) {
+    if (k === 'dataset') Object.assign(el.dataset, props[k]);
+    else if (k === 'role' || k.startsWith('aria-')) el.setAttribute(k, props[k]);
+    else el[k] = props[k];
+  }
+  return el;
+}
+// A <button type="button"> that runs `run` on a click: `cls` its class, the rest of `props` as h() sets them.
+export const button = (text, run, { cls, ...props } = {}) => h('button', cls, text, { type: 'button', onclick: run, ...props });
+// An SVG element: `attrs` its attributes, `text` its text.
+export function svg(tag, attrs = {}, text) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
   if (text != null) el.textContent = text;
   return el;
 }
@@ -301,6 +316,18 @@ export const fmtK = (n) => {
   if (n >= 999.5) return `${k >= 9.95 ? Math.round(k) : k.toFixed(1)}k`;
   return String(Math.round(n));
 };
+// A bar filled to `w` percent (the width as given; none: not yet), coloured by `level` (limitLevel's warm or hot);
+// `cls`: its kind (style.css, after .uc-bar). set(w) fills it again.
+export function bar(w, { cls, level } = {}) {
+  const fill = h('span', 'uc-fill' + (level ? ` ${level}` : ''));
+  const el = h('div', `uc-bar ${cls}`);
+  el.append(fill);
+  el.set = (v) => { fill.style.width = `${v}%`; };
+  if (w != null) el.set(w);
+  return el;
+}
+export const pct = (x) => `${Math.round(x)}%`; // (readings can carry float noise: 56.00000000000001)
+export const two = (n) => String(n).padStart(2, '0'); // 7 -> "07"
 // How long ago `t` (ms) was: "just now", "5m ago", "3h ago", "2d ago".
 export const ago = (t) => {
   const s = (Date.now() - t) / 1000;
@@ -345,14 +372,12 @@ export function limitLevel(w, windowMs, { forecast = null, now = Date.now() } = 
 // A key that belongs to an input method (pinyin, kana…): Safari sends the Enter that commits a
 // candidate after compositionend, with isComposing false but keyCode 229.
 export const imeKey = (ev) => ev.isComposing || ev.keyCode === 229;
+// A keydown handler: Enter (not an input method's) runs `run`, and types nothing.
+export const onEnter = (run) => (ev) => { if (ev.key === 'Enter' && !imeKey(ev)) { ev.preventDefault(); run(); } };
 // A ‹ (`left`) or › button: the usage cards' pagers, a video's frame bar.
 export function chevronButton(label, left, onclick) {
-  const b = h('button');
-  b.type = 'button';
-  b.title = label;
-  b.setAttribute('aria-label', label);
+  const b = button(null, onclick, { title: label, 'aria-label': label });
   b.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="${left ? 'M15 18l-6-6 6-6' : 'M9 18l6-6-6-6'}"/></svg>`;
-  b.onclick = onclick;
   return b;
 }
 export const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
@@ -378,17 +403,14 @@ function clampIn(wrap, pre, lines, max) {
   pre.classList.add('clamp');
   // (output cut short on its way here ends in "… (N more chars)": what shows then is not all of it)
   const cut = /\n… \(\d+ more chars\)$/.test(pre.textContent);
-  const more = h('button', 'more', cut ? `Show ${lines} lines (cut short)` : `Show all ${lines} lines`);
-  more.type = 'button';
-  more.onclick = () => { pre.classList.remove('clamp'); more.remove(); };
+  const more = button(cut ? `Show ${lines} lines (cut short)` : `Show all ${lines} lines`, () => { pre.classList.remove('clamp'); more.remove(); }, { cls: 'more' });
   wrap.append(more);
   return wrap;
 }
 
 // Preformatted text (tool output, JSON).
 export function clamped(text, cls = '') {
-  const pre = h('pre', 'out ' + cls);
-  pre.textContent = text;
+  const pre = h('pre', 'out ' + cls, text);
   const wrap = h('div');
   wrap.append(pre);
   return clampIn(wrap, pre, text.split('\n').length, 14);
@@ -399,8 +421,7 @@ const lineCount = (s) => s.replace(/\n$/, '').split('\n').length;
 
 // A highlighted code block (what Write writes).
 function codeView(code, lang) {
-  const wrap = h('div');
-  wrap.innerHTML = codeBlockHtml(code, lang);
+  const wrap = h('div', null, null, { innerHTML: codeBlockHtml(code, lang) });
   return clampIn(wrap, wrap.querySelector('pre'), lineCount(code), 20);
 }
 
@@ -412,9 +433,7 @@ function diffView(hunks, lang) {
   hunks.forEach((hk, i) => {
     if (i > 0) {
       const sep = h('tr', 'sep');
-      const td = h('td', null, '⋯');
-      td.colSpan = 3;
-      sep.append(td);
+      sep.append(h('td', null, '⋯', { colSpan: 3 }));
       table.append(sep);
     }
     let o = hk.oldStart, n = hk.newStart;
@@ -424,8 +443,7 @@ function diffView(hunks, lang) {
       const tr = h('tr', sign === '+' ? 'add' : sign === '-' ? 'del' : 'ctx');
       const ln = h('td', 'ln', sign === '+' ? '' : String(o));
       const ln2 = h('td', 'ln', sign === '-' ? '' : String(n));
-      const code = h('td', 'code');
-      code.innerHTML = `<span class="sign">${sign === ' ' ? ' ' : esc(sign)}</span>` + highlight(l.slice(1), lang);
+      const code = h('td', 'code', null, { innerHTML: `<span class="sign">${sign === ' ' ? ' ' : esc(sign)}</span>` + highlight(l.slice(1), lang) });
       tr.append(ln, ln2, code);
       table.append(tr);
       if (sign !== '+') o++;

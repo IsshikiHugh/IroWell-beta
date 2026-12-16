@@ -24,13 +24,13 @@
 .plugin-machine .mc-top { display: flex; flex-direction: column; gap: 8px; }
 .plugin-machine .mc-sum { color: var(--muted); }
 .plugin-machine .mc-cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 3px 18px; }
-.plugin-machine .mc-mems { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 18px; }
+.plugin-machine .mc-mems, .plugin-machine .mc-gpu-meters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 18px; }
 .plugin-machine .mc-meter { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .plugin-machine .mc-label { flex: none; width: 3ch; color: var(--muted); text-align: right; }
 .plugin-machine .mc-bar { flex: 1; min-width: 24px; height: 6px; border-radius: 3px; }
 .plugin-machine .mc-bar .uc-fill { border-radius: 3px; transition: width .4s ease; }
 .plugin-machine .mc-val { flex: none; min-width: 4ch; text-align: right; }
-.plugin-machine .mc-mems .mc-val { min-width: 11ch; }
+.plugin-machine .mc-mems .mc-val, .plugin-machine .mc-gpu-meters .mc-val { min-width: 11ch; }
 .plugin-machine .cpu .uc-fill { background: var(--mc-cpu); }
 .plugin-machine .mem .uc-fill { background: var(--mc-mem); }
 .plugin-machine .swap .uc-fill { background: var(--mc-swap); }
@@ -42,8 +42,6 @@
 .plugin-machine .mc-gpu-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 3px; }
 .plugin-machine .mc-gpu-name { font-weight: 500; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .plugin-machine .mc-gpu-facts { flex: none; color: var(--muted); }
-.plugin-machine .mc-gpu-meters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 18px; }
-.plugin-machine .mc-gpu-meters .mc-val { min-width: 11ch; }
 
 .plugin-machine .mc-table { border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow: auto; }
 .plugin-machine .mc-table[hidden] { display: none; }

@@ -5,7 +5,7 @@
 //   show(turns, { turns: 'A-B', last, tools: none|brief|full })
 //   grep(turns, regex)                      the lines that match, with their turn numbers
 
-const oneLine = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+export const oneLine = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}\n… [${t.length - n} more characters]` : t; };
 export const stamp = (ms) => (ms ? new Date(ms).toLocaleString('sv-SE', { hour12: false }).slice(0, 16) : '?');
 export function ago(ms) {

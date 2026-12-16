@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { check, expectSoon, endSuite, command, addFolder, hold, newDraft, workDir, routeCmd, seen, onFakes, MODE } from '../lib.mjs';
-import { start, openBlank } from './_qa.mjs';
+import { PORT, startSuite, check, expectSoon, endSuite, command, addFolder, hold, newDraft, workDir, routeCmd, seen, onFakes, MODE } from '../lib.mjs';
+import { openBlank } from './_qa.mjs';
 
 onFakes();
 const IRO_DIR = process.env.IRO_DIR;
@@ -28,7 +28,7 @@ for (let i = 0; i < 10; i++) {
   fs.writeFileSync(path.join(IRO_DIR, recordFile(id)), JSON.stringify({ engine: 'fake-a', id, cwd: REM, title, color: null, t }));
   fs.writeFileSync(path.join(IRO_DIR, 'engines', 'fake-a', `${id}.json`), JSON.stringify({ id, cwd: REM, title, at: t, turns: [] }));
 }
-const S = await start();
+const S = await startSuite(PORT);
 const { page, cmd } = S;
 const REMF = `.folder[data-dir="${REM}"]`, FOLDER = `.folder[data-dir="${WORK}"]`;
 

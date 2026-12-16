@@ -2,7 +2,7 @@
 // a fork of the session, with follow-ups, listed in the rail's btw tab, asked while the main turn runs, and still
 // there (and able to go on) after a daemon restart. On the fake engine (btw.engine.mjs); what a Claude session's side
 // question runs as: claude-session.mjs.
-import { PORT, onFakes, startSuite, startSession, newDraft, openFolderHistory, killDaemon, hold, check, expectSoon, seen, waitResults, turn, command, workDir, endSuite } from '../lib.mjs';
+import { PORT, onFakes, startSuite, startSession, newDraft, openFolderHistory, killDaemon, hold, check, expectSoon, seen, waitResults, turn, command, workDir, endSuite, send } from '../lib.mjs';
 
 onFakes();
 const WORK = workDir('btw');
@@ -80,8 +80,7 @@ check(await page.locator('#btw').count() === 0, 'the btw card closes when the Us
 await page.locator('#usageBack').click();
 
 // ---- /btw while the main turn runs (it waits for the side question: see btw.engine.mjs) ----
-await page.fill('#input', 'Write 40 numbered one-sentence facts about rivers.');
-await page.press('#input', 'Enter');
+await send(page, 'Write 40 numbered one-sentence facts about rivers.');
 check(await seen(page.locator('.turn').nth(4).locator('.md.assistant').first(), 10000), 'the main turn is under way');
 await command(page, '/btw what codeword did I ask you to remember?');
 await expectSoon(async () => /PELICAN/.test(await page.locator('#btw .btw-body').textContent()), '/btw answers while the main turn runs');

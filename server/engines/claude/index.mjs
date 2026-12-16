@@ -6,17 +6,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
+import { COLD_MS, readRange } from '../../shared.mjs';
 import { accessValueProblem } from '../contract.mjs';
 import { mcpForm } from '../forms.mjs';
 import { defineEngine } from '../registry.mjs';
+import { some, within } from '../util.mjs';
 import support from './support.mjs';
 import { AUTH_BIN, CLAUDE_BIN, CLAUDE_DIR, HAIKU_TURN, checkCli, newerSdk, defaultMode, getSessionMessages, inbox, listSessions, oneShot, query, renameSession, setting, thinkingArgs } from './cli.mjs';
-import { PROJECTS, readRange, transcriptEntries, transcriptEntry, transcriptIndex, transcriptMeta, withSchedules } from './transcripts.mjs';
+import { PROJECTS, transcriptEntries, transcriptEntry, transcriptIndex, transcriptMeta, withSchedules } from './transcripts.mjs';
 import { PRICES_VERSION, answerUse, fromApi, fromMessage, spendRows, windowsOf as limitWindows } from './usage.mjs';
-import { byOf, commandOutput, createReader, endOf, limitNotice, noticeOf, originNote, parseNotifications, placeImages, pointOf, readEvents, some, sumTokens, taskNote, textOf, toolItem } from './translate.mjs';
+import { byOf, commandOutput, createReader, endOf, limitNotice, noticeOf, originNote, parseNotifications, placeImages, pointOf, readEvents, sumTokens, taskNote, textOf, toolItem } from './translate.mjs';
 
-const COLD_MS = 3600e3; // (how long the API keeps a conversation cached after an answer)
-const within = (p, ms, else_) => { let t; return Promise.race([p, new Promise((r) => { t = setTimeout(() => r(else_), ms); t.unref?.(); })]).finally(() => clearTimeout(t)); };
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 function writeJson(file, value) {
   const tmp = `${file}.${process.pid}.tmp`;
@@ -79,7 +79,6 @@ function scopeOf(updates) {
 }
 
 export function claudeEngine() { return defineEngine({ ...support, create }); }
-export default claudeEngine();
 
 // What /usage shows (the plan's windows, the session's totals), asked of a running CLI: an API the SDK marks experimental.
 const usageOf = (q) => {
@@ -368,7 +367,7 @@ function create(host) {
   // ---- what Claude Code asks ----
   function asked(S, tool, input, opts) {
     if (opts.signal?.aborted) return Promise.resolve({ behavior: 'deny', message: 'Request aborted' });
-    const id = randomUUID(), item = opts.toolUseID && S.started.has(opts.toolUseID) ? opts.toolUseID : undefined;
+    const item = opts.toolUseID && S.started.has(opts.toolUseID) ? opts.toolUseID : undefined;
     let ask, suggestions;
     if (tool === 'AskUserQuestion' && Array.isArray(input?.questions)) {
       ask = { kind: 'question', questions: input.questions.map((q, i) => ({ id: String(i), text: String(q.question || ''), ...some({ title: q.header }), ...(q.multiSelect ? { many: true } : {}), own: true,
@@ -380,29 +379,26 @@ function create(host) {
       ask = { kind: 'permission', text: opts.title || `Allow ${tool}?`, ...(why ? { why } : {}),
         choices: [{ id: 'allow', label: 'Allow', tone: 'allow' }, ...(suggestions ? [{ id: 'always', label: 'Always allow', tone: 'always', scope: scopeOf(suggestions) }] : []), { id: 'deny', label: 'Deny', tone: 'deny' }] };
     }
-    return new Promise((resolve) => {
-      S.asks.set(id, { resolve, input, suggestions, ask });
-      emit(S, { type: 'ask', id, ...(S.run ? { turn: S.run.id } : {}), ...(item ? { item } : {}), ...ask });
-      opts.signal?.addEventListener('abort', () => {
-        if (!S.asks.delete(id)) return;
-        emit(S, { type: 'ask.done', id, how: 'gone' });
-        resolve({ behavior: 'deny', message: 'Request aborted' });
-      }, { once: true });
-    });
+    return waitFor(S, { input, suggestions, ask }, item, opts.signal, { behavior: 'deny', message: 'Request aborted' });
   }
 
   // An MCP server asks for input (a form, or a page to open).
   function formAsked(S, request, { signal } = {}) {
     const form = mcpForm(request);
     if (!form || signal?.aborted) return Promise.resolve({ action: 'decline' });
+    return waitFor(S, { form, ask: form.ask }, undefined, signal, { action: 'cancel' }, (r) => (r.behavior === 'deny' ? { action: 'decline' } : r));
+  }
+  // A request told to the user until it is answered (`own.ask`: its event's own fields; `own`: what answer() reads of it),
+  // or taken back by `signal`: told gone then, and `gone` goes back. `as(r)`: what goes back for an answer r.
+  function waitFor(S, own, item, signal, gone, as = (r) => r) {
     const id = randomUUID();
     return new Promise((resolve) => {
-      S.asks.set(id, { resolve: (r) => resolve(r.behavior === 'deny' ? { action: 'decline' } : r), form, ask: form.ask });
-      emit(S, { type: 'ask', id, ...(S.run ? { turn: S.run.id } : {}), ...form.ask });
+      S.asks.set(id, { ...own, resolve: (r) => resolve(as(r)) });
+      emit(S, { type: 'ask', id, ...(S.run ? { turn: S.run.id } : {}), ...(item ? { item } : {}), ...own.ask });
       signal?.addEventListener('abort', () => {
         if (!S.asks.delete(id)) return;
         emit(S, { type: 'ask.done', id, how: 'gone' });
-        resolve({ action: 'cancel' });
+        resolve(gone);
       }, { once: true });
     });
   }
@@ -413,7 +409,7 @@ function create(host) {
     const S = { sid: a.sid, cwd: a.cwd, args: a, id: how.resume && !how.fork ? how.resume : null, over: false, run: null, q: null, box: inbox(),
       model: a.settings?.model === 'default' ? undefined : a.settings?.model, effort: a.settings?.effort, chosenEffort: !!a.settings?.effort, mode: a.settings?.access?.mode || defaultMode(a.cwd),
       sent: new Set(), shown: new Set(), shownTasks: new Set(), held: new Map(), tasks: new Map(), asks: new Map(), started: new Set(), turnOfUse: new Map(), streams: new Map(),
-      reader: null, noteN: 0, liveN: 0, notes: [], cost: 0, resumeAt: undefined, from: how };
+      reader: null, noteN: 0, liveN: 0, notes: [], resumeAt: undefined, from: how };
     S.reader = createReader({ idOf: liveId(S) });
     if (S.id && live.has(S.id)) throw new Error('This conversation is open already');
     // A conversation taken back that has not gone on since: its CLI goes on from the rewind point.
@@ -479,7 +475,6 @@ function create(host) {
   async function close(S) {
     S.closing = true;
     const done = new Promise((r) => { S.exited = r; });
-    try { S.guess?.close(); } catch {}
     try { S.q?.close(); } catch {}
     await within(done, 10000);
     S.closing = false;
@@ -505,7 +500,6 @@ function create(host) {
     return {
       async send({ text, notes = [], images = [], model, effort, access }) {
         open_(); // (a turn of Claude's own that began meanwhile goes first: see deliver)
-        try { S.guess?.close(); } catch {}
         if (access) { const mode = checked(S, access); if (mode && mode !== S.mode) { await S.q.setPermissionMode(mode); S.mode = mode; } }
         if (model && model !== S.model) { await S.q.setModel(model); S.model = model; if (!effort) { S.effort = undefined; S.chosenEffort = false; } }
         if (effort && effort !== S.effort) { await S.q.applyFlagSettings({ effortLevel: effort }); Object.assign(S, { effort, chosenEffort: true }); }
@@ -543,18 +537,15 @@ function create(host) {
         let r;
         if (a.ask.kind === 'form') {
           const content = a.form.content(answers); // (a wrong value throws here: the form stays open)
-          S.asks.delete(id);
-          emit(S, { type: 'ask.done', id, how: 'answered', ...(answers ? { answers } : {}), ...(reason ? { reason } : {}) });
-          return a.resolve(content ? { action: 'accept', ...(a.ask.url ? {} : { content }) } : { action: 'decline' });
-        }
-        if (a.ask.kind === 'question') {
+          r = content ? { action: 'accept', ...(a.ask.url ? {} : { content }) } : { action: 'decline' };
+        } else if (a.ask.kind === 'question') {
           r = answers && Object.keys(answers).length
             ? { behavior: 'allow', updatedInput: { ...a.input, answers: Object.fromEntries(a.ask.questions.filter((q) => answers[q.id]?.length).map((q) => [q.text, answers[q.id].join(', ')])) } }
             : { behavior: 'deny', message: reason || 'The user skipped the question.' };
         } else if (choice === 'deny') r = { behavior: 'deny', message: reason || 'The user denied this action.' };
         else r = { behavior: 'allow', updatedInput: a.input, ...(choice === 'always' && a.suggestions ? { updatedPermissions: a.suggestions } : {}) };
         S.asks.delete(id);
-        emit(S, { type: 'ask.done', id, how: 'answered', ...(choice ? { choice } : {}), ...(answers ? { answers } : {}), ...(reason ? { reason } : {}) });
+        emit(S, { type: 'ask.done', id, how: 'answered', ...(choice && a.ask.kind !== 'form' ? { choice } : {}), ...(answers ? { answers } : {}), ...(reason ? { reason } : {}) });
         a.resolve(r);
       },
       async compact({ text } = {}) {
@@ -645,17 +636,15 @@ function create(host) {
   async function mcpSignIn(name, cwd) {
     mcpSignIns.get(name)?.kill();
     const linkFile = path.join(host.home, `mcp-link-${process.pid}-${randomUUID()}`);
-    const proc = spawn(AUTH_BIN, ['mcp', 'login', name], { cwd: cwd || os.homedir(), stdio: 'pipe', env: { ...process.env, BROWSER: browserScript(), IRO_LOGIN_LINK: linkFile } });
+    const l = signingCli(['mcp', 'login', name], linkFile, { cwd: cwd || os.homedir() }), { proc } = l;
     mcpSignIns.set(name, proc);
-    let out = '', ended = '', link = '';
+    let ended = '', link = '';
     // (the link: the one it gave $BROWSER, else one it printed that is not this host's own callback)
     const find = () => {
       try { link ||= fs.readFileSync(linkFile, 'utf8').trim(); } catch {}
-      link ||= (plainText(out).match(/https?:\/\/\S+/g) || []).find((u) => { try { return !['localhost', '127.0.0.1'].includes(new URL(u).hostname); } catch { return false; } }) || '';
+      link ||= (plainText(l.out).match(/https?:\/\/\S+/g) || []).find((u) => { try { return !['localhost', '127.0.0.1'].includes(new URL(u).hostname); } catch { return false; } }) || '';
       return link;
     };
-    for (const x of [proc.stdout, proc.stderr]) { x.setEncoding('utf8'); x.on('data', (d) => { out += d; }); }
-    proc.stdin.on('error', () => {});
     const timer = setTimeout(() => proc.kill(), 10 * 60 * 1000);
     timer.unref?.();
     const fin = (why) => {
@@ -671,7 +660,7 @@ function create(host) {
     for (let t = 0; t < 200 && !find() && !ended; t++) await new Promise((r) => setTimeout(r, 100));
     if (link) return { open: link };
     proc.kill();
-    const said = plainText(out).trim().split('\n').filter((l) => l.trim()).pop();
+    const said = plainText(l.out).trim().split('\n').filter((x) => x.trim()).pop();
     throw new Error(said || (ended === 'done' ? `${name} gave no sign-in page` : ended ? `Claude Code’s sign-in ${ended}` : 'Claude Code gave no sign-in page'));
   }
   // (`claude auth status` names a subscription by its id)
@@ -686,44 +675,39 @@ function create(host) {
         : some({ signedIn: false, command: LOGIN_CMD }));
     }));
   }
-  // The $BROWSER a sign-in's CLI is given: it writes the link it was to open into $IRO_LOGIN_LINK.
-  function browserScript() {
-    const file = path.join(host.home, 'login-browser.sh');
-    fs.writeFileSync(file, '#!/bin/sh\nprintf \'%s\\n\' "$1" > "$IRO_LOGIN_LINK"\n');
-    fs.chmodSync(file, 0o755);
-    return file;
+  // A CLI that signs in (`claude <args>`), given a $BROWSER that only writes the link it was to open into `file`:
+  // { proc, out: what it has said }.
+  function signingCli(args, file, opts = {}) {
+    const browser = path.join(host.home, 'login-browser.sh');
+    fs.writeFileSync(browser, '#!/bin/sh\nprintf \'%s\\n\' "$1" > "$IRO_LOGIN_LINK"\n');
+    fs.chmodSync(browser, 0o755);
+    const l = { proc: spawn(AUTH_BIN, args, { ...opts, stdio: 'pipe', env: { ...process.env, BROWSER: browser, IRO_LOGIN_LINK: file } }), out: '' };
+    for (const x of [l.proc.stdout, l.proc.stderr]) { x.setEncoding('utf8'); x.on('data', (d) => { l.out += d; }); }
+    l.proc.stdin.on('error', () => {});
+    return l;
   }
   // Signing in: `claude auth login`, whose link's page gives a code to paste back (from any browser). The CLI also
   // opens a link through $BROWSER whose page calls back to a port on this host: BROWSER is a script that only writes it
   // down, so no browser starts here.
-  let signing = null; // { id, proc, out, ended: { ok, error }|null, done }
+  let signing = null; // { id, proc, out, ended: { ok, error }|null, timer }
   function stopSigning() { if (!signing) return; signing.cancelled = true; signing.proc.kill(); signing = null; }
   async function startSigning(method) {
     stopSigning();
     if (!CLAUDE_BIN && !AUTH_BIN) throw new Error('No Claude Code on this server to sign in with');
     const linkFile = path.join(host.home, `login-link-${process.pid}`);
     fs.rmSync(linkFile, { force: true });
-    const proc = spawn(AUTH_BIN, ['auth', 'login', ...(method === 'console' ? ['--console'] : [])], { stdio: 'pipe', env: { ...process.env, BROWSER: browserScript(), IRO_LOGIN_LINK: linkFile } });
-    const l = signing = { id: randomUUID(), proc, out: '', ended: null };
-    for (const s of [proc.stdout, proc.stderr]) { s.setEncoding('utf8'); s.on('data', (d) => { l.out += d; }); }
-    proc.stdin.on('error', () => {});
-    l.done = new Promise((done) => {
-      const fin = (ok, error) => {
-        clearTimeout(l.timer);
-        fs.rmSync(linkFile, { force: true });
-        l.ended = { ok, error };
-        done(l.ended);
-        if (!l.cancelled) void account().then((a) => host.event(null, { type: 'account', account: a }), () => {});
-      };
-      proc.on('error', (e) => fin(false, e.message));
-      // (a wrong code ends it too: "Login failed: …", after the prompt on the same line)
-      proc.on('exit', (code, sig) => fin(code === 0, code === 0 ? '' : plainText(l.out).trim().split('\n').pop().replace(/^.*?>\s*/, '') || `It ended (${sig || code})`));
-    });
+    const l = signing = Object.assign(signingCli(['auth', 'login', ...(method === 'console' ? ['--console'] : [])], linkFile), { id: randomUUID(), ended: null }), { proc } = l;
+    const fin = (ok, error) => {
+      clearTimeout(l.timer);
+      fs.rmSync(linkFile, { force: true });
+      l.ended = { ok, error };
+      if (!l.cancelled) void account().then((a) => host.event(null, { type: 'account', account: a }), () => {});
+    };
+    proc.on('error', (e) => fin(false, e.message));
+    // (a wrong code ends it too: "Login failed: …", after the prompt on the same line)
+    proc.on('exit', (code, sig) => fin(code === 0, code === 0 ? '' : plainText(l.out).trim().split('\n').pop().replace(/^.*?>\s*/, '') || `It ended (${sig || code})`));
     let link = '';
-    for (let t = 0; t < 200 && !link && !l.ended; t++) {
-      link = (plainText(l.out).match(/https:\/\/\S+/g) || []).find((u) => !/localhost|127\.0\.0\.1/.test(decodeURIComponent(u))) || '';
-      if (!link) await new Promise((r) => setTimeout(r, 100));
-    }
+    for (let t = 0; t < 200 && !link && !l.ended; t++) if (!(link = (plainText(l.out).match(/https:\/\/\S+/g) || []).find((u) => !/localhost|127\.0\.0\.1/.test(decodeURIComponent(u))) || '')) await new Promise((r) => setTimeout(r, 100));
     if (!link) { const why = l.ended?.error || 'Claude Code printed no sign-in link'; if (signing === l) stopSigning(); throw new Error(why); }
     l.timer = setTimeout(() => { if (signing === l) stopSigning(); }, 15 * 60 * 1000);
     l.timer.unref?.();

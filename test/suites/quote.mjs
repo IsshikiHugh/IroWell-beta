@@ -4,12 +4,12 @@
 // Claude gets the picture in its place: test/suites/claude-feed.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, seen, expectSoon, endSuite, startSession, outDir, onFakes } from '../lib.mjs';
-import { start, work } from './_qa.mjs';
+import { PORT, startSuite, check, seen, expectSoon, endSuite, startSession, outDir, onFakes } from '../lib.mjs';
+import { work } from './_qa.mjs';
 
 onFakes();
 const WORK = work('quote-work');
-const S = await start({ clipboard: true });
+const S = await startSuite(PORT, { clipboard: true });
 const { page } = S;
 const REPLY = 'The page keeps the clock skew. Every replayed event carries the server time';
 await startSession(page, WORK, `Reply with just: ${REPLY}`);

@@ -2,7 +2,7 @@
 // as localhost. The local client holds them (client/main.mjs, "ports") and lists them in every transport
 // status: the forwards of ~/.ssh/config, the ports you add here, and the ones a session on the server asked
 // for because it started something for you to open.
-import { h } from './render.js';
+import { h, button } from './render.js';
 
 const BY = { config: '~/.ssh/config', session: 'a session', user: 'you' };
 // Why a port's local number is not the server's (client/main.mjs, openPort): said next to it.
@@ -11,54 +11,54 @@ const WHY_TITLE = { taken: (p) => `Port ${p.remote} is in use on this computer, 
 let status = null; // the last transport status of a server reached over ssh (null: this machine, or none)
 let redraw = null; // set while the dialog is open
 
+// A button on the connection line (this one, and Left running's: leftrunning.js): `paths`, its icon's SVG paths.
+export const connButton = (id, paths, label, onclick) => h('button', 'conn-icon conn-ports', null, { id, onclick, 'aria-label': label,
+  innerHTML: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>` });
+// Their dialog: a note, the list, `parts` under it and a line for what went wrong; `tick` runs every `every` ms
+// while it is open, and `closed` when it closes.
+export function listDialog(ctx, title, note, parts, { tick, every, closed }) {
+  const body = ctx.openModal(title);
+  body.classList.add('ports');
+  const list = h('div', 'pt-list'), msg = h('div', 'pt-msg');
+  body.append(h('div', 'pt-note', note), list, ...parts, msg);
+  const timer = setInterval(tick, every);
+  ctx.onClose(() => { clearInterval(timer); closed(); });
+  return { list, msg };
+}
+
 // The button for the connection line (null when the server is this machine: its ports are at localhost already).
 export function portsButton(t, ctx) {
   status = t.ports ? t : null;
   if (redraw) status ? redraw() : ctx.closeModal();
   if (!status) return null;
-  const b = h('button', 'conn-icon conn-ports');
-  b.id = 'portsBtn';
-  b.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>';
+  const b = connButton('portsBtn', '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>', 'Forwarded ports', () => openPorts(ctx));
   const n = t.ports.filter((p) => !p.error).length;
   if (n) b.append(h('span', 'conn-count', String(n)));
   b.title = `Ports of ${t.host} at localhost on this computer${n ? ` (${n} forwarded)` : ''}`;
-  b.setAttribute('aria-label', 'Forwarded ports');
-  b.onclick = () => openPorts(ctx);
   return b;
 }
 
 // A port's dot: yellow when something has the port (`on`: busy), hollow when it is free, grey while that isn't
 // known. It stands by itself: no legend, and no words that only repeat it.
-function dot(on, title) {
-  const d = h('span', 'dot pt-dot ' + (on == null ? 'unknown' : on ? 'on' : 'off'));
-  d.title = title;
-  return d;
-}
+const dot = (on, title) => h('span', 'dot pt-dot ' + (on == null ? 'unknown' : on ? 'on' : 'off'), null, { title });
 const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
 
 // `ctx`: { openModal, closeModal, post, onClose(fn): what closing the dialog also does }
 function openPorts(ctx) {
   const host = status.host;
-  const body = ctx.openModal(`Ports · ${host}`);
-  body.classList.add('ports');
-  const list = h('div', 'pt-list');
-  const field = (cls, placeholder) => {
-    const el = h('input', 'pt-input ' + cls);
-    Object.assign(el, { placeholder, inputMode: 'numeric', autocomplete: 'off', spellcheck: false });
-    return el;
-  };
+  const field = (cls, placeholder) => h('input', 'pt-input ' + cls, null, { placeholder, inputMode: 'numeric', autocomplete: 'off', spellcheck: false });
   const inp = field('pt-remote', `Port on ${host}, e.g. 6006`);
   const loc = field('pt-want', 'same');
   // Left empty, the local port is the server's number: shown in grey there as the port is typed.
   const sameAs = () => { const v = inp.value.trim(); loc.placeholder = v !== '' && isPort(Number(v)) ? v : 'same'; };
   loc.title = 'The local port. Empty: the same number when it is free on this computer, else a free one.';
-  const add = h('button', 'primary', 'Forward');
-  add.type = 'button';
+  const add = button('Forward', null, { cls: 'primary' });
   const row = h('div', 'pt-add');
   row.append(inp, h('span', 'pt-at', 'at localhost:'), loc, add);
   const probe = h('div', 'pt-probe');
-  const msg = h('div', 'pt-msg');
-  body.append(h('div', 'pt-note', `Ports of ${host} at localhost on this computer, while this client stays connected to it. The local port is the server's number when that is free here; otherwise, or when you choose one, it is another. A session adds a port when it starts something for you to open.`), list, row, probe, msg);
+  let typing = null;
+  const { list, msg } = listDialog(ctx, `Ports · ${host}`, `Ports of ${host} at localhost on this computer, while this client stays connected to it. The local port is the server's number when that is free here; otherwise, or when you choose one, it is another. A session adds a port when it starts something for you to open.`,
+    [row, probe], { tick: () => refresh(), every: 4000, closed: () => { redraw = null; clearTimeout(typing); } });
 
   // Whether each port is in use, asked again every few seconds while the dialog is open: { local: { port:
   // something has it here }, free: { port: a forward could take it }, remote: { port: something listens on
@@ -78,13 +78,10 @@ function openPorts(ctx) {
     list.textContent = '';
     if (!status.ports.length) list.append(h('div', 'pt-empty', 'No port is forwarded yet.'));
     for (const p of status.ports) {
-      const r = h('div', 'pt-row');
-      r.dataset.port = p.remote;
       const up = !p.error && !p.opening;
       const here = up ? busy.local[p.local] : null, there = busy.remote?.[p.remote];
       const state = (v) => (v == null ? 'unknown' : v ? 'busy' : 'free');
-      r.dataset.local = state(here);
-      r.dataset.remote = state(there);
+      const r = h('div', 'pt-row', null, { dataset: { port: p.remote, local: state(here), remote: state(there) } });
       const end = h('span', 'pt-end');
       // (No dot for the local port: a forward that is up has it, always. Only one that lost it says so, below.)
       const to = h('span', 'pt-to', '→ ');
@@ -92,12 +89,7 @@ function openPorts(ctx) {
       if (p.error) { end.append(h('span', 'pt-local', `localhost:${p.local || p.remote}`)); r.append(end, to, h('span', 'pt-by pt-bad', p.error)); }
       else if (p.opening) { end.append(h('span', 'pt-local', `localhost:${p.local || '…'}`)); r.append(end, to, h('span', 'pt-by', 'opening…')); }
       else {
-        const a = h('a', 'pt-local', `localhost:${p.local}`);
-        a.href = `http://localhost:${p.local}/`;
-        a.target = '_blank';
-        a.rel = 'noreferrer';
-        a.title = 'Open in a new tab';
-        end.append(a);
+        end.append(h('a', 'pt-local', `localhost:${p.local}`, { href: `http://localhost:${p.local}/`, target: '_blank', rel: 'noreferrer', title: 'Open in a new tab' }));
         const why = p.local !== p.remote && WHY[p.why]?.(p);
         const by = h('span', 'pt-by');
         if (here === false) by.append(h('span', 'pt-bad', 'not forwarded'), ' · ');
@@ -106,12 +98,8 @@ function openPorts(ctx) {
         r.append(end, to, by);
       }
       if (p.by !== 'config') {
-        const x = h('button', 'run-stop pt-x', 'Remove'); // (the look of Stop in the Tasks tab)
-        x.type = 'button';
-        x.title = 'Stop forwarding this port';
-        x.setAttribute('aria-label', `Stop forwarding port ${p.remote}`);
-        x.onclick = async () => { const out = await ctx.post('closePort', { port: p.remote }); msg.textContent = out.error || ''; };
-        r.append(x);
+        r.append(button('Remove', async () => { const out = await ctx.post('closePort', { port: p.remote }); msg.textContent = out.error || ''; }, // (the look of Stop in the Tasks tab)
+          { cls: 'run-stop pt-x', title: 'Stop forwarding this port', 'aria-label': `Stop forwarding port ${p.remote}` }));
       }
       list.append(r);
     }
@@ -143,8 +131,6 @@ function openPorts(ctx) {
     draw();
   };
   redraw = () => { draw(); refresh(); };
-  const timer = setInterval(refresh, 4000);
-  let typing = null;
   const onType = () => { sameAs(); draw(); clearTimeout(typing); typing = setTimeout(refresh, 250); };
 
   const submit = async () => {
@@ -165,7 +151,6 @@ function openPorts(ctx) {
   add.onclick = submit;
   inp.oninput = loc.oninput = onType;
   inp.onkeydown = loc.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); submit(); } };
-  ctx.onClose(() => { redraw = null; clearInterval(timer); clearTimeout(typing); });
   redraw();
   inp.focus();
 }

@@ -5,16 +5,14 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream';
 import * as zlib from 'node:zlib';
+import { tokens } from '../../pricing.mjs';
 import { answers } from '../../usage.mjs';
 import { PRICES } from './prices.mjs';
 
-// What one answer used, as the contract's tokens, from Codex's counts (its `input` includes what was read from the
-// cache and written to it; its `output` the reasoning).
-export function tokensOfCounts({ input = 0, cached = 0, written = 0, output = 0, thinking = 0 }) {
-  return { input, output, ...(cached ? { cached } : {}), ...(written ? { written } : {}), ...(thinking ? { thinking } : {}) };
-}
+// (Codex's counts are the contract's tokens as they are: its `input` includes what was read from the cache and written
+// to it; its `output` the reasoning.)
 // What one answer cost at `at`, or null when there is no price for it here: as Codex tells it while it works (TokenUsageBreakdown).
-export const costOf = (model, u, at = Date.now()) => PRICES.cost(model, at, tokensOfCounts({ input: u.inputTokens, cached: u.cachedInputTokens, written: u.cacheWriteInputTokens, output: u.outputTokens }));
+export const costOf = (model, u, at = Date.now()) => PRICES.cost(model, at, tokens({ input: u.inputTokens, cached: u.cachedInputTokens, written: u.cacheWriteInputTokens, output: u.outputTokens }));
 
 // What the answers of one rollout used, put in `rows` for answers() (../../usage.mjs): the answer's key -> [time,
 // { at, model, tokens, cost? }] (the contract's spend row).
@@ -43,8 +41,8 @@ async function read(file, rows) {
     const { input_tokens: input = 0, cached_input_tokens: cached = 0, cache_write_input_tokens: written = 0,
       output_tokens: output = 0, reasoning_output_tokens: thinking = 0 } = usage;
     if (!input && !output) continue;
-    const tokens = tokensOfCounts({ input, cached, written, output, thinking }), cost = PRICES.cost(model, time, tokens);
-    rows.set(JSON.stringify([row.timestamp, total, usage]), [time, { at: time, model, tokens, ...(cost == null ? {} : { cost }) }]);
+    const used = tokens({ input, cached, written, output, thinking }), cost = PRICES.cost(model, time, used);
+    rows.set(JSON.stringify([row.timestamp, total, usage]), [time, { at: time, model, tokens: used, ...(cost == null ? {} : { cost }) }]);
   }
 }
 

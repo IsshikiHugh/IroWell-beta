@@ -15,11 +15,7 @@ const aTxt = () => fs.readFileSync(A_TXT, 'utf8').trim();
 
 const { client, token, cmd } = await startClient(PORT);
 const T = eventStream(PORT, token, cmd);
-const { of, results, assistants, claudeId, ask } = T;
-// The messages: sent here, or read from the conversation it was opened from ({ text, turn }).
-const userTexts = (sid) => of(sid).filter((e) => e.kind === 'user_text' || (e.kind === 'ev' && e.ev.type === 'item' && e.ev.kind === 'user')).map((e) => (e.kind === 'ev' ? { seq: e.seq, text: e.ev.text, turn: e.ev.turn } : e));
-// The turn that answers a message (going back is by turn).
-const turnOf = (sid, u) => u?.turn || of(sid).find((e) => e.kind === 'ev' && e.ev.type === 'turn.start' && e.of === u?.uuid)?.ev.turn;
+const { of, results, assistants, claudeId, ask, userTexts, turnOf } = T;
 // What the page shows: a `rewound` event drops the events from the rewound message on.
 const shown = (sid) => { const ev = []; for (const e of of(sid)) { if (e.kind === 'rewound') { const k = ev.findIndex((x) => x.seq >= e.from); if (k >= 0) ev.length = k; } ev.push(e); } return ev; };
 const ASK = 'What is the codeword now?';

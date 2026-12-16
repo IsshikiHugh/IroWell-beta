@@ -5,16 +5,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { addFolder, check, cleanEnv, eventStream, finish, isGuess, newDraft, onFail, openFolderHistory, outDir, PORT, REPO, reloadPage, startSuite, until } from '../lib.mjs';
+import { addFolder, check, cleanEnv, codexFixture, eventStream, finish, isGuess, newDraft, openFolderHistory, outDir, PORT, REPO, reloadPage, startSuite, until } from '../lib.mjs';
 import { relay } from '../../server/core/legacy.mjs';
 import { eventProblem } from '../../server/engines/contract.mjs';
 
-const work = fs.realpathSync(outDir()), state = path.join(work, 'native'), bin = path.join(work, 'bin');
-fs.mkdirSync(state, { recursive: true });
+const work = fs.realpathSync(outDir()), bin = path.join(work, 'bin');
 fs.mkdirSync(bin, { recursive: true });
 fs.writeFileSync(path.join(bin, 'npm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-Object.assign(process.env, { IRO_TEST_CODEX_BIN: path.join(REPO, 'test/fixtures/codex-app-server.mjs'), IRO_TEST_CODEX_STATE: state,
-  CODEX_HOME: path.join(work, 'codex-home'), PATH: `${bin}:${process.env.PATH}` });
+const { state, wire } = codexFixture(work, { PATH: `${bin}:${process.env.PATH}` });
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const dialogs = [], said = console.log; // (what the page asked: test/lib.mjs answerDialogs logs each)
 console.log = (...a) => { if (a[0] === 'DIALOG:') dialogs.push(a[1]); said(...a); };
@@ -51,14 +49,12 @@ fs.writeFileSync(path.join(state, 'old-thread.json'), JSON.stringify({ id: 'old-
 
 const { client, cmd, token, browser, page, pageErrors } = await startSuite(PORT);
 const T = eventStream(PORT, token, cmd);
-const wire = () => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const calls = (method) => wire().filter((x) => x.method === method && !isGuess(x)); // (the session's own)
 const last = page.locator('#feed .turn').last();
 let turnsBefore = 0; // (how many turns the feed had when the last message was sent: its own comes after them)
 const send = async (text) => { turnsBefore = await page.locator('#feed .turn').count(); await page.fill('#input', text); await page.press('#input', 'Enter'); };
 const answered = () => until(async () => await page.locator('#feed .turn').count() > turnsBefore && await last.locator('.meta.result').count() === 1, 8000, 'the turn’s end');
 const active = () => page.locator('.sess.active').getAttribute('data-sid');
-onFail(async (n) => { await page.screenshot({ path: path.join(work, `codex-fail-${n}.png`) }); });
 
 // ---- what an older IroWell left ----
 {

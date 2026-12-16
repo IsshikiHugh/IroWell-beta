@@ -74,7 +74,7 @@ App Server is experimental. The version authority is `server/engines/codex/runti
 ```sh
 npm ci --prefix test
 # No model calls: the adapter against the contract, and Codex sessions in the page, through a fake App Server.
-node test/run.mjs conformance codex codex-send codex-cold codex-trouble codex-procs codex-context
+node test/run.mjs conformance codex codex-send cold codex-trouble codex-procs codex-context
 # Optional real protocol check: fresh temporary CODEX_HOME, no login or model calls.
 node test/codex-native.mjs /absolute/path/to/@openai/codex/bin/codex.js
 ```

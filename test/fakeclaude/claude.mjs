@@ -26,8 +26,7 @@ if (argv[0] !== '--output-format' && !argv.includes('--input-format') && await s
 // ---- the CLI's one-off commands ----
 if (argv[0] === '--version' || argv[0] === '-v') { console.log(`${VERSION} (Claude Code)`); process.exit(0); }
 if (argv[0] === 'auth') {
-  const loggedIn = !process.env.IRO_FAKE_LOGGED_OUT;
-  if (argv[1] === 'status') { console.log(JSON.stringify(loggedIn ? { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'test@example.com', orgId: 'org-test', orgName: 'Test', subscriptionType: 'max' } : { loggedIn: false })); process.exit(0); }
+  if (argv[1] === 'status') { console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'test@example.com', orgId: 'org-test', orgName: 'Test', subscriptionType: 'max' })); process.exit(0); }
   console.error('the fake Claude Code does not log in'); process.exit(1);
 }
 
@@ -361,8 +360,6 @@ function toolResult(toolUseId, result, { parent = null, isError = false, useResu
 //                              it started; `replay` also echoes it on stdout (with entry.origin). `steps`, else the
 //                              rules answer `content`.
 // { raw: message }             an SDK message as it is (a sys row, a rate limit event …)
-// { fail: text }               the turn fails
-// { exit: code }               the CLI dies
 const NEEDS_OK = new Set(['Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch']);
 const EDITS = new Set(['Write', 'Edit', 'NotebookEdit']);
 const ALWAYS_ASK = new Set(['AskUserQuestion']);
@@ -379,8 +376,6 @@ async function run(steps, signal, parent, ctx) {
     else if (st.background) background(st.background, parent);
     else if (st.deliver) deliver(st.deliver);
     else if (st.raw) msg({ parent_tool_use_id: parent, ...st.raw });
-    else if (st.fail) throw new Error(st.fail);
-    else if (st.exit != null) process.exit(st.exit);
   }
 }
 const sleep = (ms, signal) => new Promise((resolve, reject) => {

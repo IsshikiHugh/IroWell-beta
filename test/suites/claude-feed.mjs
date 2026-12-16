@@ -6,7 +6,7 @@
 // daemon restart, with the time each message was sent. On the stand-in CLI (test/fakeclaude, claude-feed.fake.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, startSuite, startSession, killDaemon, check, until, wait, hold, turn, workDir, expectSoon, seen, reloadPage, eventStream, endSuite, MODE } from '../lib.mjs';
+import { PORT, startSuite, startSession, killDaemon, check, until, wait, hold, turn, workDir, expectSoon, seen, reloadPage, eventStream, endSuite, MODE, send } from '../lib.mjs';
 
 const WORK = workDir('claude-feed');
 const suite = await startSuite(PORT, { dialog: 'dismiss' });
@@ -33,8 +33,7 @@ await always.click();
 await page.locator('.meta.result').first().waitFor({ timeout: 15000 });
 const turnDone = Date.now();
 check(fs.readFileSync(path.join(WORK, 'color.txt'), 'utf8') === 'Blue', 'the answer reached Claude as its tool result: color.txt = Blue');
-await page.fill('#input', 'Write b.txt');
-await page.press('#input', 'Enter');
+await send(page, 'Write b.txt');
 await page.locator('.meta.result').nth(1).waitFor({ timeout: 15000 });
 check(await page.locator('.approval:not(:has(.q))').count() === 1 && fs.existsSync(path.join(WORK, 'b.txt')), 'the second Write is not asked again');
 const sid = await page.locator('.sess.active').getAttribute('data-sid');
@@ -77,8 +76,7 @@ check(await page.inputValue(MODE) === 'acceptEdits', 'the mode menu picks Accept
 }
 
 // ---- a Bash is a running command; Ctrl+C interrupts it ----
-await page.fill('#input', 'Run sleep 30, then reply with just: slept');
-await page.press('#input', 'Enter');
+await send(page, 'Run sleep 30, then reply with just: slept');
 await expectSoon(() => T.msgs.some((m) => m.type === 'event' && m.kind === 'ev' && m.ev.type === 'item' && m.ev.tool === 'command' && m.ev.command === 'sleep 30' && m.ev.name === 'Bash'), 'Claude\'s Bash is a command step, named Bash');
 await expectSoon(async () => /^Running Bash/.test(await page.locator('#act-label').textContent()), 'the activity line names the Bash running');
 await page.keyboard.press('Control+c');

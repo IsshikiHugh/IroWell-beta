@@ -5,13 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { COLD_MS } from '../../shared.mjs';
 import { mcpForm } from '../forms.mjs';
+import { defined, pretty } from '../util.mjs';
 
 // A picture on disk, as an item's ({ type, data }), or null: Codex takes one by its path, and shows it from there.
 const MIME = { '.png': 'image/png', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 export const picture = (file) => { const type = MIME[path.extname(file || '').toLowerCase()]; try { return type && fs.statSync(file).size <= 10 << 20 ? { type, data: fs.readFileSync(file).toString('base64') } : null; } catch { return null; } };
-
-const pretty = (v) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
-const some = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null));
 
 // ---- items ----
 // Codex gives the shell it ran a command with around it: /bin/zsh -lc '…'.
@@ -51,31 +49,31 @@ function toolOf(i, { cwd, phase, cut }) {
   const open = phase === 'end' && i.status === 'inProgress'; // (its turn ended first: cut off, or left running)
   const failed = i.status === 'failed' || i.status === 'declined' || i.success === false || (open && cut);
   switch (i.type) {
-    case 'commandExecution': return { tool: 'command', name: 'Shell', command: bareCommand(i.command), ...some({ cwd: i.cwd, output: i.aggregatedOutput || null, exit: i.exitCode }), ...(failed || i.exitCode ? { failed: true } : {}), ...(open && !cut ? { background: true } : {}) };
+    case 'commandExecution': return { tool: 'command', name: 'Shell', command: bareCommand(i.command), ...defined({ cwd: i.cwd, output: i.aggregatedOutput || null, exit: i.exitCode }), ...(failed || i.exitCode ? { failed: true } : {}), ...(open && !cut ? { background: true } : {}) };
     case 'fileChange': return { tool: 'edit', name: 'Edit', files: (i.changes || []).map((c) => fileOf(c, cwd)), ...(failed ? { failed } : {}) };
-    case 'mcpToolCall': return { tool: 'mcp', name: i.tool, server: i.server, ...some({ input: i.arguments }),
-      ...(i.error ? { output: i.error.message } : i.result ? (i.result.content?.length ? gave(i.result.content) : some({ output: i.result.structuredContent != null ? pretty(i.result.structuredContent) : null })) : {}), ...(failed || i.error ? { failed: true } : {}) };
+    case 'mcpToolCall': return { tool: 'mcp', name: i.tool, server: i.server, ...defined({ input: i.arguments }),
+      ...(i.error ? { output: i.error.message } : i.result ? (i.result.content?.length ? gave(i.result.content) : defined({ output: i.result.structuredContent != null ? pretty(i.result.structuredContent) : null })) : {}), ...(failed || i.error ? { failed: true } : {}) };
     case 'dynamicToolCall': {
       const a = i.arguments, out = { ...gave(i.contentItems), ...(failed ? { failed } : {}) };
       // (IroWell's skill scripts, run for Codex outside its sandbox: shown as the command they stand for)
       if (i.tool === 'irowell' && a?.script) return { tool: 'command', name: 'Shell', command: ['irowell', a.script, ...(Array.isArray(a.args) ? a.args : [])].join(' '), describe: `IroWell ${a.script}`, ...out };
-      return { tool: 'other', name: i.tool, ...some({ input: a }), ...out };
+      return { tool: 'other', name: i.tool, ...defined({ input: a }), ...out };
     }
     case 'webSearch': {
       const a = i.action || {};
       if (a.type === 'openPage' && a.url) return { tool: 'fetch', name: 'Open page', url: a.url };
-      if (a.type === 'findInPage' && a.url) return { tool: 'fetch', name: 'Find in page', url: a.url, ...some({ output: a.pattern && `Looked for “${a.pattern}”` }) };
-      const links = (i.results || []).filter((r) => /^https?:/.test(r?.url || '')).map((r) => some({ url: r.url, title: typeof r.title === 'string' ? r.title : null }));
+      if (a.type === 'findInPage' && a.url) return { tool: 'fetch', name: 'Find in page', url: a.url, ...defined({ output: a.pattern && `Looked for “${a.pattern}”` }) };
+      const links = (i.results || []).filter((r) => /^https?:/.test(r?.url || '')).map((r) => defined({ url: r.url, title: typeof r.title === 'string' ? r.title : null }));
       return { tool: 'websearch', name: 'Web search', query: a.query || a.queries?.join(' · ') || i.query || '', ...(links.length ? { links } : {}) };
     }
     case 'collabAgentToolCall': {
       const output = Object.values(i.agentsStates || {}).map((a) => [a.status, a.message].filter(Boolean).join('\n')).join('\n\n');
-      const own = { describe: AGENT[i.tool] || i.tool, ...some({ model: i.model }) };
+      const own = { describe: AGENT[i.tool] || i.tool, ...defined({ model: i.model }) };
       return { ...(i.prompt ? { tool: 'agent', name: 'Agent', prompt: i.prompt, ...own } : { tool: 'other', name: own.describe }), ...(output ? { output } : {}), ...(failed ? { failed } : {}) };
     }
-    case 'subAgentActivity': return { tool: 'other', name: `Agent ${i.kind}`, ...some({ output: i.agentPath }) };
+    case 'subAgentActivity': return { tool: 'other', name: `Agent ${i.kind}`, ...defined({ output: i.agentPath }) };
     case 'imageView': return { tool: 'read', name: 'View image', path: i.path };
-    case 'imageGeneration': return { tool: 'other', name: 'Generate an image', ...some({ input: i.revisedPrompt, output: i.savedPath }), ...(i.result ? { images: [{ type: 'image/png', data: i.result }] } : {}), ...(i.failure || failed ? { failed: true } : {}) };
+    case 'imageGeneration': return { tool: 'other', name: 'Generate an image', ...defined({ input: i.revisedPrompt, output: i.savedPath }), ...(i.result ? { images: [{ type: 'image/png', data: i.result }] } : {}), ...(i.failure || failed ? { failed: true } : {}) };
     case 'functionCallOutput': return { tool: 'other', name: i.name, ...(typeof i.output === 'string' ? { output: i.output } : gave(i.output)) };
     default: { // (one this doesn't know yet: shown as it is, rather than not at all)
       const { id, type, status, startedAtMs, completedAtMs, ...rest } = i;
@@ -87,7 +85,7 @@ function toolOf(i, { cwd, phase, cut }) {
 // An item as one event, or null for nothing to show. `cut`: its turn ended before it did, interrupted or failed;
 // `image(path)`: { type, data } of a picture on disk, or null.
 export function itemEvent(i, { turn, phase = 'end', cwd, time, cut = false, image = () => null }) {
-  const base = { type: 'item', id: i.id, turn, phase, ...some({ at: i.startedAtMs ?? time }) };
+  const base = { type: 'item', id: i.id, turn, phase, ...defined({ at: i.startedAtMs ?? time }) };
   switch (i.type) {
     case 'userMessage': {
       const parts = i.content || [], images = parts.map((c) => (c.type === 'image' ? dataImage(c.url) : c.type === 'localImage' ? image(c.path) : null)).filter(Boolean);
@@ -96,7 +94,7 @@ export function itemEvent(i, { turn, phase = 'end', cwd, time, cut = false, imag
     case 'hookPrompt': return { ...base, phase: 'end', kind: 'note', source: 'other', title: 'A hook', body: (i.fragments || []).map((f) => f.text).join('\n\n') };
     case 'agentMessage': case 'plan': return { ...base, kind: 'text', text: i.text || '' };
     case 'reasoning': { const text = thought(i); return { ...base, kind: 'thinking', ...(text ? { text } : {}) }; }
-    case 'contextCompaction': return phase === 'end' ? { type: 'notice', code: 'compacted', level: 'info', text: 'Context compacted', turn, ...some({ at: i.completedAtMs ?? time }) } : null;
+    case 'contextCompaction': return phase === 'end' ? { type: 'notice', code: 'compacted', level: 'info', text: 'Context compacted', turn, ...defined({ at: i.completedAtMs ?? time }) } : null;
     default: return { ...base, kind: 'tool', ...toolOf(i, { cwd, phase, cut }) };
   }
 }
@@ -118,7 +116,7 @@ export function deltaOf(method, p) {
 const HOW = { completed: 'done', interrupted: 'interrupted', failed: 'failed' };
 export const turnEnd = (t, { tokens = { input: 0, output: 0 }, cost, time } = {}) => {
   const how = HOW[t.status] || 'interrupted';
-  return { type: 'turn.end', turn: t.id, how, ...(how === 'failed' ? { error: t.error?.message || 'Codex gave no reason' } : {}), tokens, ...some({ cost, at: t.completedAt ? t.completedAt * 1000 : time }) };
+  return { type: 'turn.end', turn: t.id, how, ...(how === 'failed' ? { error: t.error?.message || 'Codex gave no reason' } : {}), tokens, ...defined({ cost, at: t.completedAt ? t.completedAt * 1000 : time }) };
 };
 export const startedBy = (t) => { const first = t.items?.find((i) => !['hookPrompt'].includes(i.type))?.type; return ['userMessage', 'contextCompaction'].includes(first) ? 'user' : 'self'; };
 // A conversation as Codex has it on file. A turn it died in has no end there: it gets one.
@@ -128,7 +126,7 @@ export function readEvents(turns, { cwd, image } = {}) {
   return turns.flatMap((t) => {
     const time = t.startedAt ? t.startedAt * 1000 : undefined;
     const inside = (i, e) => (e?.type === 'item' && i[INSIDE] ? { ...e, parent: i[INSIDE] } : e);
-    return [{ type: 'turn.start', turn: t.id, by: startedBy(t), ...some({ at: time }) },
+    return [{ type: 'turn.start', turn: t.id, by: startedBy(t), ...defined({ at: time }) },
       ...(t.items || []).map((i) => inside(i, itemEvent(i, { turn: t.id, cwd, time, image, cut: t.status !== 'completed' }))).filter(Boolean), turnEnd(t)];
   });
 }
@@ -162,8 +160,8 @@ export function requestOf(method, p) {
   }
   if (method === 'item/tool/requestUserInput') {
     return {
-      ask: { kind: 'question', questions: p.questions.map((q) => ({ id: q.id, text: q.question, ...some({ title: q.header }), own: true, ...(q.isSecret ? { secret: true } : {}),
-        options: (q.options || []).map((o) => ({ id: o.label, label: o.label, ...some({ description: o.description || null }) })) })) },
+      ask: { kind: 'question', questions: p.questions.map((q) => ({ id: q.id, text: q.question, ...defined({ title: q.header }), own: true, ...(q.isSecret ? { secret: true } : {}),
+        options: (q.options || []).map((o) => ({ id: o.label, label: o.label, ...defined({ description: o.description || null }) })) })) },
       reply: ({ answers = {} }) => ({ answers: Object.fromEntries(Object.entries(answers).map(([id, list]) => [id, { answers: list }])) }),
     };
   }
@@ -209,7 +207,7 @@ export function accessOf(profiles, config, requirements) {
   const allowed = (id) => { const { approvalPolicy: p, approvalsReviewer: r } = profileSettings(id);
     return (!p || !requirements?.allowedApprovalPolicies || requirements.allowedApprovalPolicies.some((x) => x === p)) && (!r || !requirements?.allowedApprovalsReviewers || requirements.allowedApprovalsReviewers.includes(r)); };
   const options = profiles.flatMap((p) => {
-    const own = { id: p.id, label: p.id, tone: 'ask', ...PROFILES[p.id], ...some({ description: p.description || null }), ...(p.allowed === false || !allowed(p.id) ? { disabled: NOT } : {}) };
+    const own = { id: p.id, label: p.id, tone: 'ask', ...PROFILES[p.id], ...defined({ description: p.description || null }), ...(p.allowed === false || !allowed(p.id) ? { disabled: NOT } : {}) };
     return p.id === ':workspace' ? [own, { ...REVIEW, ...(p.allowed === false || !allowed(REVIEW.id) ? { disabled: NOT } : {}) }] : [own];
   });
   const now = profileId(configProfile(config) || ':workspace', config.approvals_reviewer);
@@ -220,11 +218,11 @@ export function modelsOf(list, config) {
   const models = list.map((m) => {
     const efforts = (m.supportedReasoningEfforts || []).map((e) => ({ id: e.reasoningEffort, label: e.reasoningEffort })), own = config.model_reasoning_effort;
     const effort = efforts.some((e) => e.id === own) ? own : m.defaultReasoningEffort || undefined;
-    return { id: m.model, label: m.displayName || m.model, ...some({ description: m.description || null, effort }), ...(efforts.length ? { efforts } : {}), cacheMs: COLD_MS };
+    return { id: m.model, label: m.displayName || m.model, ...defined({ description: m.description || null, effort }), ...(efforts.length ? { efforts } : {}), cacheMs: COLD_MS };
   });
   const now = config.model || list.find((m) => m.isDefault)?.model || list[0]?.model;
   // (a model of the configuration's own provider, which Codex's list doesn't have)
-  if (now && !models.some((m) => m.id === now)) models.unshift({ id: now, label: now, ...some({ effort: config.model_reasoning_effort }), cacheMs: COLD_MS });
+  if (now && !models.some((m) => m.id === now)) models.unshift({ id: now, label: now, ...defined({ effort: config.model_reasoning_effort }), cacheMs: COLD_MS });
   return { models, ...(now ? { default: now } : {}) };
 }
 
@@ -235,7 +233,7 @@ export function windowsOf(r) {
     const w = b?.[k];
     if (!Number.isFinite(w?.usedPercent)) return [];
     const minutes = w.windowDurationMins, long = minutes > 1440 ? `${Math.round(minutes / 1440)} days` : minutes ? `${Math.round(minutes / 6) / 10} hours` : k;
-    return [{ id: `${id}-${k}`, label: id === 'codex' ? long : `${b.limitName || id} · ${long}`, used: Math.min(100, Math.max(0, w.usedPercent)), ...some({ resets: Number.isFinite(w.resetsAt) ? w.resetsAt * 1000 : null, minutes: minutes || null }) }];
+    return [{ id: `${id}-${k}`, label: id === 'codex' ? long : `${b.limitName || id} · ${long}`, used: Math.min(100, Math.max(0, w.usedPercent)), ...defined({ resets: Number.isFinite(w.resetsAt) ? w.resetsAt * 1000 : null, minutes: minutes || null }) }];
   }));
 }
 const word = (s) => s[0].toUpperCase() + s.slice(1);
@@ -244,9 +242,9 @@ export function accountOf({ account: a, requiresOpenaiAuth }, config) {
   let base = '';
   if (p.base_url) try { const url = new URL(p.base_url); url.username = url.password = url.search = url.hash = ''; base = url.toString(); } catch {} // (only what may be shown: a key can be in it)
   const key = !p.requires_openai_auth && p.env_key;
-  return { signedIn: !!a || requiresOpenaiAuth === false, ...some({ name: a?.workspaceName, email: a?.email, plan: a?.planType ? `ChatGPT ${word(a.planType)}` : null,
+  return { signedIn: !!a || requiresOpenaiAuth === false, ...defined({ name: a?.workspaceName, email: a?.email, plan: a?.planType ? `ChatGPT ${word(a.planType)}` : null,
     method: key ? `the key in ${key}` : { chatgpt: 'ChatGPT', apiKey: 'API key', amazonBedrock: 'Amazon Bedrock', gcp: 'Google Cloud' }[a?.type] || (requiresOpenaiAuth === false ? 'the provider’s own configuration' : null),
     provider: custom || base ? [p.name || id, base].filter(Boolean).join(' · ') : null }) };
 }
 const MCP = { notStarted: 'unknown', starting: 'starting', connected: 'connected', authenticationRequired: 'signin', failed: 'failed', cancelled: 'failed', disabled: 'off' };
-export const serverOf = (m) => ({ name: m.name, state: MCP[m.runtimeStatus] || (m.authStatus === 'notLoggedIn' ? 'signin' : 'unknown'), ...(m.tools && Object.keys(m.tools).length ? { tools: Object.values(m.tools).map((t) => t.name) } : {}), ...some({ why: m.toolsError }) });
+export const serverOf = (m) => ({ name: m.name, state: MCP[m.runtimeStatus] || (m.authStatus === 'notLoggedIn' ? 'signin' : 'unknown'), ...(m.tools && Object.keys(m.tools).length ? { tools: Object.values(m.tools).map((t) => t.name) } : {}), ...defined({ why: m.toolsError }) });

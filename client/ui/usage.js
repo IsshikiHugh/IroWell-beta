@@ -8,15 +8,9 @@
 // hour ("Daily peek"): a strip per day, tinted by what each half hour cost.
 // Each card has ‹ › beside its title, to page back through the history the server keeps.
 // Every engine's page is this one, drawn from the same data (server/usage.mjs); nothing here knows whose it is.
-import { h, chevronButton, timeUntil, windowNow, windowMs, windowName, lacksLimit, limitLevel } from './render.js';
+import { h, button, svg, bar, pct, two, chevronButton, timeUntil, windowNow, windowMs, windowName, lacksLimit, limitLevel } from './render.js';
 
 const HOUR = 3600 * 1000;
-const SVG = 'http://www.w3.org/2000/svg';
-const svg = (tag, attrs = {}) => {
-  const el = document.createElementNS(SVG, tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-  return el;
-};
 
 // Two samples belong to the same window when their reset times agree (to within 2 minutes).
 const sameWindow = (a, b) => a?.resets && b?.resets && Math.abs(new Date(a.resets) - new Date(b.resets)) < 2 * 60 * 1000;
@@ -39,14 +33,12 @@ function buckets(samples, key, count, slot) {
   return out;
 }
 
-const two = (n) => String(n).padStart(2, '0');
 const hhmm = (t) => { const d = new Date(t); return `${two(d.getHours())}:${two(d.getMinutes())}`; };
 const isMidnight = (t) => { const d = new Date(t); return !d.getHours() && !d.getMinutes(); }; // day names go under 00:00 only
 const day = (t) => new Date(t).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
 const wd = (t) => new Date(t).toLocaleDateString([], { weekday: 'short' });
 const md = (t) => new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' });
 const days = (a, b) => `${md(a)} – ${new Date(a).getMonth() === new Date(b).getMonth() ? new Date(b).getDate() : md(b)}`; // "Oct 4 – 10"
-const pctText = (p) => `${Math.round(p)}%`; // readings can carry float noise (56.00000000000001)
 
 // A chart drawn at its box's pixel size (so text never scales), redrawn when the box resizes.
 function fitted(draw, cls = 'chart') {
@@ -64,9 +56,15 @@ function fitted(draw, cls = 'chart') {
 // A label anchored at the right edge of the x axis (the weekly cycle's reset); regular ticks keep clear of it.
 const END_GAP = 110;
 function endTick(s, W, H, R, B, text) {
-  const t = svg('text', { x: W - R, y: H - B + 14, class: 'tick', 'text-anchor': 'end' });
-  t.textContent = text;
-  s.append(t);
+  s.append(svg('text', { x: W - R, y: H - B + 14, class: 'tick', 'text-anchor': 'end' }, text));
+}
+// The value scale: a line across the plot at y(i) for i = 0, 1, 2 (the axis, then grid lines), and beside it each
+// label ([x, cls, anchor, text]: text(i) at x).
+function yScale(s, L, R, W, y, labels) {
+  for (let i = 0; i <= 2; i++) {
+    s.append(svg('line', { x1: L, x2: W - R, y1: y(i), y2: y(i), class: i ? 'grid' : 'axis' }));
+    for (const [x, cls, anchor, text] of labels) s.append(svg('text', { x, y: y(i) + 3, class: cls, 'text-anchor': anchor }, text(i)));
+  }
 }
 
 // Where the x axis is labelled: from `start` every `every` days at its time of day (the weekly cycle's days), or
@@ -114,25 +112,15 @@ function drawLine(wrap, W, H, points, { start, end, tickEvery, label, tooltip, t
   const X = (t) => L + ((t - start) / (end - start)) * plotW;
   const Y = (v) => T + plotH - (Math.min(100, v) / 100) * plotH;
   const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'chart-svg', role: 'img', 'aria-label': label });
-  for (let i = 0; i <= 2; i++) {
-    const v = 50 * i, y = Y(v);
-    s.append(svg('line', { x1: L, x2: W - R, y1: y, y2: y, class: i ? 'grid' : 'axis' }));
-    const t = svg('text', { x: L - 6, y: y + 3, class: 'tick', 'text-anchor': 'end' });
-    t.textContent = v === 100 ? '100%' : `${v}`;
-    s.append(t);
-  }
+  yScale(s, L, R, W, (i) => Y(50 * i), [[L - 6, 'tick', 'end', (i) => (i === 2 ? '100%' : `${50 * i}`)]]);
   let lastDay = '';
   for (const t of tickTimes(start, end, tickEvery, !tickLabel)) {
     const x = X(t);
     if (endLabel && x > W - R - END_GAP) continue; // leave room for the label at the right edge
-    const a = svg('text', { x, y: H - B + 14, class: 'tick', 'text-anchor': t === start && tickLabel ? 'start' : 'middle' });
-    a.textContent = tickLabel ? tickLabel(t, t === start) : hhmm(t);
-    s.append(a);
+    s.append(svg('text', { x, y: H - B + 14, class: 'tick', 'text-anchor': t === start && tickLabel ? 'start' : 'middle' }, tickLabel ? tickLabel(t, t === start) : hhmm(t)));
     if (!tickLabel && day(t) !== lastDay && isMidnight(t)) {
       lastDay = day(t);
-      const b = svg('text', { x, y: H - B + 27, class: 'tick day', 'text-anchor': 'middle' });
-      b.textContent = lastDay;
-      s.append(b);
+      s.append(svg('text', { x, y: H - B + 27, class: 'tick day', 'text-anchor': 'middle' }, lastDay));
     }
   }
   if (endLabel) endTick(s, W, H, R, B, endLabel);
@@ -160,8 +148,7 @@ function drawLine(wrap, W, H, points, { start, end, tickEvery, label, tooltip, t
   // The estimate (computed by the server): dashed from the last sample on; flat at 100% once it gets there.
   if (proj?.length > 1) s.append(svg('path', { d: proj.map((p, i) => `${i ? 'L' : 'M'}${X(p.t).toFixed(1)},${Y(p.pct).toFixed(1)}`).join(' '), class: 'proj' }));
   const hit = svg('rect', { x: L, y: T, width: plotW, height: plotH, class: 'hit' });
-  const tip = h('div', 'chart-tip');
-  tip.hidden = true;
+  const tip = h('div', 'chart-tip', null, { hidden: true });
   const guide = svg('line', { y1: T, y2: T + plotH, class: 'guide' });
   const dot = svg('circle', { r: 4.5, class: 'dot' });
   guide.style.display = dot.style.display = 'none';
@@ -247,14 +234,16 @@ function smooth(p) {
   }
   return out;
 }
+// Noon on the date of the day (04:00 to 04:00 on the local clock) `t` is in.
+const dayNoon = (t) => { const c = new Date(t); return new Date(c.getFullYear(), c.getMonth(), c.getDate() - (c.getHours() < DAY_FROM ? 1 : 0), 12); };
 // 04:00 on the Sunday of the week `t` is in (by the local clock: 03:00 on a Sunday is still the week before), `off` weeks from it.
 function weekStart(t, off = 0) {
-  const c = new Date(t), d = new Date(c.getFullYear(), c.getMonth(), c.getDate() - (c.getHours() < DAY_FROM ? 1 : 0), 12);
+  const d = dayNoon(t);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay() + 7 * off, DAY_FROM).getTime();
 }
 // 04:00 on the 1st of the month `t` is in (by the same 04:00 days), `off` months from it; and how many days that month has.
 function monthStart(t, off = 0) {
-  const c = new Date(t), d = new Date(c.getFullYear(), c.getMonth(), c.getDate() - (c.getHours() < DAY_FROM ? 1 : 0), 12);
+  const d = dayNoon(t);
   return new Date(d.getFullYear(), d.getMonth() + off, 1, DAY_FROM).getTime();
 }
 const monthDays = (start) => { const s = new Date(start); return new Date(s.getFullYear(), s.getMonth() + 1, 0).getDate(); };
@@ -281,6 +270,12 @@ const rowTime = (min) => { const m = DAY_FROM * 60 + min; return `${two(Math.flo
 const money = (v) => (v > 0 && v < 0.005 ? '<$0.01' : v >= 100 ? `$${Math.round(v)}` : v >= 10 ? `$${v.toFixed(1)}` : `$${v.toFixed(2)}`);
 const dollars = (v) => (v >= 10 ? `$${Math.round(v)}` : v >= 1 ? `$${v.toFixed(1)}` : money(v)); // (under the strips)
 const hrs = (n) => `${+n.toFixed(1)}h`;
+// A day's sums under the strips (or the week's): the points the limit rose, what it cost, the hours anything was spent.
+function sumRow(cls, pts, spent, hours) {
+  const row = h('div', cls);
+  row.append(h('b', null, pts ? `+${+pts.toFixed(1)}` : '—'), h('span', null, spent ? dollars(spent) : '—'), h('span', null, hours ? hrs(hours) : '—'));
+  return row;
+}
 function weekCard(samples, cost, { now, size, pos, note }) {
   const sec = h('section', 'week-sec');
   const rows = Math.round((24 * HOUR) / size), step = size / 60000; // (a band's minutes)
@@ -355,9 +350,7 @@ function weekCard(samples, cost, { now, size, pos, note }) {
       const total = weekly.slice(d * rows, (d + 1) * rows).reduce((s, b) => s + b.used, 0);
       let busy = 0, spent = 0;
       day1.forEach((b, r) => {
-        const c = h('div', 'week-cell ' + (b.from > now || !cost ? 'none' : `b${b.used > 0 ? Math.max(1, Math.ceil((b.used / top) * 5)) : 0}`));
-        c.dataset.i = d * rows + r;
-        strip.append(c);
+        strip.append(h('div', 'week-cell ' + (b.from > now || !cost ? 'none' : `b${b.used > 0 ? Math.max(1, Math.ceil((b.used / top) * 5)) : 0}`), null, { dataset: { i: d * rows + r } }));
         if (b.used > 0 || b.unpriced) busy++;
         spent += b.used;
       });
@@ -370,11 +363,7 @@ function weekCard(samples, cost, { now, size, pos, note }) {
       }
       if (month) { group.append(col); continue; }
       grid.append(col);
-      const sum = h('div', 'week-sum');
-      sum.append(h('b', null, total ? `+${+total.toFixed(1)}` : '—'));
-      sum.append(h('span', null, spent ? dollars(spent) : '—'));
-      sum.append(h('span', null, busy ? hrs((busy * size) / HOUR) : '—'));
-      foot.append(sum);
+      foot.append(sumRow('week-sum', total, spent, (busy * size) / HOUR));
     }
     // The week (or month) as a whole.
     const prof = Array.from({ length: rows }, (_, r) => {
@@ -391,11 +380,7 @@ function weekCard(samples, cost, { now, size, pos, note }) {
     // The curve is drawn at the column's pixel size (redrawn when it resizes); a row per half hour on top
     // of it is what the pointer reads, with a dot on the curve.
     const hits = h('div', 'week-tot-rows');
-    prof.forEach((p, r) => {
-      const row = h('div', 'week-bar');
-      row.dataset.r = r;
-      hits.append(row);
-    });
+    prof.forEach((p, r) => hits.append(h('div', 'week-bar', null, { dataset: { r } })));
     const dot = svg('circle', { r: 3.5, class: 'week-dot' });
     dot.style.display = 'none';
     let at = [];
@@ -412,11 +397,7 @@ function weekCard(samples, cost, { now, size, pos, note }) {
     const pts = weekly.reduce((s, b) => s + b.used, 0);
     const spent = data.reduce((s, b) => s + (b.used > 0 ? b.used : 0), 0);
     const busy = (data.filter((b) => b.used > 0 || b.unpriced).length * size) / HOUR;
-    const whole = h('div', 'week-tot-sum');
-    whole.append(h('b', null, pts ? `+${+pts.toFixed(1)}` : '—'));
-    whole.append(h('span', null, spent ? dollars(spent) : '—'));
-    whole.append(h('span', null, busy ? hrs(busy) : '—'));
-    foot.append(whole);
+    foot.append(sumRow('week-tot-sum', pts, spent, busy));
     // The half hour pointed at is lifted out of its strip: a copy of it over the strip, with a shadow all
     // round (the strip clips what is drawn inside it).
     const lift = h('div', 'week-lift');
@@ -460,12 +441,7 @@ function weekCard(samples, cost, { now, size, pos, note }) {
     const ramp = h('span', 'week-ramp');
     for (let i = 0; i <= 5; i++) ramp.append(h('i', `b${i}`));
     const views = h('div', 'seg');
-    for (const [v, label] of [['week', 'Week'], ['month', 'Month']]) {
-      const b = h('button', v === view ? 'active' : null, label);
-      b.type = 'button';
-      b.onclick = () => { if (pos.peek !== v) { pos.peek = v; draw(); } };
-      views.append(b);
-    }
+    for (const [v, label] of [['week', 'Week'], ['month', 'Month']]) views.append(button(label, () => { if (pos.peek !== v) { pos.peek = v; draw(); } }, { cls: v === view ? 'active' : null }));
     legend.append(h('span', null, 'Less'), ramp, h('span', null, 'More'), views);
     if (note) grid.append(h('div', 'chart-note', note));
     sec.replaceChildren(chartHead('Daily peek', nav), read, names, grid, foot, legend);
@@ -529,15 +505,10 @@ function drawTokens(wrap, W, H, week, now) {
   const topIn = niceTop(maxIn), topOut = niceTop(maxOut);
   const Y = (v) => base - (v / topIn) * plotH, Yo = (v) => base - (v / topOut) * plotH;
   const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'tok-svg', role: 'img', 'aria-label': 'Tokens by day this week: input with its cache (left scale), and output (right scale)' });
-  for (let i = 0; i <= 2; i++) {
-    const y = Y((topIn / 2) * i);
-    s.append(svg('line', { x1: L, x2: W - R, y1: y, y2: y, class: i ? 'grid' : 'axis' }));
-    const a = svg('text', { x: L - 6, y: y + 3, class: 'tick k-in-t', 'text-anchor': 'end' });
-    a.textContent = !i ? '0' : maxIn > 0 ? tokShort((topIn / 2) * i) : ''; // (a week with nothing: no scale)
-    const b = svg('text', { x: W - R + 6, y: y + 3, class: 'tick k-out-t', 'text-anchor': 'start' });
-    b.textContent = !i ? '0' : maxOut > 0 ? tokShort((topOut / 2) * i) : '';
-    s.append(a, b);
-  }
+  yScale(s, L, R, W, (i) => Y((topIn / 2) * i), [
+    [L - 6, 'tick k-in-t', 'end', (i) => (!i ? '0' : maxIn > 0 ? tokShort((topIn / 2) * i) : '')], // (a week with nothing: no scale)
+    [W - R + 6, 'tick k-out-t', 'start', (i) => (!i ? '0' : maxOut > 0 ? tokShort((topOut / 2) * i) : '')],
+  ]);
   const slot = plotW / 7, w = Math.max(4, Math.min(24, slot * 0.25));
   // The shadow's blur, and the cut at the axis that keeps it off the foot of the bars (ids of their own,
   // as the page may hold more than one of these charts).
@@ -548,16 +519,13 @@ function drawTokens(wrap, W, H, week, now) {
   cut.append(svg('rect', { x: 0, y: 0, width: W, height: base }));
   defs.append(filter, cut);
   s.append(defs);
-  const tip = h('div', 'chart-tip tok-tip');
-  tip.hidden = true;
+  const tip = h('div', 'chart-tip tok-tip', null, { hidden: true });
   const groups = [];
   week.forEach((b, d) => {
     const cx = L + slot * (d + 0.5), g = svg('g', { class: 'tok-day' });
     const today = now >= b.from && now < b.to;
     const name = svg('text', { x: cx, y: base + 14, class: 'tick tok-name' + (today ? ' today' : ''), 'text-anchor': 'middle' });
-    const wd1 = svg('tspan', { class: 'tok-wd' });
-    wd1.textContent = wd(b.from);
-    name.append(wd1, ` ${new Date(b.from).getDate()}`);
+    name.append(svg('tspan', { class: 'tok-wd' }, wd(b.from)), ` ${new Date(b.from).getDate()}`);
     s.append(name);
     if (b.from > now || !sum(b)) return;
     // The shadow behind the pair (the outline of both, blurred, cut off at the axis), then the input
@@ -621,15 +589,12 @@ export function usagePage(samples, { forecast, live, cost = null, lacks = {}, in
   // A window whose reset has passed is empty until the next reading, as on the status line; the colour is where the
   // limit will be at its reset (limitLevel, as the sidebar's meters).
   const tile = (key, sub, fc = null) => {
-    const lim = latest?.[key], w = windowNow(lim, now), pct = w?.pct, level = limitLevel(w, windowMs(lim, key), { forecast: fc, now });
-    const d = h('div', 'stat' + (level === 'hot' || level === 'warm' ? ` ${level}` : ''));
-    const v = h('div', 'stat-v', pct == null ? '—' : pctText(pct));
+    const lim = latest?.[key], w = windowNow(lim, now), used = w?.pct, level = limitLevel(w, windowMs(lim, key), { forecast: fc, now });
+    const lv = level === 'hot' || level === 'warm' ? level : '';
+    const d = h('div', 'stat' + (lv ? ` ${lv}` : ''));
+    const v = h('div', 'stat-v', used == null ? '—' : pct(used));
     if (sub) v.append(h('span', 'stat-s', sub));
-    const bar = h('div', 'stat-bar');
-    const fill = h('div', 'stat-fill');
-    fill.style.width = `${Math.min(100, pct || 0)}%`;
-    bar.append(fill);
-    d.append(h('div', 'stat-l', windowName(lim, key).limit), v, bar);
+    d.append(h('div', 'stat-l', windowName(lim, key).limit), v, bar(Math.min(100, used || 0), { cls: 'stat-bar', level: lv }));
     tiles.append(d);
   };
   const wRes = latest?.week?.resets ? new Date(latest.week.resets) : null;
@@ -669,6 +634,7 @@ export function usagePage(samples, { forecast, live, cost = null, lacks = {}, in
     estimate = hot ? `estimate: 100% at ${wd(hit)} ~${hhmm(hit)}` : `estimate: ${Math.round(f.atReset)}% at the reset`;
   }
   const firstOf = (key) => samples.find((x) => x[key]?.pct != null)?.t ?? now;
+  const tooltip = (resets) => (p) => [h('div', 'tip-t', `${day(p.t)} ${hhmm(p.t)}`), h('div', 'tip-v', pct(p.pct)), h('div', 'tip-s', p.resets ? `${resets} ${day(new Date(p.resets))} ${hhmm(new Date(p.resets))}` : '')];
 
   const sec1 = h('section', 'chart-sec');
   const sec2 = h('section', 'chart-sec');
@@ -678,7 +644,7 @@ export function usagePage(samples, { forecast, live, cost = null, lacks = {}, in
     const nav = pager(`${md(start)} ${hhmm(start)} – ${md(end)} ${hhmm(end)}`, '48 hours', { older: firstOf('five') < start, newer: pos.five < 0, go: (by) => { pos.five += by; five(); } });
     sec1.replaceChildren(chartHead(windowName(latest?.five, 'five').limit, nav), lineChart(levels(samples, 'five', start, end), {
       start, end, tickEvery: 6 * HOUR, every, note: pos.five ? '' : empty, label: 'Percentage of the 5-hour window used over time',
-      tooltip: (p) => [h('div', 'tip-t', `${day(p.t)} ${hhmm(p.t)}`), h('div', 'tip-v', pctText(p.pct)), h('div', 'tip-s', p.resets ? `window resets ${day(new Date(p.resets))} ${hhmm(new Date(p.resets))}` : '')],
+      tooltip: tooltip('window resets'),
     }));
   };
   // The weekly limit, a reset cycle at a time; the estimate belongs to the cycle that is running.
@@ -690,7 +656,7 @@ export function usagePage(samples, { forecast, live, cost = null, lacks = {}, in
     sec2.replaceChildren(chartHead(windowName(latest?.week, 'week').limit, nav, cur && estimate ? h('span', 'chart-est' + (hot ? ' hot' : ''), estimate) : null), lineChart(levels(samples, 'week', start, end), {
       start, end, tickEvery: 24 * HOUR, tickLabel: cycleTick, proj: cur ? proj : null, every, note: cur ? empty : '', label: 'Percentage of the weekly limit used this cycle',
       endLabel: resetTick,
-      tooltip: (p) => [h('div', 'tip-t', `${day(p.t)} ${hhmm(p.t)}`), h('div', 'tip-v', pctText(p.pct)), h('div', 'tip-s', p.resets ? `resets ${day(new Date(p.resets))} ${hhmm(new Date(p.resets))}` : '')],
+      tooltip: tooltip('resets'),
     }));
   };
   if (has.five) five();

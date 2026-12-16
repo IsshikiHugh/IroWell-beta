@@ -1,13 +1,14 @@
 // What server/daemon.mjs and client/main.mjs both need and must do alike: the fingerprint that tells
 // an outdated server, reading a stream line by line, and the plan-usage math. A release carries it.
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 // The code of server/ a release carries (package*.json: npm rewrites them)
-export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'claude.mjs', 'usage.mjs', 'pricing.mjs', 'tools.mjs', 'history.mjs',
+export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'usage.mjs', 'pricing.mjs', 'tools.mjs', 'history.mjs',
   'core/index.mjs', 'core/legacy.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs',
-  'engines/forms.mjs',
+  'engines/forms.mjs', 'engines/util.mjs',
   'engines/claude/cli.mjs', 'engines/claude/index.mjs', 'engines/claude/prices.mjs', 'engines/claude/support.mjs', 'engines/claude/transcripts.mjs', 'engines/claude/translate.mjs', 'engines/claude/usage.mjs',
   'engines/codex/index.mjs', 'engines/codex/prices.mjs', 'engines/codex/rpc.mjs', 'engines/codex/runtime.json', 'engines/codex/support.mjs', 'engines/codex/translate.mjs', 'engines/codex/usage.mjs'];
 
@@ -70,6 +71,30 @@ export const PROTOCOL = 3;
 // so Claude Code reads no `@path` in it as a file to attach (it does so before any permission check).
 export const noMentions = (text) => String(text).replace(/(^|\s)@/g, '$1@\u200b');
 
+// What `file` holds, as JSON: `dflt` when it can't be read, holds null, or (`dflt` not null) holds JSON of another kind
+// than `dflt` (an array for [], an object for {}).
+const jsonKind = (v) => (Array.isArray(v) ? 'array' : typeof v);
+export const readJson = (file, dflt) => {
+  try {
+    const v = JSON.parse(fs.readFileSync(file, 'utf8')) ?? dflt;
+    return dflt == null || jsonKind(v) === jsonKind(dflt) ? v : dflt;
+  } catch { return dflt; }
+};
+// `text` into `file` by way of a file beside it, renamed over it: never a half-written file for a reader.
+// Throws when it can't (and removes what it wrote).
+export function writeFileAtomic(file, text) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text);
+    // (the file keeps its permissions: a settings.json made 600 for the keys in it stays so)
+    try { fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777); } catch {}
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw e;
+  }
+}
+
 // `len` bytes of `file` from `pos` on (zeros past its end).
 export function readRange(file, pos, len) {
   const fd = fs.openSync(file, 'r');
@@ -121,6 +146,59 @@ export function lines(fn, part) {
     part?.(buf.length);
   };
 }
+// A line of a daemon's as the object it is, or null. Text a login profile prints without a newline (a
+// terminal title, a printf in .bash_profile) comes glued to the front of the daemon's first line, the
+// hello: such a line is read from its first `{"`.
+export function parseLine(l) {
+  let m = null;
+  try { m = JSON.parse(l); } catch {
+    const i = l.indexOf('{"');
+    if (i > 0) try { m = JSON.parse(l.slice(i)); } catch {}
+  }
+  return m && typeof m === 'object' ? m : null;
+}
+// One command to a daemon over a connection of its own (`io`: the daemon's socket, or an ssh running
+// attach.mjs), sent as id 1 once the daemon has said hello. Resolves to { hello, reply } when the reply
+// has come; reply is null when the connection closed first, or `timeout` ms passed. `io` is left as it
+// is. (`part`: as for client/main.mjs `request`.)
+export function askDaemon(io, cmd, { timeout = 0, part } = {}) {
+  const [input, output] = io.stdin ? [io.stdin, io.stdout] : [io, io];
+  return new Promise((resolve) => {
+    let hello = null, size = 0;
+    const end = (reply) => { clearTimeout(timer); resolve({ hello, reply }); };
+    const timer = timeout && setTimeout(() => end(null), timeout);
+    output.setEncoding('utf8');
+    output.on('data', lines((l) => {
+      const m = parseLine(l);
+      if (m?.type === 'hello') { hello = m; input.write(JSON.stringify({ ...cmd, id: 1, ...(part && { sized: true }) }) + '\n'); }
+      else if (m?.type === 'replySize' && m.id === 1) size = m.size;
+      else if (m?.type === 'reply' && m.id === 1) { if (size) part?.(size, size); end(m); } // (all in: a short one has its size too)
+    }, (n) => { if (n && size) part?.(n, size); }));
+    if (input !== io) input.on('error', () => {}); // (ssh gone: 'close' follows)
+    io.on('error', () => {}); // no daemon (a socket), no ssh: 'close' follows
+    io.on('close', () => end(null));
+  });
+}
+
+// ---- a port at localhost: the Ports dialog asks the client of its side (client/main.mjs) and the daemon of the host's ----
+export const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
+// The ports of a list a page sent, each once (at most 100).
+export const portList = (xs) => [...new Set((Array.isArray(xs) ? xs : []).map(Number).filter(isPort))].slice(0, 100);
+// What `probe(host)` says of each loopback address.
+export const onLoopback = (probe) => Promise.all(['127.0.0.1', '::1'].map(probe));
+// The code of the error that listening on `port` at `host` meets, or null: it could (and stopped). Nothing connects.
+export const listenError = (port, host) => new Promise((resolve) => {
+  const s = net.createServer();
+  s.once('error', (e) => resolve(e.code));
+  s.listen({ port, host, exclusive: true }, () => s.close(() => resolve(null)));
+});
+// Whether something answers on `port` at `host` (connected to, within a second).
+export const portAnswers = (port, host) => new Promise((resolve) => {
+  const s = net.connect({ port, host });
+  s.setTimeout(1000, () => { s.destroy(); resolve(false); });
+  s.once('connect', () => { s.destroy(); resolve(true); });
+  s.once('error', () => resolve(false));
+});
 
 // ---- plan usage: a reading is { pct, resets, minutes? } of one limit (the short one, 5 hours, or the long one, a week) ----
 // A limit's reading as it may be kept, or null: a level of 0 or more, a reset that is a date or none, and how long its
@@ -157,10 +235,10 @@ export function weekForecast(samples) {
 export const sessionIdOf = e => e.nativeSessionId || e.claudeSessionId;
 
 // The events of the log as what reads them (forward mode) wants them: of the contract's ({ kind: 'ev', ev }) a request
-// as an `approval` (`answer`: what an answer to it is made of; a permission named by the tool it is for), its end as an
-// `approval_done`, the main text as `said`, a tool as `working` and a turn's end as `turn_end` ({ status, error }); null
-// for what it has no use for; the others as they are. One per daemon: it keeps what each open request offered, and the
-// steps under way (a permission is for one of them).
+// as an `approval` (`ask`: the contract's; a permission with the tool it is for: `tool`, the one thing it acts on, `one`,
+// and `description`), its end as an `approval_done`, the main text as `said`, a tool as `working` and a turn's end as
+// `turn_end` ({ status, error }); null for what it has no use for; the others as they are. One per daemon: it keeps what
+// each open request offered, and the steps under way (a permission is for one of them).
 export function conversation() {
   const asks = new Map(), steps = new Map(); // rid -> the request; `sid item` -> the tool step running
   return (e) => {
@@ -171,13 +249,9 @@ export function conversation() {
       case 'ask': {
         if (ev.kind === 'form' || ev.questions?.some((q) => q.secret)) return null;
         asks.set(ev.id, ev);
-        if (ev.kind === 'permission') {
-          const t = ev.item && steps.get(`${e.sid} ${ev.item}`);
-          const input = t ? Object.fromEntries(Object.entries({ command: t.command, file_path: t.path || t.files?.[0]?.path, url: t.url, pattern: t.query }).filter(([, v]) => v)) : {};
-          return { ...base, kind: 'approval', rid: ev.id, tool: t?.name || ev.text, input, description: t ? [ev.text, ev.why].filter(Boolean).join('\n') : ev.why, answer: { choices: ev.choices } };
-        }
-        return { ...base, kind: 'approval', rid: ev.id, tool: 'AskUserQuestion', answer: { questions: ev.questions },
-          input: { questions: ev.questions.map((q) => ({ question: q.text, header: q.title, multiSelect: !!q.many, options: q.options.map((o) => ({ label: o.label, description: o.description })) })) } };
+        if (ev.kind !== 'permission') return { ...base, kind: 'approval', rid: ev.id, ask: ev };
+        const t = ev.item && steps.get(`${e.sid} ${ev.item}`);
+        return { ...base, kind: 'approval', rid: ev.id, ask: ev, tool: t?.name || ev.text, one: t && (t.command || t.path || t.files?.[0]?.path || t.url || t.query), description: t ? [ev.text, ev.why].filter(Boolean).join('\n') : ev.why };
       }
       case 'ask.done': {
         const a = asks.get(ev.id);

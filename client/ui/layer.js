@@ -1,7 +1,8 @@
 // Menus and popovers (a right-click menu, a dropdown, the model panel): one open at a time. Opening
 // one closes the other, and a mousedown outside it (and outside the button that opened it) closes it.
 // Dialogs close it too when they open (app.js openModal, picker.js).
-// Also here: where a popover goes beside what it belongs to (placeNear), and dragging an edge to resize (dragEdge).
+// Also here: where a popover goes beside what it belongs to (placeNear), dragging an edge to resize (dragEdge), and
+// dragging something to another place in a list (dragTo).
 
 let open = null; // { el, anchor, onClose }
 
@@ -59,4 +60,34 @@ export function dragEdge(grip, { cls, onMove, onEnd, skip }) {
     grip.addEventListener('pointerup', end);
     grip.addEventListener('pointercancel', end);
   });
+}
+
+// Dragging something to another place in a list (the progress and to-do lists, the Plugins page, bookmarks): `el` is
+// dragged by `grip` (itself unless said) and marked .dragging meanwhile; `start(ev)` begins a drag and gives its data
+// ([type, text]; nothing: no drag), `end()` comes after it. What is dragged over `el`, if it `accepts()` it, is marked
+// by `mark(past)` (drop-above, drop-below, drop-before, drop-after or drop-into; '' for none) and, dropped there, given
+// to `drop(past)`, `past` saying whether the pointer is past el's middle (down, or with `axis: 'x'` across). The marks
+// are cleared in `root`. `own`: those events stop at `el` (a bookmark in its section); `keep`: a drop it doesn't
+// take is still kept from the page (no text dropped into an item being reworded).
+const DROPS = ['drop-above', 'drop-below', 'drop-before', 'drop-after', 'drop-into'];
+export function dragTo(el, { root, grip = el, axis = 'y', own = false, keep = false, start, end, accepts, mark, drop }) {
+  const past = (ev) => { const r = el.getBoundingClientRect(); return axis === 'x' ? ev.clientX > r.left + r.width / 2 : ev.clientY > r.top + r.height / 2; };
+  const unmark = () => { for (const x of root.querySelectorAll(DROPS.map((c) => `.${c}`).join())) x.classList.remove(...DROPS); };
+  grip.ondragstart = (ev) => {
+    const data = start(ev);
+    if (!data) return;
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData(...data);
+    el.classList.add('dragging');
+  };
+  grip.ondragend = () => { el.classList.remove('dragging'); unmark(); end(); };
+  const take = (ev) => {
+    if (!accepts()) return false;
+    ev.preventDefault();
+    if (own) ev.stopPropagation();
+    unmark();
+    return true;
+  };
+  el.ondragover = (ev) => { if (!take(ev)) return; const m = mark(past(ev)); if (m) el.classList.add(m); };
+  el.ondrop = (ev) => { if (take(ev)) drop(past(ev)); else if (keep) ev.preventDefault(); };
 }

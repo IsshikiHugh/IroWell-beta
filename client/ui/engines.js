@@ -94,15 +94,8 @@ export function createEngines({ call, open, defaults, mount, changed, ask, toast
       drawn = shape;
       box.replaceChildren();
       menus = (why || !groups.length ? [{ id: '', label: 'Permissions', options: [{ id: '', label: 'Permissions' }] }] : groups).map((g) => {
-        const select = h('select');
-        select.dataset.group = g.id;
-        select.setAttribute('aria-label', g.label);
-        for (const o of g.options) {
-          const el = h('option', null, o.label);
-          Object.assign(el, { value: o.id, title: o.disabled || o.description || '', disabled: !!o.disabled });
-          el.dataset.tone = TONE[o.tone] || 'default';
-          select.append(el);
-        }
+        const select = h('select', null, null, { dataset: { group: g.id }, 'aria-label': g.label });
+        for (const o of g.options) select.append(h('option', null, o.label, { value: o.id, title: o.disabled || o.description || '', disabled: !!o.disabled, dataset: { tone: TONE[o.tone] || 'default' } }));
         select.onchange = () => choose(g, select.value);
         box.append(select);
         return { g, select, menu: enhanceSelect(select, { className: 'dd-modepick', button: modeView, item: modeItem }) };

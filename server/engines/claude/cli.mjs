@@ -6,9 +6,15 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { query as sdkQuery, listSessions, getSessionMessages, getSessionInfo, renameSession } from '../../claude.mjs';
 
-export { listSessions, getSessionMessages, getSessionInfo, renameSession };
+// The Agent SDK, optional: a machine using only Codex can start the daemon without it.
+let sdk, unavailable = '';
+try { sdk = await import('@anthropic-ai/claude-agent-sdk'); } catch (e) { unavailable = e.message; }
+const requireSdk = () => { if (!sdk) throw new Error(`Claude SDK is unavailable on this host: ${unavailable}`); return sdk; };
+const sdkQuery = (...args) => requireSdk().query(...args);
+export const listSessions = (...args) => (sdk ? sdk.listSessions(...args) : Promise.resolve([]));
+export const getSessionMessages = (...args) => requireSdk().getSessionMessages(...args);
+export const renameSession = (...args) => requireSdk().renameSession(...args);
 export const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 // The tests' stand-in for Claude Code (test/fakeclaude/claude.mjs): started in place of the real CLI, by every query.
 export const FAKE_CLAUDE = process.env.IRO_FAKE_CLAUDE || '';

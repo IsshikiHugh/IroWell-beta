@@ -17,9 +17,9 @@ import { COLD_TOKENS, queuedSessionCommand } from '../shared.mjs';
 import { KEEP_DAYS, accountKey, slotsOf } from '../usage.mjs';
 import { OPS } from '../engines/contract.mjs';
 import { openEngine } from '../engines/registry.mjs';
+import { clip } from '../engines/util.mjs';
 
 const MAX_TEXT = 20000; // (of one tool's output or diff: the log is replayed on every reconnect)
-const clip = (t, n = MAX_TEXT) => (typeof t === 'string' && t.length > n ? `${t.slice(0, n)}\n… (${t.length - n} more chars)` : t);
 const IMAGE = /^image\/(png|jpeg|gif|webp)$/;
 const OBJ = '\uFFFC'; // (where an image stands in a message's text)
 // (what goes with a report that a background job ended; one of another kind says what it is itself)
@@ -60,6 +60,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   };
   const mine = (s) => !!s && declared.has(s.engine);
   const own = () => [...sessions.values()].filter(mine);
+  const openHere = (engine, id) => own().find((s) => s.engine === engine && s.nativeSessionId === id && !s.closed); // (the session that has it open)
   const open = (sid) => {
     const s = sessions.get(sid);
     if (!mine(s) || s.closed || s.starting) throw new Error('This session is not running');
@@ -103,7 +104,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   const showQueue = (s) => { save(s); event(s, { kind: 'queue', items: s.outbox.filter((m) => m.qid !== s.announced).map((m) => ({ qid: m.qid, text: m.text, images: m.images.length })) }); };
   // An item as the log keeps it: no image data, no endless output.
   // (a message's last k images stand at its text's k marks, OBJ: placed, as the page sent them)
-  const kept = (e) => { const placed = e.kind === 'user' && e.images ? Math.min(e.images.length, e.text.split(OBJ).length - 1) : 0; return { ...e, ...(e.output != null ? { output: clip(e.output) } : {}), ...(e.files ? { files: e.files.map((f) => (f.diff ? { ...f, diff: clip(f.diff, 200000) } : f)) } : {}),
+  const kept = (e) => { const placed = e.kind === 'user' && e.images ? Math.min(e.images.length, e.text.split(OBJ).length - 1) : 0; return { ...e, ...(e.output != null ? { output: clip(e.output, MAX_TEXT) } : {}), ...(e.files ? { files: e.files.map((f) => (f.diff ? { ...f, diff: clip(f.diff, 200000) } : f)) } : {}),
     ...(e.images ? { images: e.images.map((im, i) => ({ media_type: im.type, ...saveMedia({ media_type: im.type, data: im.data }), ...(i >= e.images.length - placed ? { placed: true } : {}) })) } : {}) }; };
   // A message that is IroWell's report of something that ended shows as what it is.
   function asNotes(e) {
@@ -229,7 +230,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       case 'suggestion': if (suggests() && !s.turn && !s.outbox.length && (!e.turn || e.turn === s.lastTurn)) event(s, { kind: 'suggest', text: e.text.slice(0, 200) }); return;
       case 'gone': return lost(s, e.why);
       case 'limits': case 'account': return ofAccount(s.engine, e);
-      default: event(s, { kind: 'ev', ev: e.text != null ? { ...e, text: clip(e.text) } : e });
+      default: event(s, { kind: 'ev', ev: e.text != null ? { ...e, text: clip(e.text, MAX_TEXT) } : e });
     }
   }
   const TASK = { command: 'local_bash', agent: 'local_agent', other: 'other' };
@@ -279,7 +280,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   }
   async function resume(args, sid) {
     const { engine, nativeSessionId: id } = args;
-    const here = own().find((s) => s.engine === engine && s.nativeSessionId === id && !s.closed);
+    const here = openHere(engine, id);
     if (here) return { sid: here.id, existing: true };
     const there = [...remote()].find(([, r]) => r.engine === engine && r.nativeSessionId === id && !r.closed);
     if (there) return { sid: there[0], existing: true };
@@ -691,7 +692,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       }
       // (one that runs here and is too new for its engine's list yet)
       for (const s of own()) if (s.nativeSessionId && !s.closed && !out.some((x) => x.engine === s.engine && x.id === s.nativeSessionId)) out.push({ engine: s.engine, id: s.nativeSessionId, title: s.title, cwd: s.cwd, at: s.lastMsgAt || s.created });
-      for (const x of out) { const s = own().find((y) => y.engine === x.engine && y.nativeSessionId === x.id && !y.closed); if (s) Object.assign(x, { open: s, title: s.named ? s.title : x.title || s.title }); }
+      for (const x of out) { const s = openHere(x.engine, x.id); if (s) Object.assign(x, { open: s, title: s.named ? s.title : x.title || s.title }); }
       return out.filter((x) => !q || [x.id, x.cwd, x.title].some((v) => String(v || '').toLowerCase().includes(q))).sort((a, b) => b.at - a.at).slice(0, limit);
     },
     // The conversation an id (or its start) names: one of conversations(), or it throws.
@@ -712,7 +713,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     // told how the turn it begins ended: { how, error?, text: its answer }, how 'gone' if the session ended first), as a
     // turn of its own once it is free: opened here first if it isn't. Gives the session it went to.
     async deliver(x, report) {
-      let s = own().find((y) => y.engine === x.engine && y.nativeSessionId === x.id && !y.closed);
+      let s = openHere(x.engine, x.id);
       if (!s) {
         if (x.inUse === 'yes') throw new Error('That session is open in another program (a terminal, say): IroWell can’t send to it');
         const { sid } = await resume({ engine: x.engine, nativeSessionId: x.id, cwd: x.cwd });

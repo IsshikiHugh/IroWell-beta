@@ -2,7 +2,7 @@
 // tab's title, steady options, own answer, folding); Always allow; two sessions and a reload; Enter sends; the
 // logo under the feed while the engine works; a dropped transport shown in the page. (What Claude is told of an
 // answer and of Always allow: test/suites/claude-feed.mjs.)
-import { PORT, startSuite, startSession, workDir, check, expectSoon, until, wait, seen, reloadPage, endSuite, onFakes } from '../lib.mjs';
+import { PORT, startSuite, startSession, workDir, check, expectSoon, until, wait, seen, reloadPage, endSuite, onFakes, send } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -63,14 +63,12 @@ await always.click();
 await page.getByText('✓ always allowed').waitFor({ state: 'attached', timeout: 10000 });
 await page.locator('.meta.result').first().waitFor({ timeout: 15000 });
 check(fs.readFileSync(path.join(WORK, 'color.txt'), 'utf8') === 'Blue', 'the answer reached the engine: color.txt = Blue');
-await page.fill('#input', 'Write b.txt');
-await page.press('#input', 'Enter');
+await send(page, 'Write b.txt');
 await page.locator('.meta.result').nth(1).waitFor({ timeout: 15000 });
 check(await page.locator('.approval:not(:has(.q))').count() === 1 && fs.existsSync(path.join(WORK, 'b.txt')), 'the second edit is not asked again');
 
 // ---- an MCP server's form: a field each, a required one asked for, the answers back to the engine by field ----
-await page.fill('#input', "Fill in the tracker's form");
-await page.press('#input', 'Enter');
+await send(page, "Fill in the tracker's form");
 const form = page.locator('.approval:has(.form-field)').last();
 check(await seen(form, 15000) && await form.locator('.form-field').count() === 4 && /The tracker needs the issue/.test(await form.innerText()), 'the form shows its text and a field each');
 await form.locator('button:has-text("Submit")').click();
@@ -97,8 +95,7 @@ check(await seen(page.locator('.tool.answered label:has-text("Blue") input:check
 
 // ---- Enter sends; the logo turns under the latest message while the engine works ----
 await page.locator('.sess', { hasText: 'second' }).click();
-await page.fill('#input', 'Reply with just: third');
-await page.press('#input', 'Enter');
+await send(page, 'Reply with just: third');
 // (after the turn it is on ends it lingers up to 4 s, so a quick turn still shows it)
 const thinking = await page.waitForFunction(() => document.getElementById('feed').lastElementChild?.matches('.feed-thinking:not(.idle)') && !!document.querySelector('.feed-thinking svg'), null, { timeout: 10000 }).then(() => true, () => false);
 await page.locator('.md.assistant:not(.live)', { hasText: 'third' }).waitFor({ timeout: 15000 });

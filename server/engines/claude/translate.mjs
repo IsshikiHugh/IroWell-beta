@@ -2,11 +2,10 @@
 // The same functions read a live session (./index.mjs), a conversation read again (history), and what an older
 // daemon still running a Claude session relays (../../core/legacy.mjs): so the three can't come out different.
 // Nothing here starts anything or reads a file.
+import { addTokens, tokens } from '../../pricing.mjs';
 import { taskNotification, taskNotifications } from '../../shared.mjs';
+import { clip, some } from '../util.mjs';
 const MAX = 8000; // (of a note's body)
-const clip = (t, n = MAX) => (typeof t === 'string' && t.length > n ? `${t.slice(0, n)}\n… (${t.length - n} more chars)` : t);
-// An object without the keys that say nothing (the contract's shapes have no room for an `undefined`).
-export const some = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== ''));
 
 // ---- what a message says ----
 export const textOf = (content) => (typeof content === 'string' ? content
@@ -24,7 +23,7 @@ export const parseNotifications = (content) => taskNotifications(textOf(content)
 // what a command printed, which the caller reads).
 export function taskNote(m, t, tail) {
   const agent = t.agent ?? /agent/.test(t.type || '');
-  const body = agent ? clip(String(m.summary || '')) : tail;
+  const body = agent ? clip(String(m.summary || ''), MAX) : tail;
   return some({
     source: agent ? 'agent' : 'task', taskId: m.task_id, status: m.status,
     title: t.description || /^\w[\w ]* "([\s\S]*)" \w+/.exec(m.summary || '')?.[1] || firstLine(m.summary),
@@ -40,27 +39,27 @@ export function originNote(origin, turnOrigin, content, taskOf = () => null) {
   const text = textOf(content);
   const o = origin || {};
   if (o.kind === 'human') return null;
-  if (turnOrigin === 'scheduled' || o.subkind === 'scheduled-trigger') return { source: 'wakeup', title: firstLine(text), body: clip(text) };
+  if (turnOrigin === 'scheduled' || o.subkind === 'scheduled-trigger') return { source: 'wakeup', title: firstLine(text), body: clip(text, MAX) };
   const note = parseNotification(content);
   if (note) return note;
   // (older transcripts carry no origin, only the envelope)
   const env = !o.kind && /^Another Claude session sent a message:\s*<[\w-]+ ([^>]*)>\n?([\s\S]*?)<\/[\w-]+>/.exec(text);
   if (env) {
     const body = env[2].trim();
-    return { source: 'session', from: /from-name="([^"]*)"/.exec(env[1])?.[1] || 'Another session', title: firstLine(body), body: clip(body) };
+    return { source: 'session', from: /from-name="([^"]*)"/.exec(env[1])?.[1] || 'Another session', title: firstLine(body), body: clip(body, MAX) };
   }
   if (o.kind === 'peer') {
     const body = o.body ?? text;
     if (o.handback || o.senderTaskId) { // one of this session's subagents
       const report = o.handback ? body.replace(/^\[Subagent hand-back\][\s\S]*?The report follows:\n/, '').replace(/^ {2}/gm, '') : body;
-      return some({ source: 'agent', taskId: o.senderTaskId, status: o.handback ? 'completed' : undefined, title: taskOf(o.senderTaskId)?.description || o.name || 'Subagent', body: clip(report.trim()) });
+      return some({ source: 'agent', taskId: o.senderTaskId, status: o.handback ? 'completed' : undefined, title: taskOf(o.senderTaskId)?.description || o.name || 'Subagent', body: clip(report.trim(), MAX) });
     }
-    return { source: 'session', from: o.name || 'Another session', title: firstLine(body), body: clip(body.trim()) };
+    return { source: 'session', from: o.name || 'Another session', title: firstLine(body), body: clip(body.trim(), MAX) };
   }
-  if (o.kind === 'task-notification' && o.subkind === 'peer-send-message') return { source: 'session', from: 'Another session', title: firstLine(text), body: clip(text) };
-  if (o.kind === 'coordinator') return { source: 'session', from: 'Coordinator', title: firstLine(text), body: clip(text) };
-  if (o.kind === 'channel') return some({ source: 'other', from: o.server, title: firstLine(text), body: clip(text) });
-  if (o.kind && o.kind !== 'unclassified' && text.trim()) return { source: 'other', title: firstLine(text), body: clip(text) };
+  if (o.kind === 'task-notification' && o.subkind === 'peer-send-message') return { source: 'session', from: 'Another session', title: firstLine(text), body: clip(text, MAX) };
+  if (o.kind === 'coordinator') return { source: 'session', from: 'Coordinator', title: firstLine(text), body: clip(text, MAX) };
+  if (o.kind === 'channel') return some({ source: 'other', from: o.server, title: firstLine(text), body: clip(text, MAX) });
+  if (o.kind && o.kind !== 'unclassified' && text.trim()) return { source: 'other', title: firstLine(text), body: clip(text, MAX) };
   return null;
 }
 // What turn a note begins, when it begins one.
@@ -161,15 +160,11 @@ export const askedOnly = (name) => name === 'AskUserQuestion';
 // ---- a turn's end ----
 // The tokens of a result (or of the answers of a turn read again): all the input, the cache's share in it.
 export function tokensOf(u) {
-  const read = u?.cache_read_input_tokens || 0, written = u?.cache_creation_input_tokens || 0, thinking = u?.output_tokens_details?.thinking_tokens || 0;
-  return { input: (u?.input_tokens || 0) + read + written, output: u?.output_tokens || 0, ...(read ? { cached: read } : {}), ...(written ? { written } : {}), ...(thinking ? { thinking } : {}) };
+  const read = u?.cache_read_input_tokens || 0, written = u?.cache_creation_input_tokens || 0;
+  return tokens({ input: (u?.input_tokens || 0) + read + written, output: u?.output_tokens || 0, cached: read, written, thinking: u?.output_tokens_details?.thinking_tokens || 0 });
 }
 // A turn's tokens: the sum of its answers' usage (each answer once).
-export function sumTokens(usages) {
-  const t = usages.map(tokensOf).reduce((a, x) => ({ input: a.input + x.input, output: a.output + x.output, cached: (a.cached || 0) + (x.cached || 0), written: (a.written || 0) + (x.written || 0), thinking: (a.thinking || 0) + (x.thinking || 0) }), { input: 0, output: 0 });
-  for (const k of ['cached', 'written', 'thinking']) if (!t[k]) delete t[k];
-  return t;
-}
+export const sumTokens = (usages) => addTokens(usages.map(tokensOf));
 // How a turn ended, from its result: { how, error? }. `stopped`: IroWell interrupted it.
 export function endOf(m, stopped) {
   if (m.subtype === 'success' && !m.is_error) return { how: 'done' };

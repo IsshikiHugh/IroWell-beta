@@ -37,7 +37,7 @@ process.env.IRO_NO_LOCAL_CODEX ??= '1';
 // for it go in <suite>.fake.mjs beside it (see test/fakeclaude/claude.mjs).
 // (test/run.mjs itself is neither: it hands each suite a clean environment.)
 const SUITE = process.argv[1] || '';
-export const REAL = /[/\\]test[/\\](real[/\\]|remote\.mjs$)/.test(SUITE) || process.env.IRO_REAL_CLAUDE === '1';
+const REAL = /[/\\]test[/\\](real[/\\]|remote\.mjs$)/.test(SUITE) || process.env.IRO_REAL_CLAUDE === '1';
 if (/[/\\]test[/\\]run\.mjs$/.test(SUITE)) {
   // nothing: the runner starts no client
 } else if (REAL) {
@@ -129,7 +129,8 @@ process.on('unhandledRejection', crash);
 export const pageUrl = (port, dir = process.env.IRO_DIR) => `http://127.0.0.1:${port}/?t=${fs.readFileSync(path.join(dir, 'client-token'), 'utf8').trim()}`;
 
 // The HTTP side of a client.mjs on `port`: its page's token, raw requests ({ status, body, headers }), and
-// commands (`cmd` resolves to the parsed { data } / { error } reply).
+// commands (`cmd` resolves to the parsed { data } / { error } reply, or { status } for a refusal (403, 400) that has none;
+// `must`: to the data of one that must succeed).
 export async function clientApi(port, dir = process.env.IRO_DIR) {
   const req = (method, p, { headers = {}, body, host } = {}) => new Promise((res, rej) => {
     const r = http.request({ host: '127.0.0.1', port, path: p, method, headers: host ? { ...headers, host } : headers }, (x) => {
@@ -146,9 +147,12 @@ export async function clientApi(port, dir = process.env.IRO_DIR) {
       token = (await req('GET', `/?t=${t}`)).body.match(/name="token" content="([0-9a-f]+)"/)[1];
     } catch { await wait(200); }
   }
-  const cmd = (body) => req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify(body) }).then((r) => JSON.parse(r.body));
-  return { token, req, cmd };
+  const cmd = (body) => req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify(body) })
+    .then((r) => (r.status === 200 ? JSON.parse(r.body) : { status: r.status }));
+  return { token, req, cmd, must: musts(cmd) };
 }
+// A command (sent by `ask`) that must succeed: its data; its error, or a refusal, thrown.
+const musts = (ask) => async (body) => { const r = await ask(body); if (r.error || r.status) throw new Error(`${body.type}: ${r.error || r.status}`); return r.data; };
 
 // Where screenshots and scratch project folders go (the runner sets one per run).
 // (a suite run by itself: one folder for the whole run)
@@ -306,10 +310,10 @@ export async function newContext(browser, opts = {}) {
   return ctx;
 }
 
-// A browser with a page open on the client on `port`, once its connection is up (`connTimeout`). Errors
-// on the page go into `pageErrors`; those and the console's errors into `errors`. `dialog`: how its
-// dialogs are answered (answerDialogs).
-export async function openPage(port, { viewport = { width: 1400, height: 900 }, dialog = 'accept', clipboard = false, connTimeout = 10000 } = {}) {
+// A browser with a page open on the client on `port`, once its connection is up (`connTimeout`; `goto: false`: the
+// page not opened yet). Errors on the page go into `pageErrors`; those and the console's errors into `errors`, and so
+// does a native confirm or alert: the page draws its own dialogs (ui/dialog.js). `dialog`: how those are answered (answerDialogs).
+export async function openPage(port, { viewport = { width: 1400, height: 900 }, dialog = 'accept', clipboard = false, connTimeout = 10000, goto = true } = {}) {
   const { chromium } = await import('playwright-core');
   const browser = await chromium.launch({ executablePath: browserPath() });
   const ctx = await newContext(browser, { locale: 'en-US', viewport, ...(clipboard ? { permissions: ['clipboard-read', 'clipboard-write'] } : {}) });
@@ -317,9 +321,11 @@ export async function openPage(port, { viewport = { width: 1400, height: 900 }, 
   const errors = [], pageErrors = [];
   page.on('pageerror', (e) => { errors.push(e.message); pageErrors.push(e.message); });
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('dialog', (d) => { errors.push(`native dialog: ${d.message()}`); pageErrors.push(`native dialog: ${d.message()}`); d.dismiss().catch(() => {}); });
   await answerDialogs(page, dialog);
   // What the page showed when a check failed (no screenshots otherwise).
   onFail((n) => page.screenshot({ path: path.join(outDir(), `fail-${path.basename(SUITE, '.mjs')}-${n}.png`) }).catch(() => {}));
+  if (!goto) return { browser, page, errors, pageErrors };
   await page.goto(`http://127.0.0.1:${port}/?t=${(await clientApi(port)).token}`); // (the link the client prints; the cookie then has it)
   await page.locator('#conn .dot.up').waitFor({ timeout: connTimeout });
   return { browser, page, errors, pageErrors };
@@ -353,12 +359,17 @@ export function waitResults(page, n, { timeout = 180000, approve = true, results
   return approve ? untilAllowing(page, done, timeout, what) : until(done, timeout, what);
 }
 
+// Sends `text` from the input, as typed: filled in, then Enter.
+export async function send(page, text) {
+  await page.fill('#input', text);
+  await page.press('#input', 'Enter');
+}
+
 // Sends `text` from the input and waits for its turn's result: one result line more than before
 // (the options of waitResults).
 export async function turn(page, text, opts = {}) {
   const before = await page.locator(opts.results || TURN_RESULTS).count();
-  await page.fill('#input', text);
-  await page.press('#input', 'Enter');
+  await send(page, text);
   return waitResults(page, before + 1, opts);
 }
 
@@ -380,6 +391,13 @@ export function eventStream(port, token, cmd) {
   st.asks = (sid) => (sid ? st.of(sid) : st.events).filter((e) => e.kind === 'ev' && !e.past && e.ev.type === 'ask');
   st.settled = (sid) => (sid ? st.of(sid) : st.events).filter((e) => e.kind === 'ev' && !e.past && e.ev.type === 'ask.done');
   st.tools = (sid, pick = () => true) => evs(sid, (ev) => ev.type === 'item' && ev.kind === 'tool' && pick(ev));
+  // A session's errors (their text), and what waits in its queue now.
+  st.errors = (sid) => st.of(sid).filter((e) => e.kind === 'error').map((e) => e.text);
+  st.queue = (sid) => st.of(sid).filter((e) => e.kind === 'queue').at(-1)?.items || [];
+  // The messages: sent here, or read from the conversation it was opened from ({ text, turn }); the turn that answers
+  // one (going back is by turn).
+  st.userTexts = (sid) => st.of(sid).filter((e) => e.kind === 'user_text' || (e.kind === 'ev' && e.ev.type === 'item' && e.ev.kind === 'user')).map((e) => (e.kind === 'ev' ? { seq: e.seq, text: e.ev.text, turn: e.ev.turn } : e));
+  st.turnOf = (sid, u) => u?.turn || st.of(sid).find((e) => e.kind === 'ev' && e.ev.type === 'turn.start' && e.of === u?.uuid)?.ev.turn;
   st.ask = async (sid, text) => {
     const n = st.results(sid).length;
     await cmd({ type: 'send', sid, text });
@@ -412,25 +430,34 @@ export function transcript(id) {
   return '';
 }
 
+// A connection to a daemon's socket `sock`, in the daemon's line protocol: each message it sends, parsed, goes to `on`.
+function daemonSocket(sock, on) {
+  const conn = net.connect(sock);
+  let buf = '';
+  conn.setEncoding('utf8');
+  conn.on('data', (d) => {
+    buf += d;
+    for (let i; (i = buf.indexOf('\n')) >= 0;) {
+      let m;
+      try { m = JSON.parse(buf.slice(0, i)); } catch {}
+      buf = buf.slice(i + 1);
+      if (m) on(m);
+    }
+  });
+  return conn;
+}
+
 // One command straight to the daemon of state dir `dir`, on its socket (as client.mjs sends its own):
 // its reply with the daemon's `hello`, or null if none comes within `ms`. `reach`: said first, as a client says how
 // it reaches the daemon (e.g. { asks: true }: a client of now, which a daemon gives slackConfigSet to).
 export function daemonAsk(dir, cmd, ms = 8000, reach = null) {
   return new Promise((resolve) => {
-    const sock = net.connect(path.join(dir, 'daemon.sock'));
-    let buf = '', hello = null;
+    let hello = null;
     const end = (v) => { clearTimeout(timer); sock.destroy(); resolve(v); };
     const timer = setTimeout(() => end(null), ms);
-    sock.setEncoding('utf8');
-    sock.on('data', (d) => {
-      buf += d;
-      for (let i; (i = buf.indexOf('\n')) >= 0;) {
-        let m;
-        try { m = JSON.parse(buf.slice(0, i)); } catch {}
-        buf = buf.slice(i + 1);
-        if (m?.type === 'hello') { hello = m; sock.write((reach ? JSON.stringify({ type: 'reach', ...reach }) + '\n' : '') + JSON.stringify({ ...cmd, id: 1 }) + '\n'); }
-        else if (m?.type === 'reply' && m.id === 1) end({ hello, ...m });
-      }
+    const sock = daemonSocket(path.join(dir, 'daemon.sock'), (m) => {
+      if (m.type === 'hello') { hello = m; sock.write((reach ? JSON.stringify({ type: 'reach', ...reach }) + '\n' : '') + JSON.stringify({ ...cmd, id: 1 }) + '\n'); }
+      else if (m.type === 'reply' && m.id === 1) end({ hello, ...m });
     });
     sock.on('error', () => end(null));
   });
@@ -468,16 +495,17 @@ export function workDir(name, files = {}) {
 // Whether `locator` shows up within `ms` (no failure if not: the check that follows says what was wanted).
 export const seen = (locator, ms = 5000) => locator.waitFor({ timeout: ms }).then(() => true, () => false);
 
-// Polls `fn` until it returns something truthy (then that), failing with `what` and the last value seen once
-// `ms` pass. In place of a waitFor(…).catch(() => {}) followed by a check of the same thing: a stall then
-// says what it was waiting for instead of costing its timeout in silence.
-export async function expectSoon(fn, what, ms = 10000) {
+// Polls `fn` until it returns something truthy, or something `ok(value)` holds for (then that), failing with `what` and
+// the last value seen (or what it threw) once `ms` pass. In place of a waitFor(…).catch(() => {}) followed by a check of
+// the same thing: a stall then says what it was waiting for instead of costing its timeout in silence.
+export async function expectSoon(fn, what, ms = 10000, ok = (v) => v) {
   const end = Date.now() + ms;
-  let v;
+  let v, err, good;
   for (;;) {
-    try { v = await fn(); } catch (e) { v = undefined; }
-    if (v) { check(true, what); return v; }
-    if (Date.now() > end) { check(false, `${what} (got ${JSON.stringify(v)?.slice(0, 200)})`); return v; }
+    try { v = await fn(); err = null; } catch (e) { v = undefined; err = e; }
+    try { good = !!ok(v); } catch { good = false; }
+    if (good) { check(true, what); return v; }
+    if (Date.now() > end) { check(false, `${what} (got ${err ? String(err?.message ?? err).split('\n')[0] : JSON.stringify(v)?.slice(0, 400)})`); return v; }
     await wait(100);
   }
 }
@@ -540,7 +568,8 @@ export async function logNow(port, token) {
 }
 
 // A daemon of its own in a fresh temp state dir (`env` added to the test's; no idle exit unless set), talked to on
-// its socket once that is up: { dir, proc, evs (its events), ask(cmd) → its reply, close() (stops it, removes dir) }.
+// its socket once that is up: { dir, proc, evs (its events), ask(cmd) → its reply, must(cmd) → the data of one that must
+// succeed, close() (stops it, removes dir) }.
 export async function tempDaemon(env = {}, prefix = 'iro-d-', seed = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   seed?.(dir);
@@ -548,21 +577,13 @@ export async function tempDaemon(env = {}, prefix = 'iro-d-', seed = null) {
   const proc = spawn(process.execPath, [path.join(REPO, 'server', 'daemon.mjs')], { cwd: dir, stdio: 'ignore', env: cleanEnv({ IRO_DIR: dir, IRO_IDLE_HOURS: '0', ...env }) });
   const exited = new Promise((r) => proc.once('exit', r));
   await until(() => fs.existsSync(sock), 10000, `the socket of the daemon in ${dir}`);
-  const conn = net.connect(sock);
-  conn.setEncoding('utf8');
-  conn.on('error', () => {});
   const evs = [], waits = new Map();
-  let next = 1, buf = '';
-  conn.on('data', (d) => {
-    buf += d;
-    for (let i; (i = buf.indexOf('\n')) >= 0;) {
-      let m;
-      try { m = JSON.parse(buf.slice(0, i)); } catch {}
-      buf = buf.slice(i + 1);
-      if (m?.type === 'event') evs.push(m);
-      else if (m?.type === 'reply') { waits.get(m.id)?.(m); waits.delete(m.id); }
-    }
+  let next = 1;
+  const conn = daemonSocket(sock, (m) => {
+    if (m.type === 'event') evs.push(m);
+    else if (m.type === 'reply') { waits.get(m.id)?.(m); waits.delete(m.id); }
   });
+  conn.on('error', () => {});
   const ask = (cmd) => new Promise((resolve) => { const id = next++; waits.set(id, resolve); conn.write(JSON.stringify({ ...cmd, id }) + '\n'); });
   await ask({ type: 'sync', since: 0 });
   const close = async () => {
@@ -571,7 +592,7 @@ export async function tempDaemon(env = {}, prefix = 'iro-d-', seed = null) {
     await exited;
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   };
-  return { dir, proc, evs, ask, close };
+  return { dir, proc, evs, ask, must: musts(ask), close };
 }
 
 // A stand-in ssh host for `--host <name>` (test/fakebin/ssh runs its commands on this machine, as sshd would):
@@ -597,6 +618,17 @@ export async function endSuite({ browser, client, errors }) {
   client?.kill('SIGTERM');
   return finish();
 }
+// Codex for this suite's daemons: the stand-in for its app-server (test/fixtures/codex-app-server.mjs), with its threads
+// and its log of what it was asked (wire.jsonl) in <work>/native, its home in <work>/codex-home (`env`: more for the
+// environment). { work, state, wire() (the log's rows), dispatched(text) (how many turns began with `text`) }
+export function codexFixture(work, env = {}) {
+  const state = path.join(work, 'native');
+  fs.mkdirSync(state, { recursive: true });
+  Object.assign(process.env, { IRO_TEST_CODEX_BIN: path.join(REPO, 'test/fixtures/codex-app-server.mjs'), IRO_TEST_CODEX_STATE: state, CODEX_HOME: path.join(work, 'codex-home'), ...env });
+  const wire = () => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { work, state, wire, dispatched: (text) => wire().filter((x) => x.method === 'turn/start' && x.params.input[0].text === text).length };
+}
+
 // A request of IroWell's guess at the next message (the core's, by an engine's helper agent): a fixture's log of what
 // it was asked holds them besides the session's own.
 export const isGuess = (x) => !!x.params?.ephemeral || /^This is the end of a session/.test(x.params?.input?.[0]?.text || x.params?.prompt || '');

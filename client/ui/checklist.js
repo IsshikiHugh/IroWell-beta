@@ -1,7 +1,8 @@
 // A session's list of items you tick, reword, drag and remove: the core of the progress list (ui/progress.js)
 // and of the to-do list (ui/todo.js). It keeps each session's items as the server last sent them, draws the
 // open session's, and sends your changes.
-import { h, imeKey } from './render.js';
+import { h, button, imeKey, onEnter } from './render.js';
+import { dragTo } from './layer.js';
 
 
 // `call`: the page's command to the server. `sessionId()`: the open session's own id, its engine's (none for a
@@ -64,55 +65,35 @@ export function createChecklist({ call, sessionId, rows, add, read, write, drawn
   }
 
   function rowOf(it, items) {
-    const row = h('div', `pg-item ${it.state}`);
-    row.dataset.id = it.id;
-    row.draggable = !!it.id; // (a move names the item by its id: one just added has none until the server answers)
+    const row = h('div', `pg-item ${it.state}`, null, { dataset: { id: it.id }, draggable: !!it.id }); // (a move names the item by its id: one just added has none until the server answers)
     // a box ticked once it is done (one being done, Claude's `doing`, shows by its bold text)
-    const mark = h('input', 'box pg-state');
-    mark.type = 'checkbox';
-    mark.checked = it.state === 'done';
-    mark.setAttribute('aria-label', 'Done');
-    mark.onchange = () => { const to = mark.checked ? 'done' : 'todo'; edit({ op: 'state', ids: [it.id], state: to }, () => { it.state = to; }); };
+    const mark = h('input', 'box pg-state', null, { type: 'checkbox', checked: it.state === 'done', 'aria-label': 'Done',
+      onchange: () => { const to = mark.checked ? 'done' : 'todo'; edit({ op: 'state', ids: [it.id], state: to }, () => { it.state = to; }); } });
     const text = h('span', 'pg-text', it.text);
     text.onclick = (ev) => reword(row, text, it, ev);
-    const x = h('button', 'pg-x', '✕');
-    x.type = 'button';
-    x.title = 'Remove';
     // (by id, as for a drag: the list may have come again from the server; with the item gone, nothing to take out)
-    x.onclick = () => edit({ op: 'remove', ids: [it.id] }, (all) => { const at = all.findIndex((i) => i.id === it.id); if (at >= 0) all.splice(at, 1); });
+    const x = button('✕', () => edit({ op: 'remove', ids: [it.id] }, (all) => { const at = all.findIndex((i) => i.id === it.id); if (at >= 0) all.splice(at, 1); }), { cls: 'pg-x', title: 'Remove' });
     row.append(mark, text, x);
 
     // Dragged onto another item's upper half it goes above that one, onto its lower half below.
-    const lower = (ev) => { const r = row.getBoundingClientRect(); return ev.clientY > r.top + r.height / 2; };
-    const unmark = () => { for (const el of rows.querySelectorAll('.drop-above, .drop-below')) el.classList.remove('drop-above', 'drop-below'); };
-    row.ondragstart = (ev) => {
-      drag = it.id; held = true;
-      ev.dataTransfer.effectAllowed = 'move';
-      ev.dataTransfer.setData('text/plain', it.text);
-      row.classList.add('dragging');
-    };
-    row.ondragend = () => { drag = null; held = false; draw(); };
-    row.ondragover = (ev) => {
-      if (drag == null) return;
-      ev.preventDefault();
-      unmark();
-      if (drag !== it.id) row.classList.add(lower(ev) ? 'drop-below' : 'drop-above');
-    };
-    row.ondrop = (ev) => {
-      ev.preventDefault();
-      if (drag == null || drag === it.id) return;
-      const others = items.filter((i) => i.id !== drag), k = others.indexOf(it);
-      const after = lower(ev) ? it.id : others[k - 1]?.id ?? 0;
-      const moving = drag, from = items.findIndex((i) => i.id === moving);
-      if ((items[from - 1]?.id ?? 0) === after) return;
-      // (by id: the list may have come again from the server during the drag; with either item gone, it waits for the server's answer)
-      edit({ op: 'move', item: moving, after }, (all) => {
-        const at = all.findIndex((i) => i.id === moving);
-        if (at < 0 || (after && !all.some((i) => i.id === after))) return;
-        const [moved] = all.splice(at, 1);
-        all.splice(after ? all.findIndex((i) => i.id === after) + 1 : 0, 0, moved);
-      });
-    };
+    dragTo(row, { root: rows, keep: true, accepts: () => drag != null,
+      start: () => { drag = it.id; held = true; return ['text/plain', it.text]; },
+      end: () => { drag = null; held = false; draw(); },
+      mark: (lower) => (drag !== it.id ? (lower ? 'drop-below' : 'drop-above') : ''),
+      drop: (lower) => {
+        if (drag === it.id) return;
+        const others = items.filter((i) => i.id !== drag), k = others.indexOf(it);
+        const after = lower ? it.id : others[k - 1]?.id ?? 0;
+        const moving = drag, from = items.findIndex((i) => i.id === moving);
+        if ((items[from - 1]?.id ?? 0) === after) return;
+        // (by id: the list may have come again from the server during the drag; with either item gone, it waits for the server's answer)
+        edit({ op: 'move', item: moving, after }, (all) => {
+          const at = all.findIndex((i) => i.id === moving);
+          if (at < 0 || (after && !all.some((i) => i.id === after))) return;
+          const [moved] = all.splice(at, 1);
+          all.splice(after ? all.findIndex((i) => i.id === after) + 1 : 0, 0, moved);
+        });
+      } });
     return row;
   }
 
@@ -122,14 +103,12 @@ export function createChecklist({ call, sessionId, rows, add, read, write, drawn
     drawn(items, held);
   }
 
-  add.onkeydown = (ev) => {
-    if (ev.key !== 'Enter' || imeKey(ev)) return;
-    ev.preventDefault();
+  add.onkeydown = onEnter(() => {
     const text = add.value.trim();
     if (!text) return;
     add.value = '';
     edit({ op: 'add', texts: [text] }, (all) => { all.push({ id: 0, text, state: 'todo' }); }); // (its id comes with the server's answer)
-  };
+  });
 
   return {
     edit,

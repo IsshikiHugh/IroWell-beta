@@ -1,6 +1,5 @@
 // Panels for /usage and /context, drawn from the SDK's structured data instead of terminal text.
-import { h, fmtK, timeUntil, windowName, windowNow, limitLevel } from './render.js';
-const pct = (x) => `${Math.round(x)}%`;
+import { h, bar, pct, fmtK, timeUntil, windowName, windowNow, limitLevel } from './render.js';
 
 function resetsIn(iso) {
   if (!iso) return '';
@@ -15,11 +14,7 @@ function meter(value, { label, sub, level }) {
   const row = h('div', 'meter-row');
   const top = h('div', 'meter-top');
   top.append(h('span', 'meter-label', label), h('span', 'meter-value', value == null ? '—' : pct(value)));
-  const bar = h('div', 'meter');
-  const fill = h('div', 'meter-fill' + (level ? ` ${level}` : ''));
-  fill.style.width = `${Math.min(100, Math.max(0, value || 0))}%`;
-  bar.append(fill);
-  row.append(top, bar);
+  row.append(top, bar(Math.min(100, Math.max(0, value || 0)), { cls: 'meter', level }));
   if (sub) row.append(h('div', 'meter-sub', sub));
   return row;
 }
@@ -83,20 +78,18 @@ export function contextPanel(c) {
   const root = h('div', 'panel');
   root.append(h('div', 'ctx-total', `${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens used · ${pct(c.percentage)}`), h('div', 'muted', c.model));
 
-  const shown = c.categories.filter((k) => !k.isDeferred && k.kind !== 'deferred');
   const bar = h('div', 'ctx-bar');
-  for (const k of shown) {
+  for (const k of c.categories) {
     if (!k.tokens) continue;
-    const seg = h('div', 'ctx-seg ' + k.kind);
+    const seg = h('div', 'ctx-seg ' + k.kind, null, { title: `${k.name}: ${fmtK(k.tokens)}` });
     seg.style.width = `${(k.tokens / c.maxTokens) * 100}%`;
     seg.style.background = k.kind === 'free' ? 'transparent' : colorOf(k.color);
-    seg.title = `${k.name}: ${fmtK(k.tokens)}`;
     bar.append(seg);
   }
   root.append(bar);
 
   const legend = h('div', 'ctx-legend');
-  for (const k of shown) {
+  for (const k of c.categories) {
     const it = h('div', 'ctx-leg');
     const sw = h('span', 'swatch ' + k.kind);
     sw.style.background = k.kind === 'free' ? 'transparent' : colorOf(k.color);
@@ -106,47 +99,17 @@ export function contextPanel(c) {
   root.append(legend);
 
   // The window as a grid of squares, made from the parts.
-  const rows = gridOf(shown, c.maxTokens);
+  const rows = gridOf(c.categories, c.maxTokens);
   if (rows.length) {
     const grid = h('div', 'ctx-grid');
     grid.style.gridTemplateColumns = `repeat(${rows[0].length}, 1fr)`;
     for (const row of rows) for (const sq of row) {
-      const d = h('div', 'sq' + (sq.isFilled ? ' filled' : ''));
+      const d = h('div', 'sq' + (sq.isFilled ? ' filled' : ''), null, { title: `${sq.categoryName}: ${fmtK(sq.tokens)}` });
       if (sq.isFilled) { d.style.background = colorOf(sq.color); d.style.opacity = String(0.35 + 0.65 * (sq.squareFullness ?? 1)); }
-      d.title = `${sq.categoryName}: ${fmtK(sq.tokens)}`;
       grid.append(d);
     }
     root.append(grid);
   }
 
-  const deferred = c.categories.filter((k) => k.isDeferred || k.kind === 'deferred');
-  if (deferred.length) root.append(h('div', 'muted small', `Loaded on demand, not in context now: ${deferred.map((k) => `${k.name} ${fmtK(k.tokens)}`).join(' · ')}`));
-
-  const details = (title, rows, cols) => {
-    if (!rows?.length) return;
-    const d = h('details', 'panel-more');
-    d.append(h('summary', null, `${title} (${rows.length})`));
-    const t = h('table', 'help');
-    for (const r of rows) {
-      const tr = h('tr');
-      cols.forEach((col, i) => tr.append(h('td', i === 0 ? 'mono' : null, col(r))));
-      t.append(tr);
-    }
-    d.append(t);
-    root.append(d);
-  };
-  const byTokens = (a, b) => b.tokens - a.tokens;
-  details('Memory files', c.memoryFiles, [(r) => r.path, (r) => r.type, (r) => fmtK(r.tokens)]);
-  details('Skills', c.skills?.skillFrontmatter?.slice().sort(byTokens), [(r) => r.name, (r) => r.source, (r) => fmtK(r.tokens)]);
-  const servers = new Map();
-  for (const t of c.mcpTools || []) {
-    const s = servers.get(t.serverName) || { name: t.serverName, tools: 0, loaded: 0, tokens: 0 };
-    s.tools++; s.tokens += t.tokens; if (t.isLoaded) s.loaded++;
-    servers.set(t.serverName, s);
-  }
-  details('MCP servers', [...servers.values()].sort(byTokens), [(r) => r.name, (r) => `${r.tools} tools, ${r.loaded} loaded`, (r) => fmtK(r.tokens)]);
-  details('Agents', c.agents?.slice().sort(byTokens), [(r) => r.agentType, (r) => r.source, (r) => fmtK(r.tokens)]);
-  details('System prompt', c.systemPromptSections?.slice().sort(byTokens), [(r) => r.name, () => '', (r) => fmtK(r.tokens)]);
-  details('System tools', c.systemTools?.slice().sort(byTokens), [(r) => r.name, () => '', (r) => fmtK(r.tokens)]);
   return root;
 }

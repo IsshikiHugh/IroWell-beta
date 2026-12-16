@@ -13,7 +13,6 @@ export function transcriptIndex() {
   for (const f of transcriptFiles(PROJECTS)) index.set(path.basename(f, '.jsonl'), f);
   return index;
 }
-export { readRange };
 
 // cwd and entrypoint from the head of a transcript (listSessions() sometimes leaves cwd out).
 // entrypoint: "cli" = terminal, "sdk-ts" = IroWell (and other TypeScript SDK apps), "sdk-cli" = `claude -p` runs.
@@ -43,7 +42,6 @@ export function transcriptMeta(file) {
   metaCache.set(file, { mtime: st.mtimeMs, meta, done });
   return meta;
 }
-export const transcriptCwd = (id) => transcriptMeta(transcriptIndex().get(id)).cwd || null;
 
 // What getSessionMessages() leaves out of a transcript's entries (uuid -> { t, origin, turnOrigin }): when each was
 // written, and who a user entry came from (the user, a background task, another session, a schedule). A schedule's
@@ -92,30 +90,5 @@ export function transcriptEntry(file, uuid) {
     const size = fs.statSync(file).size, n = Math.min(size, 1 << 20);
     const l = readRange(file, size - n, n).toString('utf8').split('\n').reverse().find((x) => x.includes(`"uuid":"${uuid}"`) && x.includes('"type":"user"'));
     return l ? JSON.parse(l) : null;
-  } catch { return null; }
-}
-// The newest answer in a session's transcript, read from its end: { t: when, tokens: the context it left }, or null
-// when there is none since the conversation was last compacted. `at`: the conversation ends at this assistant message
-// (a rewind, a branch): the context is that one's.
-export function lastAnswer(id, at) {
-  try {
-    const file = transcriptIndex().get(id), size = fs.statSync(file).size;
-    for (let n = 256 << 10; ; n *= 4) {
-      const len = Math.min(n, size), lines = readRange(file, size - len, len).toString('utf8').split('\n');
-      if (len < size) lines.shift(); // (cut at its start)
-      let t = 0;
-      for (const l of lines.reverse()) {
-        if (!at && l.includes('"subtype":"compact_boundary"')) return null;
-        if (!l.includes('"type":"assistant"') || !l.includes('"usage"')) continue;
-        let m;
-        try { m = JSON.parse(l); } catch { continue; }
-        const u = m.message?.usage;
-        if (m.type !== 'assistant' || m.isSidechain || !u || m.message.model === '<synthetic>') continue;
-        t ||= Date.parse(m.timestamp) || 0;
-        if (at && m.uuid !== at) continue;
-        return { t, tokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) };
-      }
-      if (len === size) return null;
-    }
   } catch { return null; }
 }

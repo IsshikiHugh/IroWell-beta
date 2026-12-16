@@ -2,8 +2,9 @@
 // each one's widget shows (on every server, on the ones picked, or nowhere) and the order of the widgets
 // (the list's: drag a plugin to move it). The local client keeps both (client/main.mjs, "plugins"); a change
 // is saved as it is made, and the widgets are drawn again. A plugin's files can be looked at, not edited.
-import { h, highlight, langOf } from './render.js';
-import { fullPage, askFor } from './page.js';
+import { h } from './render.js';
+import { listPage, listItem, choiceCards, fileButtons, askFor } from './page.js';
+import { dragTo } from './layer.js';
 
 const WHERE = [
   ['all', 'Every server', 'Its widget shows whichever server a tab is on'],
@@ -18,16 +19,13 @@ const tagOf = (p) => (p.error ? 'error' : p.where === 'off' ? 'off' : Array.isAr
 export function createPluginsPage(ctx) {
   let data = null; // { plugins: [...], servers: [{ id, host, detail }] }
   let sel = null; // the plugin shown
-  const page = fullPage({
-    id: 'pluginsView', mode: 'plugins-mode', title: 'Plugins', save: () => {},
-    sub: 'What plugins add to this page: plugins/ in this client\'s checkout. Their widgets sit above the Usage card, in the order of this list.',
-    build: () => {
-      const wrap = h('div', 'sk-wrap');
-      wrap.append(h('nav', 'sk-list'), h('div', 'sk-edit'));
-      return [wrap];
-    },
-  });
   let view = null;
+  const page = listPage({
+    id: 'pluginsView', mode: 'plugins-mode', title: 'Plugins', save: () => {}, load, draw,
+    sub: 'What plugins add to this page: plugins/ in this client\'s checkout. Their widgets sit above the Usage card, in the order of this list.',
+    opened: (v) => { view = v; },
+    failed: () => { data = null; },
+  });
   const plugin = () => data?.plugins.find((p) => p.name === sel);
 
   async function load() {
@@ -59,32 +57,20 @@ export function createPluginsPage(ctx) {
   function drawList() {
     const nav = view.querySelector('.sk-list');
     nav.replaceChildren(h('div', 'sk-head', 'Plugins'), ...data.plugins.map((p) => {
-      const b = h('button', 'sk-item' + (p.name === sel ? ' on' : ''));
-      b.type = 'button';
-      b.title = p.description || p.title;
       const tag = tagOf(p);
-      b.append(h('span', 'sk-name', p.name), h('span', `sk-tag ${tag === 'off' || tag === 'error' ? tag : ''}`, tag));
-      b.onclick = () => { sel = p.name; draw(); };
+      const b = listItem(p.name, { tag, tagCls: tag === 'off' || tag === 'error' ? tag : '', cls: p.name === sel ? ' on' : '', title: p.description || p.title, pick: () => { sel = p.name; draw(); } });
       // Dragged onto another plugin's upper half it goes above that one, onto its lower half below.
       b.draggable = true;
-      const lower = (ev) => { const r = b.getBoundingClientRect(); return ev.clientY > r.top + r.height / 2; };
-      const unmark = () => { for (const el of nav.querySelectorAll('.drop-above, .drop-below')) el.classList.remove('drop-above', 'drop-below'); };
-      b.ondragstart = (ev) => { drag = p.name; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', p.name); b.classList.add('dragging'); };
-      b.ondragend = () => { drag = null; b.classList.remove('dragging'); unmark(); };
-      b.ondragover = (ev) => {
-        if (drag == null) return;
-        ev.preventDefault();
-        unmark();
-        if (drag !== p.name) b.classList.add(lower(ev) ? 'drop-below' : 'drop-above');
-      };
-      b.ondrop = (ev) => {
-        ev.preventDefault();
-        unmark();
-        if (drag == null || drag === p.name) return;
-        const names = data.plugins.map((x) => x.name).filter((n) => n !== drag);
-        names.splice(names.indexOf(p.name) + (lower(ev) ? 1 : 0), 0, drag);
-        if (names.join() !== data.plugins.map((x) => x.name).join()) move(names);
-      };
+      dragTo(b, { root: nav, keep: true, accepts: () => drag != null,
+        start: () => { drag = p.name; return ['text/plain', p.name]; },
+        end: () => { drag = null; },
+        mark: (lower) => (drag !== p.name ? (lower ? 'drop-below' : 'drop-above') : ''),
+        drop: (lower) => {
+          if (drag === p.name) return;
+          const names = data.plugins.map((x) => x.name).filter((n) => n !== drag);
+          names.splice(names.indexOf(p.name) + (lower ? 1 : 0), 0, drag);
+          if (names.join() !== data.plugins.map((x) => x.name).join()) move(names);
+        } });
       return b;
     }));
     if (!data.plugins.length) nav.append(h('div', 'sk-note', 'None yet: a plugin is a folder in plugins/ with plugin.json and ui.js.'));
@@ -98,19 +84,8 @@ export function createPluginsPage(ctx) {
     if (p.error) parts.push(h('div', 'pl-error', p.error));
     if (p.description) parts.push(h('div', 'pl-desc', p.description));
     const kind = kindOf(p.where);
-    const modes = h('div', 'sk-modes');
-    for (const [k, label, hint] of WHERE) {
-      const l = h('label', 'sk-mode' + (kind === k ? ' on' : ''));
-      const r = h('input');
-      r.type = 'radio';
-      r.name = 'pl-where';
-      r.checked = kind === k;
-      // Some servers starts from the tab's own, when nothing was ticked before
-      r.onchange = () => set(k === 'some' ? (Array.isArray(p.where) ? p.where : [data.current].filter(Boolean)) : k);
-      l.append(r, h('b', null, label), h('span', null, hint));
-      modes.append(l);
-    }
-    parts.push(h('div', 'sk-label', 'Where it shows'), modes);
+    // (Some servers starts from the tab's own, when nothing was ticked before)
+    parts.push(h('div', 'sk-label', 'Where it shows'), choiceCards('pl-where', WHERE, kind, (k) => set(k === 'some' ? (Array.isArray(p.where) ? p.where : [data.current].filter(Boolean)) : k)));
     if (kind === 'some') {
       const ticked = new Set(p.where);
       // the servers the page knows, and any ticked one it no longer lists
@@ -118,10 +93,7 @@ export function createPluginsPage(ctx) {
       const list = h('div', 'pl-servers');
       for (const s of servers) {
         const l = h('label', 'hall');
-        const box = h('input');
-        box.type = 'checkbox';
-        box.checked = ticked.has(s.id);
-        box.onchange = () => set(box.checked ? [...p.where, s.id] : p.where.filter((id) => id !== s.id));
+        const box = h('input', null, null, { type: 'checkbox', checked: ticked.has(s.id), onchange: () => set(box.checked ? [...p.where, s.id] : p.where.filter((id) => id !== s.id)) });
         l.append(box, h('span', null, s.id === 'local' ? 'This machine' : s.host));
         if (s.detail && s.id !== 'local') l.append(h('span', 'pl-detail', s.detail));
         list.append(l);
@@ -129,22 +101,8 @@ export function createPluginsPage(ctx) {
       parts.push(list);
     }
     if (p.files?.length) {
-      const files = h('div', 'sk-files');
-      for (const name of p.files) {
-        const b = h('button', null, name);
-        b.type = 'button';
-        b.title = 'Look at it (the page doesn\'t edit a plugin\'s files)';
-        b.onclick = async () => {
-          const text = await ctx.call('pluginFile', { name: p.name, file: name });
-          if (text == null) return;
-          const body = ctx.openModal(`plugins/${p.name}/${name}`);
-          const pre = h('pre', 'sk-file');
-          pre.innerHTML = `<code class="hljs">${highlight(text, langOf(name))}</code>`;
-          body.append(pre);
-        };
-        files.append(b);
-      }
-      parts.push(h('div', 'sk-label', 'Files'), files);
+      parts.push(h('div', 'sk-label', 'Files'), fileButtons(p.files, { dir: `plugins/${p.name}`, title: 'Look at it (the page doesn\'t edit a plugin\'s files)',
+        read: (file) => ctx.call('pluginFile', { name: p.name, file }), openModal: ctx.openModal }));
     }
     ed.replaceChildren(...parts);
   }
@@ -154,17 +112,5 @@ export function createPluginsPage(ctx) {
     drawDetail();
   }
 
-  async function show() {
-    view = page.show();
-    const error = await load();
-    if (view.hidden) return;
-    if (error) {
-      view.querySelector('.sk-wrap').replaceChildren(h('div', 'sk-error', error));
-      data = null;
-      return;
-    }
-    if (!view.querySelector('.sk-list')) view.querySelector('.sk-wrap').replaceChildren(h('nav', 'sk-list'), h('div', 'sk-edit'));
-    draw();
-  }
-  return { show, hide: page.hide };
+  return { show: page.show, hide: page.hide };
 }
