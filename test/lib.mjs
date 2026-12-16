@@ -6,6 +6,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
+import claudeDeclared from '../server/engines/claude/support.mjs';
+import codexDeclared from '../server/engines/codex/support.mjs';
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const CLIENT = path.join(REPO, 'client', 'client.mjs');
@@ -170,12 +172,13 @@ export function browserPath() {
   return undefined; // let Playwright look for its own
 }
 
-// Environment for a Claude session started from a test (drop the variables of an outer Claude Code session, and
-// what an outer IroWell's daemon was told as it took over or gives its sessions: they inherit it. IRO_ROOT, say, would
-// point a skill's script at the user's own daemon).
+// Environment for a session started from a test (drop the variables of an outer Claude Code session, those by which an
+// outer conversation of any engine names its processes (engine.env), and what an outer IroWell's daemon was told as it
+// took over or gives its sessions: they inherit it. IRO_ROOT, say, would point a skill's script at the user's own daemon).
+const OUTER = [...claudeDeclared.env, ...codexDeclared.env, 'CLAUDECODE', 'CLAUDE_EFFORT'];
 export function cleanEnv(extra = {}) {
   const env = { ...process.env, IRO_TAKEOVER_ENGINES: undefined, IRO_ROOT: undefined, IRO_SID: undefined, ...extra };
-  for (const k of Object.keys(env)) if (k.startsWith('CLAUDE_CODE_') || ['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'].includes(k)) delete env[k];
+  for (const k of Object.keys(env)) if (k.startsWith('CLAUDE_CODE_') || OUTER.includes(k)) delete env[k];
   return env;
 }
 

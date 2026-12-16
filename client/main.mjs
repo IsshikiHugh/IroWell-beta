@@ -15,7 +15,7 @@ import { CODE_FILES, filesUnder, isLitter, fingerprint, lines, reading, olderRea
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(HERE, '..', 'server');
 const STATE_DIR = '.iro-coding'; // relative to $HOME (a machine that shares its home: see root.mjs)
-// What Claude is told about the web UI (the system prompt and the irowell skills): a release gets a copy
+// What a session is told about the web UI (the system prompt and the irowell skills): a release gets a copy
 // next to daemon.mjs.
 const SKILLS_DIR = process.env.IRO_SKILLS_DIR || path.join(HERE, '..', 'skills'); // (another folder: the tests)
 // The plugins (plugins/<name>/): what each adds to the page, its widget (client/ui/widgets.js). A plugin is a
@@ -516,10 +516,10 @@ await ensurePackages(HERE);
 // Updates never interrupt a session. `install` copies server/ to a new release folder on the host
 // (~/.iro-coding/releases/r<time>) and installs its packages there; the running daemon, and
 // ~/.iro-coding/current (the release a daemon started after a reboot runs), stay as they are.
-// `switchOver` then asks the running daemon to retire: once the new release's Claude Code is known to
+// `switchOver` then asks the running daemon to retire: once the new release's engines are known to
 // run, it starts that release, which makes itself current and takes each session over as soon as that
 // session is quiet (server/daemon.mjs, "rolling updates"). On this machine the daemon restarts from this
-// checkout the same way, after the newest Agent SDK is installed into it.
+// checkout the same way, after the newest engine packages are installed into it.
 async function install(c) {
   const { host } = c, opts = [...SSH_OPTS, ...viaForwards(c)];
   const rel = `r${Date.now()}`;
@@ -562,35 +562,43 @@ async function install(c) {
   // Login shell so node/npm from the user's profile are on PATH; the script itself is plain sh.
   // IRO_NODE: the node that will run the daemon (--remote-node), which install.sh checks first.
   const out = await run('ssh', [...opts, host, onHost(`exec "$SHELL" -lc ${shq(`IRO_NODE=${remoteNode} sh "$IRO_ROOT/${dir}/install.sh"`)}`)]).catch((e) => { throw why(e); });
-  return { rel, sdkError: sdkFetchError(out) };
+  return { rel, sdkError: sdkFetchError(c, out) };
 }
-// install.sh goes on with the pinned Agent SDK when it can't fetch the newest one; say why.
-const SDK_PKG = '@anthropic-ai/claude-agent-sdk';
-const sdkFetchError = (out) => {
-  if (!/could not fetch the newest Agent SDK/.test(out)) return '';
+// The npm packages that are engines' runtimes (Claude Code's: the Agent SDK), as this checkout's daemon lists them: an
+// update fetches their newest. (What runs them: the engines that are out in a newer version, else the packages.)
+async function enginePackages() {
+  const out = await run(process.execPath, [path.join(SERVER_DIR, 'daemon.mjs'), '--engine-packages']);
+  return out.split('\n').map((l) => l.trim()).filter((l) => /^(@[\w.-]+\/)?[\w.-]+$/.test(l));
+}
+const newestOf = (c, pkgs = []) => newerOut(c).map((r) => r.name).join(', ') || pkgs.join(', ') || 'engines';
+// install.sh goes on with the pinned engine packages when it can't fetch the newest; say why.
+const sdkFetchError = (c, out) => {
+  const said = /could not fetch the newest engine packages \(([^)]*)\)/.exec(out);
+  if (!said) return '';
   const why = out.split('\n').map((l) => l.trim()).filter((l) => /^npm (error|ERR!)/.test(l)).slice(0, 2).join(' ');
-  return `could not fetch the newest Claude Code (${SDK_PKG}@latest)${why ? ': ' + why : ''}`;
+  return `could not fetch the newest ${newestOf(c)} (${said[1].trim()})${why ? ': ' + why : ''}`;
 };
-// This machine: the newest Agent SDK into server/node_modules (package.json and the lock file stay as
-// they are), when a newer one is out.
-async function updateLocalSdk(c) {
+// This machine: the newest engine packages into server/node_modules (package.json and the lock file stay as
+// they are), when a newer engine is out.
+async function updateLocalPackages(c) {
   if (!runtimeBehind(c)) return '';
-  // (--prefer-offline: `fetchLocalSdk` has downloaded it already, so this only unpacks it)
-  try { await run('npm', ['install', '--no-save', '--no-audit', '--no-fund', '--prefer-offline', `${SDK_PKG}@latest`], { cwd: SERVER_DIR }); return ''; }
-  catch (e) { return `could not fetch the newest Claude Code: ${e.message}`; }
+  // (--prefer-offline: `fetchLocalPackages` has downloaded them already, so this only unpacks them)
+  try { await run('npm', ['install', '--no-save', '--no-audit', '--no-fund', '--prefer-offline', ...(await enginePackages()).map((p) => `${p}@latest`)], { cwd: SERVER_DIR }); return ''; }
+  catch (e) { return `could not fetch the newest ${newestOf(c)}: ${e.message}`; }
 }
-// Ahead of the switch, the download only: the newest SDK installed into a scratch folder, which leaves it
-// (and this platform's Claude Code binary) in npm's cache. Not into server/node_modules yet: the running
-// daemon starts its CLIs from there, with the older SDK it has loaded. A failure here is not one: the
-// switch fetches it then, and says so if it can't.
-async function fetchLocalSdk() {
+// Ahead of the switch, the download only: the newest packages installed into a scratch folder, which leaves them
+// (and this platform's binaries, Claude Code's say) in npm's cache. Not into server/node_modules yet: the running
+// daemon starts its engines from there, with the older packages it has loaded. A failure here is not one: the
+// switch fetches them then, and says so if it can't.
+async function fetchLocalPackages(c) {
   const dir = path.join(LOCAL_DIR, 'sdk-fetch');
   try {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'package.json'), '{ "private": true }\n');
-    await run('npm', ['install', '--no-save', '--no-audit', '--no-fund', `${SDK_PKG}@latest`], { cwd: dir });
-  } catch (e) { console.error(`could not fetch the newest Claude Code ahead: ${e.message}`); }
+    const pkgs = await enginePackages();
+    if (pkgs.length) await run('npm', ['install', '--no-save', '--no-audit', '--no-fund', ...pkgs.map((p) => `${p}@latest`)], { cwd: dir });
+  } catch (e) { console.error(`could not fetch the newest ${newestOf(c)} ahead: ${e.message}`); }
   fs.rmSync(dir, { recursive: true, force: true });
 }
 // Polls `pred` every 200 ms until it holds (true) or `ms` pass (false).
@@ -617,13 +625,13 @@ async function switchOver(c, rel) {
 }
 
 // ---- updates: prepared on their own, then one click (Reconnect) switches ----
-// When the server runs other code than this checkout, or a newer Agent SDK is out, the new release is
-// installed on the host by itself (once the files have stopped changing for a moment), and the page
-// offers Reconnect: only a click on it switches daemons (reloading the page doesn't). On this machine
-// the newest SDK is only downloaded ahead (fetchLocalSdk): its daemon runs server/ itself, and the SDK
-// put into server/node_modules early would be the CLI that the running daemon's older SDK starts. Either way
-// the daemon code must parse first. `tried`: what was prepared last. A failure (preparing, or the
-// switch) is tried again later, less and less often; a newest SDK the host can't fetch is not.
+// When the server runs other code than this checkout, or a newer engine that comes in IroWell's packages is out
+// (Claude Code, in the Agent SDK), the new release is installed on the host by itself (once the files have stopped
+// changing for a moment), and the page offers Reconnect: only a click on it switches daemons (reloading the page
+// doesn't). On this machine the newest packages are only downloaded ahead (fetchLocalPackages): its daemon runs
+// server/ itself, and a package put into server/node_modules early would be the engine that the running daemon's
+// older one starts. Either way the daemon code must parse first. `tried`: what was prepared last. A failure
+// (preparing, or the switch) is tried again later, less and less often; a newest package the host can't fetch is not.
 const AUTO_MS = Number(process.env.IRO_AUTO_UPDATE_MS) || 3000;
 const ready = (c) => !!c.ready && c.ready.code === shipCode(c) && (stale(c) || runtimeBehind(c));
 const failed = (c) => { c.failures++; c.failedAt = Date.now(); };
@@ -644,8 +652,8 @@ async function prepare(c) {
   c.tried = { code, runtimes: whatsOut(c) };
   if (c.local) {
     await checkParses(SERVER_DIR); // (a release from another host checks its own: install)
-    await run(process.execPath, [path.join(SERVER_DIR, 'daemon.mjs'), '--prepare-codex']);
-    if (runtimeBehind(c)) await fetchLocalSdk();
+    await run(process.execPath, [path.join(SERVER_DIR, 'daemon.mjs'), '--prepare-engines']); // (the engines that install their own runtime: this checkout's version)
+    if (runtimeBehind(c)) await fetchLocalPackages(c);
     c.ready = { code, rel: null }; c.failures = 0; c.deployError = '';
     return;
   }
@@ -704,7 +712,7 @@ setInterval(async () => {
 }, AUTO_MS).unref();
 
 // What Reconnect goes through, for the page's progress bar: the steps this switch has, and the one it is at.
-const STEPS = { install: 'Installing the new version', sdk: 'Installing the newest Claude Code', start: 'Starting the new version', connect: 'Connecting to it' };
+const STEPS = { install: 'Installing the new version', sdk: (c) => `Installing the newest ${newestOf(c)}`, start: 'Starting the new version', connect: 'Connecting to it' };
 const step = (c, name) => { if (c.steps?.includes(name)) { c.step = name; broadcast(c, status(c)); } };
 async function deploy(c) {
   if (c.deploying) return;
@@ -726,7 +734,7 @@ async function deploy(c) {
     prepared = c.ready;
     c.ready = null; // (after a failed switch it is prepared again: the release may be what failed)
     step(c, 'sdk');
-    const { rel = null, sdkError } = fresh ? await install(c) : c.local ? { sdkError: await updateLocalSdk(c) } : prepared;
+    const { rel = null, sdkError } = fresh ? await install(c) : c.local ? { sdkError: await updateLocalPackages(c) } : prepared;
     if (fresh) { // attach starts the new release
       c.installed = true;
       c.retry = 1000;
@@ -874,7 +882,7 @@ const status = (c) => ({
   deploy: c.installed ? 'update' : 'install', canDeploy: !c.installed, deploying: c.deploying, stopped: c.stopped,
   // A server reached over ssh: its ports this computer reaches as localhost (the Ports dialog).
   ports: c.local ? null : [...c.configPorts, ...[...c.ports.values()].map((p) => ({ remote: p.remote, local: p.local, why: p.why, by: p.by, error: p.error, opening: !!p.opening }))],
-  progress: c.deploying && c.steps ? { at: c.steps.indexOf(c.step) + 1, of: c.steps.length, text: STEPS[c.step] } : null,
+  progress: c.deploying && c.steps ? { at: c.steps.indexOf(c.step) + 1, of: c.steps.length, text: typeof STEPS[c.step] === 'function' ? STEPS[c.step](c) : STEPS[c.step] } : null,
 });
 // Start server (after a stop): the next connection starts a daemon.
 function start(c) {

@@ -1,4 +1,4 @@
-// Long-lived daemon on the remote host. Owns every Claude session so they keep
+// Long-lived daemon on the remote host. Owns every session, of every engine (engines/), so they keep
 // running when the laptop disconnects. Clients talk newline-delimited JSON over
 // a Unix socket (reached through `ssh host node attach.mjs`, no TCP port).
 import net from 'node:net';
@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createCore } from './core/index.mjs';
 import { openEngine } from './engines/registry.mjs';
 import { claudeEngine } from './engines/claude/index.mjs';
-import codexEngine, { installationIn } from './engines/codex/index.mjs';
+import codexEngine from './engines/codex/index.mjs';
 import { handoverOf, migrate, relay } from './core/legacy.mjs';
 import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, SEND_WAIT_MS, sessionMessage, sessionNotes, isSessionMessage, taskNotifications, readRange } from './shared.mjs';
 import { ago, grep, outline, show, stamp, turnsOf } from './history.mjs';
@@ -36,10 +36,10 @@ const BOOT = randomUUID(); // lets clients notice a daemon restart
 }
 // The release folder this daemon runs from (releases/r<time> on a host; see client/client.mjs).
 const RELEASE = path.basename(path.dirname(fileURLToPath(import.meta.url)));
-// What Claude is told about the web UI it is shown in: skills/, next to this file in a release (the client
-// copies it there) and beside server/ in a checkout. system-prompt.md is appended to Claude Code's system
-// prompt; the rest is a Claude Code plugin named irowell, whose skills (skills/<name>/SKILL.md) every
-// session loads. Both are read as each session starts, so an edit in a checkout (the client's UI Skills
+// What a session is told about the web UI it is shown in: skills/, next to this file in a release (the client
+// copies it there) and beside server/ in a checkout. system-prompt.md goes into the engine's system prompt; the
+// skills (skills/<name>/SKILL.md, named irowell:<name>) are given to every session, each engine taking them its
+// own way. Both are read as each session starts, so an edit in a checkout (the client's UI Skills
 // page writes there) reaches the next session without a restart.
 // (IRO_SKILLS_DIR: another folder, for the tests)
 const SKILLS_DIR = process.env.IRO_SKILLS_DIR || [new URL('./skills/', import.meta.url), new URL('../skills/', import.meta.url)].map(fileURLToPath).find((d) => fs.existsSync(d));
@@ -71,35 +71,45 @@ function code(fresh = false) {
 }
 // The engines of this server, as the core runs them (none but the tests' with IRO_TEST_ENGINES_ONLY).
 const ENGINES = process.env.IRO_TEST_ENGINES_ONLY ? [] : [claudeEngine(), codexEngine];
+// An engine opened for one question alone (the flags below), in its own folder.
+const alone = (engine) => openEngine(engine, { home: path.join(DIR, 'engines', engine.id), event: () => {}, narrow: () => {}, log: () => {} });
 // Whether the engines installed here run, and those of `ids` (comma-separated) whether installed or not, as each one's
 // runtime says (its contract's `runtime`; installed: it says where): '' if they do, else why the first that doesn't.
-// Each is opened for the question alone, in its own folder; nothing is written.
-async function runtimesWhy(ids = '') {
+// (`packaged`: those whose packages npm installed beside this file instead; one it skipped is no engine at all.) Nothing is written.
+const packagedHere = (engine) => !!engine.packages?.every((p) => fs.existsSync(new URL(`./node_modules/${p}/package.json`, import.meta.url)));
+async function runtimesWhy(ids = '', { packaged = false } = {}) {
   const named = ids.split(',');
   for (const engine of ENGINES) {
-    const r = await openEngine(engine, { home: path.join(DIR, 'engines', engine.id), event: () => {}, narrow: () => {}, log: () => {} }).runtime();
-    if (!r.ok && (r.path || named.includes(engine.id))) return r.why || `${engine.label} does not run`;
+    if (packaged && !packagedHere(engine)) continue;
+    const r = await alone(engine).runtime();
+    if (!r.ok && (packaged || r.path || named.includes(engine.id))) return r.why || `${engine.label} does not run`;
   }
   return '';
 }
 // `node daemon.mjs --check-engines [ids]` (install.sh, and a retiring daemon before it starts this release): exits 0
 // when the engines installed here and those named run, else 1 with why. Nothing else of the daemon runs.
+// `--check-packages` (install.sh): the same of the engines that come in this release's packages (engine.packages).
 // (--check-cli: Claude's, as daemons from before 2026-12-15 ask.)
-if (process.argv[2] === '--check-engines' || process.argv[2] === '--check-cli') {
-  const why = await runtimesWhy(process.argv[2] === '--check-cli' ? 'claude' : process.argv[3]);
+if (['--check-engines', '--check-packages', '--check-cli'].includes(process.argv[2])) {
+  const why = await runtimesWhy(process.argv[2] === '--check-cli' ? 'claude' : process.argv[2] === '--check-engines' ? process.argv[3] : '', { packaged: process.argv[2] === '--check-packages' });
   if (why) console.error(why);
   process.exit(why ? 1 : 0);
 }
-if (process.argv[2] === '--prepare-codex') {
-  try {
-    const home = path.join(DIR, 'engines', 'codex'), had = [path.join(home, 'runtimes'), path.join(DIR, 'runtimes')];
-    if (had.some((root) => fs.existsSync(root) && fs.readdirSync(root).some(n => n.startsWith('codex-')))) {
-      const runtime = installationIn(home);
-      if (runtime.status().source !== 'pinned') await runtime.install(); // (an earlier pinned one: the new version too)
-      await runtime.check();
-    }
-    process.exit(0);
-  } catch (e) { console.error(e.message); process.exit(1); }
+// `node daemon.mjs --engine-packages` (install.sh, the client): the npm packages that are engines' runtimes, one a line:
+// an update fetches their newest.
+if (process.argv[2] === '--engine-packages') {
+  for (const engine of ENGINES) for (const p of engine.packages || []) console.log(p);
+  process.exit(0);
+}
+// `node daemon.mjs --prepare-engines` (install.sh, the client, as the server is updated): each engine that installs its own
+// runtime brings this release's version, where it was installed before (its `install` with `update`). Exits 1 if one
+// couldn't, with why; the others are ready all the same. (--prepare-codex: as clients from before 2026-12-16 ask.)
+if (process.argv[2] === '--prepare-engines' || process.argv[2] === '--prepare-codex') {
+  let failed = false;
+  for (const engine of ENGINES.filter((e) => e.supports['runtime.install'] === true)) {
+    try { await alone(engine).install({ update: true }); } catch (e) { failed = true; console.error(`could not prepare ${engine.label}: ${e.message}`); }
+  }
+  process.exit(failed ? 1 : 0);
 }
 // Who you are on this host, for the avatar on your messages: git's user.name, else the login name.
 let USER_NAME = '';
@@ -191,20 +201,19 @@ const sessions = new Map();
 const HOLD_MS = Number(process.env.IRO_HOLD_MS ?? 5000);
 // The sessions of every engine (server/engines), run by the core: Claude's, Codex's, and those IRO_TEST_ENGINES names, a
 // module with the tests' own (a list of declarations, its default export; with IRO_TEST_ENGINES_ONLY, those alone: the
-// page's suites). Claude's guesses at the next message while a page is open and Settings lets it, and takes the plan's
-// windows from IroWell's own record when no session runs. Claude's account, as the core hears it, is what Claude's plan
-// usage is kept by.
+// page's suites). The core guesses at the next message while a page is open and Settings lets it. Each engine's account,
+// as the core hears it, is what that engine's plan usage is kept by (usages).
+const ALL_ENGINES = [...ENGINES, ...(process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [])];
 let usages = new Map(); // engine id -> its usage (engineUsage: below, once the core is up)
 const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: () => remote, emit, partial, log, holdMs: HOLD_MS,
   signinMs: Number(process.env.IRO_AUTH_POLL_MS) || 15000, // (shorter in the tests)
   onAccount: (engine, a, key) => usages.get(engine)?.know(key), resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf, defaultsOf: (engine) => settings.engineDefaults?.[engine] || null,
-  engines: [...ENGINES,
-    ...(process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [])],
+  engines: ALL_ENGINES,
   resetEvents: (sid, seqs) => forgetEvents(seqs), workOf: (s) => workplace(s),
   instructions: () => uiPrompt(), skills: () => skillList(),
-  turnNotes: (s) => [progressNews(s.nativeSessionId).hookSpecificOutput?.additionalContext].filter(Boolean),
-  toolRan: (s, e) => (e.tool === 'command' ? [{ tool_name: 'Bash', cwd: e.cwd || s.cwd, tool_input: { command: e.command } }] : e.tool === 'edit' ? e.files.map((f) => ({ tool_name: 'Write', cwd: s.cwd, tool_input: { file_path: f.path } })) : [])
-    .map((x) => workplaceCheck(s, { ...x, ...(e.parent ? { agent_id: e.parent } : {}) }).hookSpecificOutput?.additionalContext).filter(Boolean).join('\n\n'),
+  // (a message goes: from here on, another worktree is said again, once each, until the next one: workplaceNote)
+  turnNotes: (s) => { s.workplaceAsked?.clear(); return [progressNews(s.nativeSessionId)].filter(Boolean); },
+  toolRan: (s, e) => workplaceNote(s, e),
   suggests: () => settings.suggest && subscribers.size > 0, procsOf: (s) => procsOf(s), commandRan: (s, e, ended) => noteCommand(s, e, ended), ended: (s, how) => leftovers(s, how),
   toolsOf: (sid) => ({ name: 'irowell', command: process.execPath, args: [TOOLS_FILE], env: { IRO_SID: sid, IRO_DIR: DIR } }),
   notesOf: (text) => notesIn(text) });
@@ -228,10 +237,6 @@ function skillList() {
 const nativeOf = (s) => s.nativeSessionId || null;
 const alive = (s) => !!s && !s.closed && s.state !== 'ended'; // its CLI runs here (not detached)
 
-// What a session's CLI is started with that decides which tools it has, and so what its system prompt says.
-// The Artifact tools and forked subagents, which a headless CLI leaves out, are turned on unless the
-// environment says otherwise (CLAUDE_CODE_ARTIFACT=0 / _FORK_SUBAGENT=0). `plugins`: the skills for
-// showing things in this UI, which the terminal's `claude` doesn't get.
 const procsOf = (s) => [...(s.procs || []), ...(s.units || [])];
 
 // ---- the processes of sessions ----
@@ -265,10 +270,11 @@ function ownerIn(env) {
 // The id a session's processes are known by: its engine's id for its conversation.
 const cidOf = nativeOf;
 // The conversation that started this daemon (from a terminal session, say) is none of ours: its processes are left
-// alone. Asked of every engine as the daemon starts, before what it runs is started from an environment without it.
+// alone. Asked of every engine as the daemon starts; what it runs is then started from an environment without any
+// engine's variables of a conversation (engine.env).
 const ourOwners = (() => {
   const vars = { ...process.env };
-  for (const k of ['CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID']) delete process.env[k];
+  for (const engine of ALL_ENGINES) for (const k of engine.env || []) delete process.env[k];
   return new Set(core.ids().map((e) => core.ownerOf(vars, null, e)?.id).filter(Boolean));
 })();
 const startedUs = (cid) => !!cid && ourOwners.has(cid);
@@ -380,7 +386,7 @@ function procScan() {
     const byPid = new Map(mine.map((p) => [p.pid, p]));
     if (key !== (s.procKey || '')) {
       // A job that has ended (none of its processes is left: a top process that exits leaves the ones under it
-      // as the job's new top) reports back to Claude, as a background task does.
+      // as the job's new top) reports back to its session, as a background task does.
       if (alive(s) && !moving.has(s.id)) {
         for (const j of s.procs || []) {
           const was = s.procPids?.get(j.pid) || [j.pid];
@@ -505,13 +511,13 @@ async function sendLeftBehind(scan) {
 }
 // ---- systemd units: what a session started with `systemd-run --user` ----
 // A unit runs under the user's systemd, in an environment of its own: it carries no session id, so procScan
-// can't tell whose it is (Claude starts long runs this way so they outlive the session's processes). Each
+// can't tell whose it is (an agent starts long runs this way so they outlive the session's processes). Each
 // transient unit that runs is bound to a session once, and remembered in units/<invocation id>.json ({ unit,
 // cid, cmd, started, cwd }; a file each, so two daemons handing over never write over each other's): to the
-// session whose Bash call started it (its result says "Running as unit: <it>", or the call names it with
+// session whose command started it (its output says "Running as unit: <it>", or the command names it with
 // systemd-run --unit), or, for one started before (another daemon, a terminal session), by the systemd-run
-// command that names it in a transcript, written within minutes before it started. A bound unit is one of
-// its session's background processes (the Tasks tab), and when it ends Claude hears of it as of a background task
+// command that names it in a conversation's history, run within minutes before it started. A bound unit is one of
+// its session's background processes (the Tasks tab), and when it ends the session hears of it as of a background task
 // (jobEnded). Detaching or archiving the session stops it (stopUnitsOf); a session that ends otherwise (by itself,
 // the server stopped) leaves it running, in Left running.
 const UNITS_DIR = path.join(DIR, 'units');
@@ -682,19 +688,20 @@ async function unitScan() {
   } finally { unitScanning = false; }
 }
 setInterval(unitScan, SCAN_MS);
-// Units bound to sessions that run nowhere here: cid -> [jobs], for Left running.
+// Units bound to sessions that run nowhere here: cid -> [jobs], for Left running. (Not those of the conversation that
+// started this daemon: none of ours, startedUs.)
 function unitsLeft() {
-  const by = new Map(), live = liveCids(), own = process.env.CLAUDE_CODE_SESSION_ID;
+  const by = new Map(), live = liveCids();
   for (const u of unitRuns.values()) {
     const cid = bound[u.inv]?.cid;
-    if (!cid || cid === own || live.has(cid)) continue;
+    if (!cid || startedUs(cid) || live.has(cid)) continue;
     (by.get(cid) || by.set(cid, []).get(cid)).push(unitJob(u));
   }
   return by;
 }
 const stopUnit = async (unit) => { await runSd('systemctl', ['--user', 'stop', '--no-block', '--', unit]); setTimeout(unitScan, 1500); };
 // The session was detached or archived: the units it started stop too (systemctl stop: SIGTERM, then SIGKILL past
-// the unit's stop timeout). Claude is not told: its session is gone.
+// the unit's stop timeout). The engine is not told: its session is gone.
 function stopUnitsOf(cid) {
   if (!cid || startedUs(cid)) return;
   const units = [...unitRuns.values()].filter((u) => bound[u.inv]?.cid === cid);
@@ -805,7 +812,7 @@ setInterval(() => {
 }, 3600e3).unref?.();
 
 // ---- jobs reporting back ----
-// A unit or a process left running that ends tells Claude, as a background task's end does: a note at the head
+// A unit or a process left running that ends tells its session, as a background task's end does: a note at the head
 // of a turn of its own. A busy session hears it once its turn is over, after the messages you queued, and
 // several that ended meanwhile go together. Not when it was stopped from here, or by the session itself.
 // A Bash call that kills or stops something: kill, pkill, killall, fuser -k, systemctl stop/kill/restart.
@@ -891,8 +898,8 @@ function pruneMedia() {
 setInterval(pruneMedia, 10 * 60e3).unref();
 
 // A message with quotes, as the page draws it: the text as typed, each quote named in it (<q1>) and the quotes
-// themselves ({ label, quote, code }), so the request shows q1 where Claude got the quote's text. Null if it isn't
-// one (then the page draws the text Claude got).
+// themselves ({ label, quote, code }), so the request shows q1 where the engine got the quote's text. Null if it isn't
+// one (then the page draws the text the engine got).
 function shownOf(v) {
   if (!v || typeof v.text !== 'string' || v.text.length > 100_000 || !Array.isArray(v.quotes) || !v.quotes.length || v.quotes.length > 50) return null;
   const quotes = v.quotes.filter((q) => q && /^q\d{1,3}$/.test(q.label) && typeof q.quote === 'string' && q.quote.length <= 200_000)
@@ -934,7 +941,7 @@ setInterval(pruneUsage, 6 * 3600 * 1000);
 
 // ---- folders in the sidebar ----
 // The directories the UI lists. Removing one unregisters it here and detaches its live sessions; its
-// sessions and Claude's memory of them stay on disk, so adding the folder back brings its history back too.
+// sessions and each engine's record of them stay on disk, so adding the folder back brings its history back too.
 const FOLDERS_FILE = path.join(DIR, 'folders.json');
 const folderList = (v) => (Array.isArray(v) ? v : null); // (a folders.json of another shape: none yet)
 let folders = folderList(readJson(FOLDERS_FILE, null));
@@ -1204,7 +1211,7 @@ const handlers = {
     log(`stopping ${procs.length} process(es) left running by session ${top.cid}: ${top.cmd.slice(0, 80)}`);
     stopProcs(procs); // (the page hears when they have gone: leftRunning)
   },
-  // Stop one of a session's background processes (a unit: systemctl stop). Claude isn't told it ended.
+  // Stop one of a session's background processes (a unit: systemctl stop). The engine isn't told it ended.
   async killProc(c, { sid, pid, unit }) {
     const s = sessions.get(sid);
     const p = s && procsOf(s).find((x) => (unit ? x.unit === unit : !x.unit && x.pid === pid));
@@ -1420,9 +1427,9 @@ const handlers = {
 // (old-<boot>.sock, still listening) and starts the new release, which takes the main socket.
 // The new daemon relays the old one's live sessions (their events, and the commands for them), so the
 // UI still sees one daemon. Each session moves over as soon as it is quiet (idle, nothing to approve,
-// no background task of its CLI): the old daemon closes its CLI and the new one resumes the Claude
-// session under the same sid. A busy session keeps running the old code until then, the way a terminal
-// `claude` keeps its version until it is restarted. When none is left, the old daemon exits.
+// no background task of its engine): the old daemon closes it and the new one resumes the conversation
+// under the same sid. A busy session keeps running the old code until then, the way an agent in a terminal
+// keeps its version until it is restarted. When none is left, the old daemon exits.
 // Processes the session left running on their own (procScan) don't hold it back: they outlive its CLI,
 // and the new daemon finds them again. (They used to: a session with a server or a training run in the
 // background stayed on its daemon for days, through every later update.)
@@ -1493,7 +1500,7 @@ const releaseCli = (file, check = releaseCheck(file)) => !check ? Promise.resolv
 
 Object.assign(handlers, {
   // From the client's update: start `daemon` (the new release) and hand every session over to it, once
-  // its Claude Code is known to run (otherwise nothing changes, and this daemon goes on serving).
+  // its engines are known to run (releaseCheck; otherwise nothing changes, and this daemon goes on serving).
   // Asked again before a new daemon has adopted us (the last one died starting, say): start it again.
   // (One that is still starting keeps the lock or the socket, so the second one just exits.)
   async retire(c, { daemon }) {
@@ -1853,7 +1860,7 @@ Object.assign(handlers, {
     const either = async (fn, port) => (await Promise.all(['127.0.0.1', '::1'].map((host) => fn(port, host)))).some(Boolean);
     return Object.fromEntries(await Promise.all(list.map(async (p) => [p, await either(taken, p) || await either(answers, p)])));
   },
-  // What the next session is told on top of Claude Code's own prompt (the tests read it).
+  // What the next session is told on top of its engine's own prompt (the tests read it).
   uiPrompt: () => uiPrompt(),
 });
 
@@ -1970,12 +1977,12 @@ Object.assign(handlers, {
   },
 });
 
-// ---- progress lists: what a long task has to do and has done, kept by Claude and the user together ----
-// One per Claude session (progress/<Claude session id>.json). The session starts it through the
+// ---- progress lists: what a long task has to do and has done, kept by the session and the user together ----
+// One per conversation (progress/<the engine's id for it>.json). The session starts it through the
 // irowell:progress skill (skills/progress/progress.mjs → `progressCli`); from then on the page shows it at
 // the foot of the rail, and the user edits it there (`progressEdit`). Every change is logged with who made
-// it. `seen` is the last log entry Claude has been shown: what the user changed after it goes out with the
-// next thing Claude reads, which is the script's output or the user's next message (a hook, see run()).
+// it. `seen` is the last log entry the session has been shown: what the user changed after it goes out with the
+// next thing the session reads, which is the script's output or the user's next message (a note with it: turnNotes).
 // Ending a list (the user's End, or the session's `end` once the user said yes) empties and hides it; the
 // log keeps what it held, and the session's next `add` starts a new one.
 // The file is the only state, so a session still on the previous daemon shares it (see "rolling updates").
@@ -2065,7 +2072,7 @@ function changeItems(list, cmd, note, name) {
     if (to !== from) note({ op: 'move', id: it.id, text: it.text, after: list.items[to - 1]?.id ?? 0 });
   } else throw new Error(`Unknown change: ${cmd.op}`);
 }
-// ---- as Claude reads it
+// ---- as the session reads it
 const PROGRESS_MARK = { todo: '[ ]', doing: '[~]', done: '[x]' };
 const pad2 = (x) => String(x).padStart(2, '0');
 const progressTime = (t) => { const d = new Date(t); return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
@@ -2086,7 +2093,7 @@ function progressLines(list) {
     // (the list stays until someone ends it; the session asks first, see the skill)
     ...(done === list.items.length ? ['', 'Every item is done. Once the user has nothing more to add or change, ask them whether to end the list; run `end` only after they say yes.'] : [])];
 }
-// The user's changes that Claude has not been shown yet, as lines; they count as shown from here on.
+// The user's changes that the session has not been shown yet, as lines; they count as shown from here on.
 function takeProgressNews(id, list = readJson(progressFile(id), null)) {
   const news = list ? list.log.filter((e) => e.by === 'user' && e.n > list.seen) : [];
   if (!list || list.seen === list.n) return [];
@@ -2094,21 +2101,21 @@ function takeProgressNews(id, list = readJson(progressFile(id), null)) {
   writeJson(progressFile(id), list);
   return news.map((e) => `  ${progressTime(e.at)}  ${PROGRESS_SAYS[e.op](e)}`);
 }
-// The list with the user's changes since Claude last read it: what the script prints after every command.
+// The list with the user's changes since the session last read it: what the script prints after every command.
 function progressText(id, list) {
   const news = takeProgressNews(id, list);
   return [...progressLines(list), ...(news.length ? ['', 'The user changed the list since you last read it:', ...news] : [])].join('\n');
 }
-// The same for the user's next message, when they changed the list meanwhile (a UserPromptSubmit hook's answer).
+// The same for the user's next message, when they changed the list meanwhile (a note that goes with it: turnNotes); ''
+// when they didn't.
 function progressNews(id) {
   try {
     const list = readJson(progressFile(id), null), news = takeProgressNews(id, list);
-    if (!news.length) return {};
-    const text = ['The user changed this session\'s progress list (the irowell:progress skill) since you last read it:', ...news, '', ...progressLines(list)].join('\n');
-    return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text } };
+    if (!news.length) return '';
+    return ['The user changed this session\'s progress list (the irowell:progress skill) since you last read it:', ...news, '', ...progressLines(list)].join('\n');
   } catch (e) {
     log('progress list', id, e.message);
-    return {};
+    return '';
   }
 }
 Object.assign(handlers, {
@@ -2129,9 +2136,9 @@ Object.assign(handlers, {
   },
 });
 
-// ---- to-do lists: the user's own notes for a session, which Claude never sees ----
-// One per Claude session (todo/<Claude session id>.json), shown in the rail's Todo tab (ui/todo.js) and
-// written only from the page: no skill, no hook, nothing in what Claude reads. Items as in a progress list
+// ---- to-do lists: the user's own notes for a session, which the session never sees ----
+// One per conversation (todo/<the engine's id for it>.json), shown in the rail's Todo tab (ui/todo.js) and
+// written only from the page: no skill, no note, nothing in what the session reads. Items as in a progress list
 // (changeItems), without a log.
 const TODO_DIR = path.join(DIR, 'todo');
 function todoFile(id) {
@@ -2153,11 +2160,11 @@ Object.assign(handlers, {
 
 // ---- where a session works: the git worktree and branch shown beside its title ----
 // The folder the session started in, until the session says otherwise through the irowell:workplace skill
-// (skills/workplace/workplace.mjs → `workplaceCli`), kept per Claude session (workplace/<id>.json) like a
+// (skills/workplace/workplace.mjs → `workplaceCli`), kept per conversation (workplace/<id>.json) like a
 // progress list. The branch is always read from git, so a checkout shows without the session saying so.
-// What keeps it current is a PostToolUse hook (see run()): a file written, or a shell left, in another
-// worktree than the one shown makes the session be asked whether it works there now, once per worktree
-// and turn.
+// What keeps it current is a note with the next message (workplaceNote): a file written, or a command run, in
+// another worktree than the one shown makes the session be asked whether it works there now, once per worktree
+// and message.
 const WORKPLACE_DIR = path.join(DIR, 'workplace');
 const WORKPLACE_SCRIPT = SKILLS_DIR && path.join(SKILLS_DIR, 'workplace', 'workplace.mjs');
 function workplaceFile(id) {
@@ -2207,31 +2214,30 @@ function workplace(s) {
   if (!at) return null;
   return { ...at, other: at.root !== gitPlace(s.cwd)?.root, set: !!set && at.root === set.dir };
 }
-// The PostToolUse hook: where the tool ran, when that is another worktree than the one shown.
-const WRITES = { Edit: 'file_path', Write: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
-function workplaceCheck(s, input) {
+// A tool that ended (its contract item, e): where it ran, when that is another worktree than the one shown, as a note that
+// goes with the session's next message (toolRan); '' when it ran where the session is shown working. A command ran where
+// its shell is now, an edit in the folder of each file.
+function workplaceNote(s, e) {
   try {
-    if (!WORKPLACE_SCRIPT || input.agent_id) return {}; // (a subagent's own work, e.g. in a worktree of its own)
-    const ti = input.tool_input || {};
-    let dir;
-    if (WRITES[input.tool_name]) dir = ti[WRITES[input.tool_name]] && path.dirname(path.resolve(input.cwd || s.cwd, ti[WRITES[input.tool_name]]));
-    else if (input.tool_name === 'Bash') {
-      dir = input.cwd; // where the shell is now
-      // a checkout, a new worktree: the branch beside the title follows at once
-      if (/\bgit\b.*\b(checkout|switch|worktree)\b/.test(ti.command || '')) gitCache.clear(); // (the page asks again for the branch)
-    } else if (input.tool_name === 'EnterWorktree' || input.tool_name === 'ExitWorktree') { gitCache.clear(); dir = input.tool_response?.worktreePath || input.cwd; }
-    const at = dir && fs.existsSync(dir) && gitPlace(dir);
-    const shown = at && workplace(s);
-    if (!at || !shown || at.root === shown.root) return {};
-    s.workplaceAsked ||= new Set();
-    if (s.workplaceAsked.has(at.root)) return {};
-    s.workplaceAsked.add(at.root);
-    const text = `This ran in the git worktree ${at.root}${at.branch ? ` (branch ${at.branch})` : ''}, but the user's screen shows this session working in ${shown.root}${shown.branch ? ` (branch ${shown.branch})` : ''} (the irowell:workplace skill). `
-      + `If this session now mainly works there, run: node ${WORKPLACE_SCRIPT} set ${at.root}\nIf it was a one-off, carry on.`;
-    return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } };
+    if (!WORKPLACE_SCRIPT || e.parent) return ''; // (a subagent's own work, e.g. in a worktree of its own)
+    // a checkout, a new worktree: the branch beside the title follows at once (the page asks again for the branch)
+    if (e.tool === 'command' && /\bgit\b.*\b(checkout|switch|worktree)\b/.test(e.command || '')) gitCache.clear();
+    const dirs = e.tool === 'command' ? [e.cwd || s.cwd] : e.tool === 'edit' ? (e.files || []).map((f) => path.dirname(path.resolve(s.cwd, f.path))) : [];
+    const notes = [];
+    for (const dir of dirs) {
+      const at = dir && fs.existsSync(dir) && gitPlace(dir);
+      const shown = at && workplace(s);
+      if (!at || !shown || at.root === shown.root) continue;
+      s.workplaceAsked ||= new Set();
+      if (s.workplaceAsked.has(at.root)) continue;
+      s.workplaceAsked.add(at.root);
+      notes.push(`This ran in the git worktree ${at.root}${at.branch ? ` (branch ${at.branch})` : ''}, but the user's screen shows this session working in ${shown.root}${shown.branch ? ` (branch ${shown.branch})` : ''} (the irowell:workplace skill). `
+        + `If this session now mainly works there, run: node ${WORKPLACE_SCRIPT} set ${at.root}\nIf it was a one-off, carry on.`);
+    }
+    return notes.join('\n\n');
   } catch (e) {
     log(`[${s.id}] workplace`, e.message);
-    return {};
+    return '';
   }
 }
 const workplaceText = (w) => (w ? `The title shows: ${w.root}${w.branch ? ` · branch ${w.branch}` : ''}${w.set ? '' : ' (the folder this session started in)'}` : 'Not in a git working tree: the title shows no worktree or branch.');

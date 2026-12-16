@@ -5,8 +5,13 @@
 import { FEATURES, HOST, OPS, accessProblem, eventProblem, featuresOf, mismatch } from './contract.mjs';
 import { follow } from './order.mjs';
 
-// (icon: optional, the vendor's mark as an SVG of 24×24 drawn in currentColor, shown on the session's row; none: its initial)
-const KEYS = ['id', 'label', 'vendor', 'icon', 'supports', 'create'];
+// (icon: optional, the vendor's mark as an SVG of 24×24 drawn in currentColor, shown on the session's row; none: its initial.
+// packages: optional, for an engine that comes with IroWell: the npm packages of server/package.json that are its runtime,
+// whose newest an update of the server fetches. env: with `tasks`, the environment variables by which a process says it is
+// one of the engine's conversations' (what its ownerOf reads): the daemon takes them out of its own environment as it
+// starts, so that what it starts isn't taken for the conversation that started the daemon.)
+const KEYS = ['id', 'label', 'vendor', 'icon', 'packages', 'env', 'supports', 'create'];
+const names = (x) => Array.isArray(x) && x.length > 0 && x.every((v) => typeof v === 'string' && v.trim());
 
 // Everything wrong with a declaration, as one line each.
 export function declarationProblems(engine) {
@@ -16,6 +21,8 @@ export function declarationProblems(engine) {
   if (engine.create !== undefined && typeof engine.create !== 'function') out.push('create: not a function');
   if (engine.icon !== undefined && !(typeof engine.icon === 'string' && /^<svg[\s>]/.test(engine.icon.trim()))) out.push('icon: not an SVG');
   const supports = engine.supports || {};
+  if (engine.packages !== undefined && !names(engine.packages)) out.push('packages: not a list of npm packages');
+  if (engine.env !== undefined ? !names(engine.env) : supports.tasks === true) out.push(engine.env !== undefined ? 'env: not a list of variables' : 'env: missing (tasks: the variables its ownerOf reads)');
   for (const f of Object.keys(supports)) if (!Object.hasOwn(FEATURES, f)) out.push(`${f}: no such feature`);
   for (const [f, { required, needs }] of Object.entries(FEATURES)) {
     const a = supports[f];

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { REPO, PORT, onFakes, check, until, startSuite, addFolder, workDir, outDir, endSuite } from '../lib.mjs';
+import { REPO, PORT, onFakes, check, until, startSuite, addFolder, workDir, outDir, endSuite, eventStream } from '../lib.mjs';
 import { rpcOf, blankSession } from './_qc.mjs';
 
 onFakes();
@@ -25,6 +25,18 @@ const sid = await blankSession(rpc, GIT, 'in git', page);
 await page.waitForFunction(() => !document.getElementById('sb-work').hidden, null, { timeout: 5000 }).catch(() => {});
 const home = await work();
 check(home?.text === 'main' && home.wt === null && home.title.includes(GIT), `workplace: in a git folder the title shows its branch (${JSON.stringify(home)})`);
+
+// a command in another worktree: the next message tells the session so, once a worktree until the message after it
+{
+  const T = eventStream(PORT, api.token, rpc);
+  const notes = async () => (JSON.parse(await T.ask(sid, 'What were you given?')).notes || []).filter((n) => n.includes('This ran in the git worktree')).length;
+  await T.ask(sid, `Look in ${fs.realpathSync(FEAT)} 2 times`);
+  const first = await notes();
+  await T.ask(sid, `Look in ${fs.realpathSync(FEAT)} 1 time`);
+  const again = await notes(), none = await notes();
+  check(first === 1 && again === 1 && none === 0, `another worktree is said once with the next message, and again after a later one (${[first, again, none]})`);
+  T.req.destroy();
+}
 
 // the session says it works in another worktree
 await rpc({ type: 'send', sid, text: `workplace set ${JSON.stringify(fs.realpathSync(FEAT))}` });

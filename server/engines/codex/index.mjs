@@ -37,6 +37,9 @@ const runs = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { r
 // Where IroWell installs its own Codex, under an engine's folder (`home`); one installed before the contract is in the
 // state folder itself.
 export const installationIn = (home) => codexInstallation(path.join(home, 'runtimes'), path.join(home, '..', '..', 'runtimes'));
+// Whether IroWell installed a Codex runtime in `home` before (any version), or an earlier IroWell beside it.
+const installedBefore = (home) => [path.join(home, 'runtimes'), path.join(home, '..', '..', 'runtimes')]
+  .some((root) => fs.existsSync(root) && fs.readdirSync(root).some((n) => n.startsWith('codex-')));
 
 export default defineEngine({ ...support, create });
 
@@ -520,7 +523,12 @@ function create(host) {
       const s = installation.status();
       return { ok: s.installed && !why, ...(s.installed ? { version: s.version } : {}), ...(s.path ? { path: s.path } : {}), ...(why ? { why } : {}) };
     },
-    install: () => installation.install(),
+    // (update: where IroWell installed one before, this release's version comes too, and runs from then on)
+    async install({ update = false } = {}) {
+      if (!update) return installation.install();
+      if (!installedBefore(host.home)) return;
+      if (installation.status().source !== 'pinned') await installation.install(); else await installation.check();
+    },
     agent,
     account,
     async login({ method, id, answer }) {

@@ -27,25 +27,32 @@ if [ "$NODE" != node ]; then
   export PATH
 fi
 packages() {
-  npm install --omit=dev --no-audit --no-fund # (the Agent SDK is optional: npm goes on without it where it fails)
-  # The newest Agent SDK (and so Claude Code): it doesn't update itself. Offline, keep the pinned one.
-  npm install --omit=dev --no-audit --no-fund --save-optional @anthropic-ai/claude-agent-sdk@latest || echo "could not fetch the newest Agent SDK; keeping the pinned one" >&2
+  npm install --omit=dev --no-audit --no-fund # (an engine's packages are optional: npm goes on without them where they fail)
+  # The newest of the packages that are engines' runtimes (Claude Code's: the Agent SDK): they don't update themselves.
+  # Offline, keep the pinned ones.
+  latest=$("$NODE" daemon.mjs --engine-packages | sed 's/$/@latest/' | tr '\n' ' ' | sed 's/ $//') || latest=''
+  if [ -n "$latest" ]; then
+    # shellcheck disable=SC2086 # (one word a package)
+    npm install --omit=dev --no-audit --no-fund --save-optional $latest || echo "could not fetch the newest engine packages ($latest); keeping the pinned ones" >&2
+  fi
 }
 # Start from the packages of the release in use: npm then only fetches what changed.
 if [ ! -e node_modules ] && [ -d "$ROOT/current/node_modules" ]; then cp -R "$ROOT/current/node_modules" ./node_modules; fi
 packages
-# Claude Code must run. Its ~250 MB binary can come out of a copy damaged with no error from cp or npm (on an
-# NFS home, 4 MB of one came out as zeros, and every session then failed), and npm, which only compares
-# version numbers, would never fetch it again. So a release whose Claude Code doesn't run gets its packages
-# again from scratch, and if it still doesn't run, the install fails with why.
-if [ -d node_modules/@anthropic-ai/claude-agent-sdk ] && ! "$NODE" daemon.mjs --check-cli; then
+# The engines that come in these packages must run. Claude Code's ~250 MB binary can come out of a copy damaged with
+# no error from cp or npm (on an NFS home, 4 MB of one came out as zeros, and every session then failed), and npm,
+# which only compares version numbers, would never fetch it again. So a release whose packaged engine doesn't run
+# gets its packages again from scratch, and if it still doesn't run, the install fails with why. (One whose packages
+# npm skipped is no engine here at all, and isn't checked.)
+if ! "$NODE" daemon.mjs --check-packages; then
   echo "fetching the packages again" >&2
   rm -rf node_modules
   packages
-  "$NODE" daemon.mjs --check-cli # (installed but damaged: the install fails, as before; an SDK npm skipped is no Claude at all)
+  "$NODE" daemon.mjs --check-packages
 fi
-# The Codex runtime this release pins, where Codex was installed before (offline, say: the account panel offers it again)
-IRO_DIR="$ROOT" "$NODE" daemon.mjs --prepare-codex || echo "could not prepare Codex; Claude remains available" >&2
+# The runtimes of engines that install their own, this release's version where one was installed before (offline,
+# say: the account panel offers it again). One that can't is said; the others remain available.
+IRO_DIR="$ROOT" "$NODE" daemon.mjs --prepare-engines || :
 # The release new daemons start from (`current`) and the attach.mjs clients run: this one, on a host that
 # has none yet (a fresh install). An update becomes them once its daemon has taken over (daemon.mjs,
 # makeCurrent): a release only prepared, perhaps never switched to, must not be what a daemon started after

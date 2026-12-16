@@ -90,13 +90,15 @@ const exactly = (problems, ...patterns) => problems.length === patterns.length &
 // ---- declarations and operations ----
 {
   const all = Object.fromEntries(ids.map((id) => [id, true]));
-  const base = { id: 'x', label: 'X', vendor: 'Y' };
+  const base = { id: 'x', label: 'X', vendor: 'Y', env: ['X_SESSION'] };
   const less = (own) => ({ ...base, supports: { ...all, ...own } });
   check(!declarationProblems(less({})).length && !declarationProblems(less({ fork: no('can’t'), compact: todo('later') })).length, 'a complete declaration is taken');
   check(exactly(declarationProblems(less({ fork: undefined, compact: false, side: no(''), 'turn.send': no('can’t'), telepathy: true })), /^fork: not answered/, /^compact: answer/, /^side: answer/, /^turn\.send: .*without it/, /^telepathy: no such/),
     'one left open, without a reason, without a required feature or with an unknown one is not');
   check(exactly(declarationProblems(less({ 'item.tool': no('x') })), /^item\.subagent: not without item\.tool/), 'nor one with a feature that needs a missing one');
   check(exactly(declarationProblems({ ...less({}), vendor: '', quirks: {}, create: 1 }), /^vendor: missing/, /^quirks: not in the contract/, /^create: not a function/), 'nor one with fields of its own');
+  check(exactly(declarationProblems({ ...less({}), env: undefined, packages: [] }), /^packages: not a list/, /^env: missing/) && !declarationProblems({ ...less({ tasks: no('x') }), env: undefined, packages: ['x-runtime'] }).length,
+    'packages: npm names, if any; env: the variables of its processes, with tasks');
   let threw = '';
   try { defineEngine(less({ fork: undefined })); } catch (e) { threw = e.message; }
   check(/engine x doesn't fit the contract:\n {2}fork: not answered/.test(threw), 'registering it fails and says why');
@@ -112,7 +114,7 @@ const exactly = (problems, ...patterns) => problems.length === patterns.length &
 }
 
 // ---- the engines there are ----
-const base = () => ({ id: 'x', label: 'X', vendor: 'Y', supports: Object.fromEntries(ids.map((id) => [id, true])) });
+const base = () => ({ id: 'x', label: 'X', vendor: 'Y', env: ['X_SESSION'], supports: Object.fromEntries(ids.map((id) => [id, true])) });
 check(same(ENGINES.map((e) => e.id), ['claude', 'codex']) && ENGINES.every((e) => !declarationProblems(e).length), 'what Claude and Codex declare fits');
 check(fs.readFileSync(FILE, 'utf8') === matrix(), 'docs/engines.md is up to date (else: node server/engines/matrix.mjs)');
 check(exactly(declarationProblems({ ...base(), icon: '<img src=x>' }), /^icon: not an SVG/) && !declarationProblems({ ...base(), icon: '<svg viewBox="0 0 24 24"></svg>' }).length, 'an icon is an SVG or nothing');

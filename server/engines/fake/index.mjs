@@ -98,7 +98,7 @@ export function fakeEngine({ id = 'fake-a', label = 'Fake A', vendor = 'Nobody',
   const off = Array.isArray(without) ? Object.fromEntries(without.map((f) => [f, 'switched off'])) : { ...without };
   for (const [f, { needs = [] }] of Object.entries(FEATURES)) { const n = needs.find((x) => off[x]); if (n) off[f] ||= off[n]; } // (what needs it goes too)
   return defineEngine({
-    id, label, vendor,
+    id, label, vendor, env: ['FAKE_SESSION'],
     supports: Object.fromEntries(Object.keys(FEATURES).map((f) => [f, off[f] ? no(off[f]) : true])),
     create(host) { return create(host, (f) => supports(this, f), { script, pace }); },
   });
@@ -373,7 +373,7 @@ function create(host, can, { script, pace }) {
   const fresh = (a, from = {}) => ({ id: randomUUID(), cwd: a.cwd, title: '', at: Date.now(), turns: [], ...from });
   return only('engine', {
     async runtime() { return installed ? { ok: true, version: '1.0.0', path: '/usr/bin/fake' } : { ok: false, why: 'not installed' }; },
-    async install() { installed = true; },
+    async install({ update = false } = {}) { if (!update) installed = true; },
     async account() { return who; },
     async login({ method, id, answer }) {
       if (!method && !id) return { methods: [{ id: 'browser', label: 'In the browser' }, { id: 'key', label: 'API key' }] };

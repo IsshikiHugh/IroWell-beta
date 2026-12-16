@@ -289,7 +289,9 @@ export const OPS = {
   // (`newer`, asked for: of an engine that comes with IroWell's own packages, the newer one an update of the server brings,
   // if one is out: its name and version)
   runtime: op('engine', ['runtime'], { 'newer?': 'bool' }, { ok: 'bool', 'version?': 'str', 'path?': 'str', 'why?': 'str', 'newer?': { name: 'str', version: 'str' } }),
-  install: op('engine', ['runtime.install'], {}, DONE),
+  // (update: the server is being updated (daemon.mjs --prepare-engines): where one of IroWell's was installed before, the
+  // version this release pins comes too; nothing where none was)
+  install: op('engine', ['runtime.install'], { 'update?': 'bool' }, DONE),
   account: op('engine', ['account'], {}, ACCOUNT),
   // One step of signing in: what to show next. `answer` is what the user put in the step before.
   login: op('engine', ['account'], { 'method?': 'str', 'id?': 'str', 'answer?': 'str' },
