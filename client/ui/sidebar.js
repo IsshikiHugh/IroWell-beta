@@ -221,7 +221,7 @@ export function createSidebar({ sessions, current, call, post, engines, forwarde
     const st = sessionStatus(s);
     const row = h('div', `sess ${st}` + (sid === current() ? ' active' : ''));
     const color = sessionColor(s.color);
-    // its leading bar; the default accent otherwise. A detached row not open goes grey whatever its colour (style.css).
+    // its leading bar; the default accent otherwise. A detached row not open goes grey whatever its colour (style/sidebar.css).
     if (color && !(st === 'detached' && sid !== current())) row.style.setProperty('--sc', color);
     row.dataset.sid = sid;
     row.tabIndex = 0;
@@ -275,7 +275,7 @@ export function createSidebar({ sessions, current, call, post, engines, forwarde
   }
   const saveCollapsed = () => { try { localStorage.setItem('iro-collapsed-dirs', JSON.stringify([...collapsedDirs])); } catch {} };
 
-  // The logo as a mask its marks paint in their own colour (style.css: .fwd-logo). (The SVG itself, put in the page,
+  // The logo as a mask its marks paint in their own colour (style/feed.css: .fwd-logo). (The SVG itself, put in the page,
   // drew nothing there: its masks are found by id.)
   document.documentElement.style.setProperty('--logo-mask', `url("data:image/svg+xml,${encodeURIComponent(logoSvg('#000', 'mask'))}")`);
 

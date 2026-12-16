@@ -32,7 +32,7 @@ export const sessionColor = (color) => { const c = SESSION_COLORS[color] || (/^#
 
 export function createTheme({ serverId, current, call, openModal, closeModal }) {
   // The theme colour: the open session's own (/color), else the server's, picked in Settings (each machine
-  // keeps its own), else the built-in clay of style.css; it colours the whole page, sidebar included. The server's
+  // keeps its own), else the built-in clay of style/base.css; it colours the whole page, sidebar included. The server's
   // is also --base-accent / --base-fill (a session row with no colour of its own).
   // Until the server's settings arrive, the one this browser saw last for that server (no flash of clay).
   let baseColor = null, shownColor = null;
@@ -65,7 +65,7 @@ export function createTheme({ serverId, current, call, openModal, closeModal }) 
     }
     setTabIcon(c || getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
   }
-  // The tab icon: the logo in the page's accent colour (style.css's clay when no colour is picked), on a light
+  // The tab icon: the logo in the page's accent colour (style/base.css's clay when no colour is picked), on a light
   // sharp-cornered frame 5 clear of it all round. Each side of the frame: a 45° cut through the two line tips at a
   // corner, a straight line across the notch along the tip's own 30° edge, and the 22.5° rise and fall of the line's
   // peak; the hole is a regular octagon. The four sides are the same, turned.

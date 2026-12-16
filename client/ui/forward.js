@@ -12,7 +12,7 @@ export function createForward({ sessions, current, connected, call, reopen, rend
   // typed in the input goes first, as the session's message.
   let forward = null; // the server's: { sessions: [{ cid, sid, uid, since }], slack: { set, connected, error } }
   let fwdBack = null, fwdLogo = null;
-  // (Slack's mark, from send's own icon, for the messages sent from Slack: style.css, .turn-q-slack)
+  // (Slack's mark, from send's own icon, for the messages sent from Slack: style/feed.css, .turn-q-slack)
   document.documentElement.style.setProperty('--slack-mask', `url("data:image/svg+xml,${encodeURIComponent($('send').querySelector('.ic-slack').outerHTML.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" '))}")`);
   const forwarded = (s) => !!(nativeId(s) && !s.draft && forward?.sessions.some((x) => x.cid === nativeId(s)));
   async function loadForward() {

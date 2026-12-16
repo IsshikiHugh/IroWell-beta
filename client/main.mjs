@@ -67,7 +67,7 @@ try { privateDir(LOCAL_DIR); } catch (e) { console.error(`could not make ${LOCAL
 // This process's own code (the modules it loaded as it started: server/shared.mjs among them, which says what
 // a release is made of), and whether it has changed on disk since: then this client is older than its code,
 // and what it does (an update, say) may no longer fit the rest. Its failures say so, and how to get out.
-const OWN_FILES = [...['client.mjs', 'main.mjs', 'skills.mjs', 'run.mjs', 'release.mjs', 'targets.mjs', 'plugins.mjs', 'connections.mjs', 'ports.mjs', 'updates.mjs',
+const OWN_FILES = [...['client.mjs', 'main.mjs', 'root.mjs', 'skills.mjs', 'run.mjs', 'release.mjs', 'targets.mjs', 'plugins.mjs', 'connections.mjs', 'ports.mjs', 'updates.mjs',
   'peers.mjs', 'settings.mjs', 'usage.mjs', 'convert.mjs', 'web.mjs'].map((f) => path.join(HERE, f)), path.join(SERVER_DIR, 'shared.mjs')];
 const ownCode = () => OWN_FILES.map((f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } }).join('\0');
 const OWN_AT_START = ownCode();

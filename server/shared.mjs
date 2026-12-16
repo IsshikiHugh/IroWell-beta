@@ -7,6 +7,9 @@ import { createHash } from 'node:crypto';
 
 // The code of server/ a release carries (package*.json: npm rewrites them)
 export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'usage.mjs', 'pricing.mjs', 'tools.mjs', 'history.mjs',
+  'daemon/files.mjs', 'daemon/handover.mjs', 'daemon/jobs.mjs', 'daemon/lists.mjs', 'daemon/peers.mjs',
+  'daemon/processes.mjs', 'daemon/reach.mjs', 'daemon/units.mjs', 'daemon/workplace.mjs',
+  'daemon/btw.mjs', 'daemon/folders.mjs', 'daemon/media.mjs', 'daemon/settings.mjs', 'daemon/util.mjs', 'daemon/host.mjs', 'daemon/local.mjs',
   'core/index.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs',
   'engines/forms.mjs', 'engines/util.mjs',
   'engines/claude/cli.mjs', 'engines/claude/index.mjs', 'engines/claude/prices.mjs', 'engines/claude/support.mjs', 'engines/claude/transcripts.mjs', 'engines/claude/translate.mjs', 'engines/claude/usage.mjs',

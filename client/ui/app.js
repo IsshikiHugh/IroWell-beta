@@ -1,8 +1,5 @@
-import { h, esc, fmtK, markdown, toggleLog, highlight, langOf, relPath, ago, imeKey, windowMs, windowName, windowNow, lacksLimit, limitLevel } from './render.js';
+import { h, imeKey } from './render.js';
 import { usagePanel, contextPanel } from './panels.js';
-import { createResources } from './resources.js';
-import { usagePage } from './usage.js';
-import { openSettings } from './settings.js';
 import { portsButton } from './ports.js';
 import { leftRunningButton, gotLeftRunning } from './leftrunning.js';
 import { createSkillsPage } from './skills.js';
@@ -11,23 +8,32 @@ import { createTodo } from './todo.js';
 import { createWidgets } from './widgets.js';
 import { createPluginsPage } from './plugins.js';
 import { openPicker, closePicker, pickerOpen } from './picker.js';
-import { showLayer, hideLayer, placeNear, dragEdge } from './layer.js';
+import { dragEdge } from './layer.js';
 import { ask, tell } from './dialog.js';
-import { holdToRun, holding } from './hold.js';
+import { holdToRun } from './hold.js';
 import { richInput, REF } from './richinput.js';
 import { initDiagrams } from './diagram.js';
 import { LogoMotion } from './logo-motion.js';
-import { openAccount } from './account.js';
 import { createEngines } from './engines.js';
-import { createFeed } from './feed.js';
-import { ACTIONS, SCOPES, keyOf, isDefault, setKey, resetKey, resetAll, onKeysChange, comboOf, matches, actionFor, problem, keyLabel, label } from './keys.js';
-import { $, alive, inTurn, nonce, nativeId, identity, isEv, meta, lessMotion, fitArea, covered, typingIn } from './shared.js';
-import { OBJ, requestTitle, isCommand, joinText, isQuote, refLabel, imagesIn, numberAttachments, mergeRefs, chipOf, mergeSkills, mentionedSkills, IMAGE_ONLY, quoteBlock, composeMessage, fromSent, fromParts } from './message.js';
-import { pointer, contextMenu, copyText, toast, createModal } from './modal.js';
-import { SESSION_COLORS, sessionColor, createTheme } from './theme.js';
+import { keyOf, matches } from './keys.js';
+import { $, alive, inTurn, nonce, nativeId, identity, isEv, meta, covered, typingIn } from './shared.js';
+import { OBJ, IMAGE_ONLY } from './message.js';
+import { contextMenu, copyText, toast, createModal } from './modal.js';
+import { createTheme } from './theme.js';
 import { createLink } from './link.js';
 import { sessionStatus, countWaits, recountWaits, createSidebar } from './sidebar.js';
 import { createForward } from './forward.js';
+import { createAside } from './aside.js';
+import { createApprovals } from './approvals.js';
+import { createLive } from './live.js';
+import { createModel } from './model.js';
+import { createTurns } from './turns.js';
+import { createComposer } from './composer.js';
+import { createActivity } from './activity.js';
+import { createStatus } from './status.js';
+import { createPages } from './pages.js';
+import { createCommands } from './commands.js';
+import { createConversationMenu } from './conversation-menu.js';
 
 // The dialog (one at a time), with what closing it also does.
 const { openModal, closeModal, leaveModal, onClose: onModalClose, onLeave: onModalLeave } = createModal();
@@ -36,8 +42,6 @@ const { openModal, closeModal, leaveModal, onClose: onModalClose, onLeave: onMod
 // dot sends out rings (something new for you), and once when it or the name is clicked.
 const brandLogo = new LogoMotion(document.querySelector('.brand-logo') || document.createElement('span'), 'brand-logo');
 brandLogo.hold('connect', true); // (the page starts "connecting…")
-let usageSyncing = false; // the usage page's sync bar is under way (gotUsageSync)
-let thinkingEl = null, thinkingLogo = null, thinkingFor = null; // the logo under the latest message while Claude works (syncThinking)
 document.querySelector('.brand-name')?.addEventListener('click', () => brandLogo.once());
 // Commands to the client and the server, and the event stream from them (onStream, below).
 const { post, call, openStream, showServer, mediaSrc, allowPeer, serverId, token, connected, setConnected, setServer, peerDone } = createLink({
@@ -59,9 +63,6 @@ const tilde = (p) => (remoteHome && (p === remoteHome || p.startsWith(remoteHome
 const buffers = {};           // key -> { text, attachments, skills }
 const bufKey = (sid) => nativeId(sessions[sid]) ? identity(sessions[sid]) : sid;
 
-// Per-render state of the open conversation. The feed is a list of turns; each turn is
-// the question (sticky while you scroll its answer), the answer, and a footer.
-let view = null;
 
 // Dropdown looks: a coloured dot per permission mode, signal bars for effort.
 function modeView(opt) {
@@ -80,7 +81,7 @@ function modeItem(opt) {
 // (the anchors make room for it, unless you scrolled them to look further up: then they stay there)
 // (a session's own id: its engine's id for it)
 const progress = createProgress({ call, sessionId: () => nativeId(sessions[current]),
-  onResize: () => { if (placeNewestAnchor.at == null || Math.abs($('rail').scrollTop - placeNewestAnchor.at) <= 2) placeNewestAnchorSoon(); } });
+  onResize: () => { if (turns.placeNewestAnchor.at == null || Math.abs($('rail').scrollTop - turns.placeNewestAnchor.at) <= 2) placeNewestAnchorSoon(); } });
 // Your own to-do list for the open session, in the rail's Todo tab.
 const todo = createTodo({ call, sessionId: () => nativeId(sessions[current]) });
 // The engines that follow the contract (server/engines): what they can do, and the controls drawn from it.
@@ -104,7 +105,7 @@ function engineSeg(on, label, pick, tabs = false) {
 function switchEngine(s, engine) {
   if (!s?.draft || s.pending || s.engine === engine) return;
   Object.assign(s, { engine, choice: undefined });
-  selectedSkills = []; hidePopup();
+  composer.selectedSkills = []; hidePopup();
   localStorage.setItem(`iro-engine:${serverId()}:${s.cwd}`, engine);
   renderFeed();
 }
@@ -136,7 +137,7 @@ function onStream(d) {
     restoreSid = keep ? null : sessions[current]?.pending?.sid || current;
     restoreId = keep ? null : identity(sessions[current]); // a restarted daemon lists it under a new sid
     sessions = Object.fromEntries(Object.entries(sessions).filter(([, s]) => s.draft && !s.pending?.sid));
-    lastSeq = 0; current = keep; syncedAt = Date.now(); forgetSeen(); btwTexts.clear(); replaying = true;
+    lastSeq = 0; current = keep; syncedAt = Date.now(); forgetSeen(); aside.btwTexts.clear(); replaying = true;
     setConnected(false); // until the status after the log: as it comes up, folders, limits and settings load again
     renderList(); renderFeed();
     // Nothing open to come back to (a fresh page, a client restart): the plan usage page, not whichever
@@ -232,7 +233,7 @@ function setConn(up, text, error, t = {}) {
   const was = connected();
   setConnected(up);
   if (up && !was && current && sessions[current]?.dormant) loadTranscript(current); // asked for before the connection was up
-  if (up && !was && !$('usageView').hidden && !redrawUsagePage) showUsagePage({ quiet: true }); // (opened before it was)
+  if (up && !was && !$('usageView').hidden && !status.redrawUsagePage) showUsagePage({ quiet: true }); // (opened before it was)
   const c = $('conn');
   c.innerHTML = '';
   // One line under the name: the dot and the server (cut short when it does not fit), then the buttons.
@@ -253,7 +254,7 @@ function setConn(up, text, error, t = {}) {
   const ports = portsButton(t, { openModal, closeModal, post, onClose: onModalClose });
   if (ports) line.append(ports);
   // What sessions that have ended left running (ui/leftrunning.js): there while there is any.
-  line.append(leftRunningButton({ openModal, closeModal, post, onClose: onModalClose, tilde: (p) => tilde(p), facts: (p) => procFacts(p), title: procTitle }));
+  line.append(leftRunningButton({ openModal, closeModal, post, onClose: onModalClose, tilde: (p) => tilde(p), facts: (p) => activity.procFacts(p), title: activity.procTitle }));
   if (up && !t.deploying) {
     if (!stopBtn) {
       stopBtn = h('button', 'conn-icon conn-stop', '⏻');
@@ -323,14 +324,14 @@ function forgetServer() {
   closeBtw();
   showPage(null);
   closeFloating(false); closeModal();
-  resources.reset();
+  conversationMenu.resources.reset();
   for (const k of Object.keys(buffers)) delete buffers[k];
-  btwTexts.clear();
+  aside.btwTexts.clear();
   sessions = {};
   current = null; restoreSid = null; restoreId = null; wantNonce = null; wantDraft = null;
-  lastSeq = 0; setFolders(null); remoteHome = null; skew = 0;
+  lastSeq = 0; setFolders(null); remoteHome = null; activity.skew = 0;
   appSettings = null;
-  levels.clear();
+  status.levels.clear();
   // Forward mode is the old server's: until the new one says otherwise (loadForward), none. Kept, the page stayed
   // dimmed over a server that never came up.
   forgetForward();
@@ -423,25 +424,25 @@ function apply(e) {
   if (e.sid === current && !replaying) {
     if (e.kind === 'created') opened(e.sid); // (asked for here, or the one open before a reconnect)
     else {
-      pendingUi.stick ??= following();
+      pendingUi.stick ??= turns.following();
       appendEvent(e);
-      const sent = e.kind === 'user_text' && view?.turn?.seq === e.seq;
+      const sent = e.kind === 'user_text' && turns.view?.turn?.seq === e.seq;
       // a new message is pinned at the top (not the log replayed right after a (re)connect, nor the earlier
       // conversation of a reattached session: that scrolled smoothly past every turn, for seconds)
       // (not one that comes while you read further up, a queued message's or another page's: only one just sent here)
       if (sent && !s.pastLoading && !replaying && Date.now() - syncedAt > 2000
-        && (!scrolledUp || Date.now() - sentAt < 15000)) {
+        && (!turns.scrolledUp || Date.now() - turns.sentAt < 15000)) {
         // The scroll to the bottom of a just reattached session's log is still waiting for the next frame, and the
         // feed sits at the top: start from where that scroll ends (its last turn), so it does not cross the whole log
-        const prev = view.turns.at(-2)?.sec;
-        if (pendingUi.stick && prev) { fitFeedPad(); feed().scrollTop = pinTop(feed(), prev); }
-        jumpToTurn(view.turn.sec); pendingUi.stick = false;
+        const prev = turns.view.turns.at(-2)?.sec;
+        if (pendingUi.stick && prev) { fitFeedPad(); turns.feed().scrollTop = turns.pinTop(turns.feed(), prev); }
+        jumpToTurn(turns.view.turn.sec); pendingUi.stick = false;
       }
     }
     pendingUi.controls = true;
-    if (e.kind === 'user_text') { const a = actOf(e.sid); a.turnStart ??= Date.now() - skew; a.tickAt = Date.now(); }
-    if (isEv(e, 'turn.start') && !e.past) { const a = actOf(e.sid); a.turnStart ??= e.ts; a.tickAt = Date.now(); }
-    if (isEv(e, 'turn.end')) actOf(e.sid).turnStart = null;
+    if (e.kind === 'user_text') { const a = activity.actOf(e.sid); a.turnStart ??= Date.now() - activity.skew; a.tickAt = Date.now(); }
+    if (isEv(e, 'turn.start') && !e.past) { const a = activity.actOf(e.sid); a.turnStart ??= e.ts; a.tickAt = Date.now(); }
+    if (isEv(e, 'turn.end')) activity.actOf(e.sid).turnStart = null;
   }
   // (a text or thinking that begins: what comes of it is typed into its place)
   if (isEv(e, 'item') && e.ev.phase === 'start' && e.ev.kind !== 'tool') streamed({ op: 'start', sid: e.sid, block: e.ev.kind, parent: e.ev.parent }, replaying);
@@ -503,7 +504,7 @@ function failPending(stand, back) {
   current = null;
   if (!sessions[back]) { renderList(); renderFeed(); return; }
   // What was typed while the branch was starting comes along, after what that session kept in its input.
-  const text = input.value, images = attachments, skills = selectedSkills;
+  const text = composer.input.value, images = composer.attachments, skills = composer.selectedSkills;
   select(back);
   putBack(text, images, undefined, skills);
 }
@@ -530,29 +531,29 @@ function flushUi() {
   if (twin) { opened(twin); return renderList(); }
   renderList();
   if (controls) renderControls(); // first: it can change the feed's height
-  if (view) { fitFeedPad(); holdPin(); } // the reply fills the blank space below
-  if (stick && !pinned) scrollDown();
+  if (turns.view) { fitFeedPad(); holdPin(); } // the reply fills the blank space below
+  if (stick && !turns.pinned) turns.scrollDown();
 }
 
 // ---------------------------------------------------------------- sidebar / header
 
 // The sessions' list, by folder, and the page's minute clock.
 const { renderList, gotSeen, setFolders, loadFolders, openHistory, folders, now: clockNow, forgetSeen, unfold } = createSidebar({
-  sessions: () => sessions, current: () => current, call, post, engines, forwarded: (s) => forwarded(s), tilde, skew: () => skew, brandLogo, updateTabTitle,
+  sessions: () => sessions, current: () => current, call, post, engines, forwarded: (s) => forwarded(s), tilde, skew: () => activity.skew, brandLogo, updateTabTitle,
   renderUsageCard, schedule, select, newDraft, addSession, dropFolder, openModal, closeModal });
 // Forward mode: the open session's conversation goes on in a Slack thread.
 const { forwarded, loadForward, gotForward, canForward, renderForward, toggleForward, forget: forgetForward } = createForward({
   sessions: () => sessions, current: () => current, connected, call, reopen, renderControls, renderList,
-  typed: () => input.value.trim() || attachments.length, sendTyped: () => sendNow() });
+  typed: () => composer.input.value.trim() || composer.attachments.length, sendTyped: () => sendNow() });
 
 // send(), for the message typed before forwarding began.
 async function sendNow() {
   const s = sessions[current];
-  const text = input.value;
-  const images = attachments.map(({ media_type, data }) => ({ media_type, data }));
+  const text = composer.input.value;
+  const images = composer.attachments.map(({ media_type, data }) => ({ media_type, data }));
   remember(text);
   const ok = await call('send', { sid: current, text: text.trim() ? text : IMAGE_ONLY, images });
-  if (ok !== undefined && sessions[current] === s && input.value.startsWith(text)) clearComposer(input.value.slice(text.length).replace(/^\s*\n/, ''));
+  if (ok !== undefined && sessions[current] === s && composer.input.value.startsWith(text)) clearComposer(composer.input.value.slice(text.length).replace(/^\s*\n/, ''));
 }
 
 // A new session starts with the defaults from Settings (model, effort, permissions, kept on the server per
@@ -600,19 +601,19 @@ function select(sid) {
   // Each session keeps its own input: what you typed here waits for you to come back, and the
   // session you open shows its own (empty if nothing). An empty draft goes away when you leave it.
   if (current !== sid) {
-    const empty = !input.value.trim() && !attachments.length;
+    const empty = !composer.input.value.trim() && !composer.attachments.length;
     // (while a reconnect replays the log nothing is open yet: what is typed belongs to the session it brings back)
     const from = current ? bufKey(current) : restoreId || restoreSid;
     if (from) {
       if (empty) delete buffers[from];
-      else buffers[from] = { text: input.value, attachments, skills: selectedSkills };
+      else buffers[from] = { text: composer.input.value, attachments: composer.attachments, skills: composer.selectedSkills };
     }
     // (one with a model, effort or permissions picked is kept: those were lost with it)
     const d = current && sessions[current];
     if (empty && d?.draft && !d.pending && !Object.values(d.choice || {}).some((v) => v != null)) delete sessions[current];
     const b = buffers[bufKey(sid)];
-    input.value = b?.text || ''; attachments = b?.attachments || []; selectedSkills = b?.skills || [];
-    histIndex = null; inputExpanded = false;
+    composer.input.value = b?.text || ''; composer.attachments = b?.attachments || []; composer.selectedSkills = b?.skills || [];
+    composer.histIndex = null; composer.inputExpanded = false;
     renderAttachments(); hidePopup();
   }
   restoreSid = restoreId = null; // picked: the replay does not take you back to the one open before
@@ -626,7 +627,7 @@ function select(sid) {
 // belongs to the open session follows it.
 function opened(sid) {
   current = sid;
-  if (btw && btw.sid !== sid) closeBtw(); // the side window belongs to the session it asks about
+  if (aside.btw && aside.btw.sid !== sid) closeBtw(); // the side window belongs to the session it asks about
   renderFeed();
   refreshBtwList();
   if (!sessions[sid]?.draft) { pollStats(); loadActivity(sid); }
@@ -702,7 +703,7 @@ function renderQueue() {
       const sid = current;
       const r = await call('queue', { sid, op: 'remove', qid: q.qid });
       // (taken out of the queue on the server: back into that session's input, after what is typed there, open or not)
-      if (r && current === sid) { putBack(r.text, r.images, r.parts, r.skills); input.focus(); } else if (r) putBackInto(sid, r.text, r.images, [], r.parts, r.skills);
+      if (r && current === sid) { putBack(r.text, r.images, r.parts, r.skills); composer.input.focus(); } else if (r) putBackInto(sid, r.text, r.images, [], r.parts, r.skills);
     };
     row.append(h('span', 'q-tag', 'Queued'), text, now, x);
     return row;
@@ -713,689 +714,68 @@ function renderQueue() {
 // The page's colours: a session's own (/color), else the server's.
 const { applyTheme, gotThemeColor, setThemeColor, setColor } = createTheme({ serverId, current: () => current, call, openModal, closeModal });
 
-// ---------------------------------------------------------------- activity indicator (above the composer)
-// Like the terminal's spinner: what is running now, for how long, whether the server is still
-// talking to us, and which background tasks (background shells, subagents) are alive.
+const activity = createActivity({
+  get sessions() { return sessions; },
+  schedule,
+  get current() { return current; },
+  get call() { return call; },
+  get TASK_KIND() { return TASK_KIND; },
+  syncThinking,
+  get connected() { return connected; },
+  get waitingLabel() { return waitingLabel; },
+  get turns() { return turns; },
+  unpin,
+  placeNewestAnchorSoon,
+  get engines() { return engines; },
+  get aside() { return aside; }
+});
+function loadOverview(...args) { return activity.loadOverview(...args); }
+function onActivity(...args) { return activity.onActivity(...args); }
+function loadActivity(...args) { return activity.loadActivity(...args); }
+function renderActivity(...args) { return activity.renderActivity(...args); }
+function showRailTab(...args) { return activity.showRailTab(...args); }
 
-const actOf = (sid) => (sessions[sid].act ??= { tasks: [] });
+const model = createModel({
+  get sessions() { return sessions; },
+  get current() { return current; },
+  get engines() { return engines; },
+  get connected() { return connected; },
+  engineSeg,
+  showAccount,
+  switchEngine,
+  get openModal() { return openModal; },
+  get closeModal() { return closeModal; },
+  get input() { return composer.input; },
+  stepAnchor
+});
+function closeFloating(...args) { return model.closeFloating(...args); }
+function refreshModelBtn(...args) { return model.refreshModelBtn(...args); }
+function showModelDialog(...args) { return model.showModelDialog(...args); }
 
-// The server's clock can be off from this computer's, and the times it sends (a turn's start, a task's, a
-// process's) are on its clock: `skew` is this computer's time less the server's, as of its last heartbeat.
-let skew = 0;
-const secsSince = (t) => Math.max(0, (Date.now() - skew - t) / 1000); // since `t`, a time on the server's clock
-
-function onActivity(d) {
-  const s = sessions[d.sid];
-  if (!s) return;
-  const a = actOf(d.sid);
-  if (d.op === 'tick') { if (d.at) skew = Date.now() - d.at; a.turnStart = d.turnStart; a.tickAt = Date.now(); }
-  else if (d.op === 'tasks') { a.told = (a.told || 0) + 1; setTasks(d.sid, d.tasks); a.procs = d.procs || []; schedule(); }
-  if (d.sid === current) renderActivity();
-}
-
-async function loadActivity(sid) {
-  const told = sessions[sid]?.act?.told, r = await call('activity', { sid }, { quiet: true });
-  if (!r || !sessions[sid]) return;
-  const a = actOf(sid);
-  // (the server keeps the start of its last turn when idle too: taken, the next turn's clock began at that one's age)
-  Object.assign(a, { turnStart: r.state === 'running' || r.state === 'waiting' ? r.turnStart : null, tickAt: Date.now() });
-  if (a.told === told) { setTasks(sid, r.tasks); a.procs = r.procs || []; } // (else the server has told its tasks since: this answer is older)
-  if (sid === current) renderActivity();
-  schedule(); // (loadOverview asks this for every busy session at once: one redraw)
-}
-
-// A session's background tasks, open or not: one that was listed and is gone has finished. The last few
-// that finished stay listed (the Tasks tab), with when that was seen.
-function setTasks(sid, tasks = []) {
-  const s = sessions[sid], a = actOf(sid);
-  const live = new Set(tasks.map((t) => t.id));
-  for (const t of a.tasks || []) {
-    if (!live.has(t.id)) (s.finishedTasks ||= []).unshift({ kind: kindOf(t), title: t.description || t.id, ended: Date.now() });
-  }
-  if (s.finishedTasks) s.finishedTasks.length = Math.min(s.finishedTasks.length, 3);
-  a.tasks = tasks;
-}
-
-const fmtSecs = (s) => (s < 60 ? `${Math.floor(s)}s` : s < 3600 ? `${Math.floor(s / 60)}m ${Math.floor(s % 60)}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`);
-
-// How the busy line's list and the Tasks tab describe a background task and a process.
-const kindOf = (t) => TASK_KIND[t.type] || (t.type && t.type !== 'task' ? 'subagent' : 'task');
-const runningFor = (t) => t.started && `running for ${fmtSecs(secsSince(t.started))}`;
-const taskFacts = (t) => [t.summary, runningFor(t), t.toolUses != null && `${t.toolUses} tool calls`, t.lastTool && `last: ${t.lastTool}`].filter(Boolean).join(' · ');
-const procFacts = (p) => [runningFor(p), p.pid && `pid ${p.pid}`, p.children && `${p.children} child process${p.children > 1 ? 'es' : ''}`].filter(Boolean).join(' · ');
-// A process by its command; a systemd unit by its name.
-const procTitle = (p) => p.name || p.cmd || `pid ${p.pid}`;
-
-function renderActivity() {
-  const s = sessions[current];
-  syncThinking();
-  const bar = $('busy');
-  const turn = !!s && inTurn(s), busy = turn && connected();
-  const a = s ? actOf(current) : null;
-  const tasks = [...(a?.tasks || []).map((t) => [kindOf(t), t.description || t.id, taskFacts(t)]),
-    ...(a?.procs || []).map((p) => ['process', procTitle(p), procFacts(p)])]; // [kind, title, facts]
-  renderRunList();
-  bar.hidden = !turn && !tasks.length;
-  if (bar.hidden) return;
-  const asking = busy && s.state === 'waiting';
-  bar.classList.toggle('waiting', asking);
-  bar.classList.toggle('idle', !busy);
-  // Waiting on you: the line takes you to what waits (it can be below what shows, the turn pinned at its top).
-  const main = bar.querySelector('.act-main');
-  main.tabIndex = asking ? 0 : -1;
-  main.title = asking ? 'Show it' : '';
-
-  let label = 'Working…';
-  if (!turn) label = 'Turn finished · background work still running';
-  else if (!connected()) label = 'Not connected · the turn goes on on the server';
-  else if (asking) label = waitingLabel();
-  else if (view?.sid === current) {
-    const turnSec = view.turn?.sec;
-    const running = [...view.tools.values()].filter((t) => t.status === 'running' && turnSec?.contains(t.card)).pop();
-    const live = view.live.get('');
-    if (running) {
-      const secs = running.startedAt ? secsSince(running.startedAt) : null;
-      label = `Running ${running.name}${running.label ? ' · ' + running.label : ''}${secs != null ? ' · ' + fmtSecs(secs) : ''}`;
-    } else if (live?.block === 'text') label = 'Writing…';
-    else if (live?.block === 'thinking') label = 'Thinking…';
-  }
-  $('act-label').textContent = label;
-
-  const parts = [];
-  if (busy && a.turnStart) parts.push(`turn ${fmtSecs(secsSince(a.turnStart))}`); // (the label may have a time of its own: the tool's)
-  const meta = $('act-meta');
-  meta.textContent = parts.join(' · ');
-  meta.className = '';
-  // Alive? The daemon ticks every 3s while busy. (A quiet CLI is normal during a long tool; not shown.)
-  if (busy && a.tickAt && Date.now() - a.tickAt > 12000) {
-    meta.textContent += ' · no heartbeat from the server for ' + fmtSecs((Date.now() - a.tickAt) / 1000);
-    meta.className = 'bad';
-  }
-
-  const btn = $('act-tasks');
-  btn.hidden = !tasks.length;
-  btn.textContent = `⧉ ${tasks.length} background task${tasks.length > 1 ? 's' : ''}`;
-  const list = $('act-tasklist');
-  if (!tasks.length) list.hidden = true;
-  list.innerHTML = '';
-  for (const [kind, title, facts] of tasks) {
-    const row = h('div', 'act-task');
-    row.append(h('span', 'act-spin small'), h('span', 'act-task-d', title), h('span', 'muted', [kind, facts].filter(Boolean).join(' · ')));
-    list.append(row);
-  }
-}
-$('act-tasks').onclick = () => { $('act-tasklist').hidden = !$('act-tasklist').hidden; };
-// (the approval or question first in the open conversation that still waits)
-function showWaiting() {
-  if (!$('busy').classList.contains('waiting')) return;
-  const box = [...document.querySelectorAll('#feed .approval:not(.settled)')][0];
-  const card = box?.closest('.tool') || box;
-  if (!card) return;
-  for (let g = card.parentElement?.closest('.steps:not(.open)'); g; g = g.parentElement?.closest('.steps:not(.open)')) g.querySelector(':scope > .steps-head')?.click();
-  unpin();
-  card.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  card.querySelector('button.primary, input, textarea')?.focus({ preventScroll: true });
-}
-$('busy').querySelector('.act-main').onclick = showWaiting;
-$('busy').querySelector('.act-main').onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); showWaiting(); } };
-
-// Right rail tabs: Anchors (turns) / Tasks / btw / Todo. The chosen tab is remembered in this browser.
-let railTab = 'anchors';
-try { railTab = localStorage.getItem('iro-rail-tab') || 'anchors'; } catch {}
-function showRailTab(tab) {
-  if (!document.querySelector(`#railtabs button[data-tab="${tab}"]`)) tab = 'anchors'; // (a remembered tab that is no more)
-  railTab = tab;
-  for (const b of document.querySelectorAll('#railtabs button')) b.classList.toggle('active', b.dataset.tab === tab);
-  for (const p of document.querySelectorAll('.rail-pane')) p.hidden = p.dataset.pane !== tab;
-  try { localStorage.setItem('iro-rail-tab', tab); } catch {}
-  if (tab === 'anchors') placeNewestAnchorSoon();
-}
-for (const b of document.querySelectorAll('#railtabs button')) b.onclick = () => showRailTab(b.dataset.tab);
-showRailTab(railTab);
-
-// Right rail, "Tasks" (was "Running"): the main turn, Claude's background tasks (shells, subagents, monitors),
-// processes the session left running on its own (nohup'd experiments…), and busy btw threads.
-function renderRunList() {
-  const box = $('runlist');
-  if (holding(box)) return; // not under a Stop being held: drawn again when it ends
-  const s = sessions[current];
-  box.innerHTML = '';
-  const badge = (n) => { $('taskCount').hidden = !n; $('taskCount').textContent = n || ''; }; // the tab's badge: what is running besides main
-  badge(0);
-  if (!s) return;
-  const a = actOf(current);
-  const rows = [];
-  const row = (kind, title, sub, stop) => {
-    const r = h('div', 'run-item');
-    const top = h('div', 'run-top');
-    const mono = kind === 'shell' || kind === 'process'; // commands in mono, descriptions in sans
-    const t = h('span', 'run-title' + (mono ? ' mono' : ''), title);
-    t.title = title; // (cut short past two lines)
-    top.append(h('span', 'run-kind k-' + kind.replace(/\W/g, ''), kind), t);
-    if (stop) {
-      const b = h('button', 'run-stop', 'Stop');
-      b.title = stop.title;
-      b.onclick = (ev) => ev.stopPropagation();
-      holdToRun(b, stop.run);
-      top.append(b);
-    }
-    r.append(top);
-    if (sub) r.append(h('div', 'run-sub', sub));
-    r.title = title;
-    rows.push(r);
-  };
-  // The main thread is always listed, whatever it is doing.
-  const st = sessionStatus(s);
-  if (inTurn(s)) {
-    row('main', s.state === 'waiting' ? waitingLabel() : ($('act-label').textContent || 'Working…'), a.turnStart ? `running for ${fmtSecs(secsSince(a.turnStart))}` : 'running');
-  } else {
-    row('main', st === 'detached' ? 'Detached' : st === 'draft' ? 'Not started' : 'Idle',
-      st === 'detached' ? `${engines.of(s)?.label || s.engine} conversation is detached` : st === 'draft' ? 'starts when you send the first message' : 'waiting for your next message');
-  }
-  rows[0].classList.add('main-' + (inTurn(s) ? 'busy' : st));
-  for (const t of a.tasks || []) {
-    row(kindOf(t), t.description || t.id, taskFacts(t),
-      alive(s) ? { title: 'Stop this task', run: () => call('stopTask', { sid: current, taskId: t.id }) } : null);
-  }
-  for (const p of a.procs || []) {
-    row('process', procTitle(p), procFacts(p),
-      { title: p.unit ? `Stop the systemd unit ${p.unit}` : 'Send SIGTERM to this process', run: () => call('killProc', { sid: current, pid: p.pid, unit: p.unit }) });
-    if (p.unit) rows[rows.length - 1].title = `${p.unit}\n${p.cmd || ''}`;
-  }
-  if (btw?.streaming != null && btw.sid === current) row('btw', btw.messages[0]?.text || 'side question', 'answering…');
-  badge(rows.length - 1);
-  for (const f of s.finishedTasks || []) {
-    row(f.kind, f.title, `finished · ${ago(f.ended)}`);
-    rows[rows.length - 1].classList.add('run-done');
-  }
-  box.append(...rows);
-}
-setInterval(() => { if (current && $('busy').hidden && document.visibilityState === 'visible') renderRunList(); }, 5000);
-$('runlist').addEventListener('holdend', () => setTimeout(renderRunList));
-
-// Background work of every session, for the sidebar colours (tasks/processes of other sessions).
-async function loadOverview() {
-  const list = await call('overview', {}, { quiet: true });
-  if (!list) return;
-  for (const o of list) {
-    const s = sessions[o.sid];
-    if (!s) continue;
-    const a = actOf(o.sid);
-    if (!o.tasks) setTasks(o.sid, []);
-    if (!o.procs) a.procs = [];
-    if ((o.tasks && !a.tasks?.length) || (o.procs && !a.procs?.length)) loadActivity(o.sid);
-  }
-  schedule();
-}
-// (a hidden tab asks nothing: showing it again (comeBack) brings it up to date)
-setInterval(() => { if (document.visibilityState === 'visible') loadOverview(); }, 30000);
-setInterval(() => { if (!$('busy').hidden) renderActivity(); }, 1000);
-
-// ---------------------------------------------------------------- status line (under the composer)
-// What the terminal status line shows: mode, model @ effort, directory, branch, tokens, cost,
-// time, lines, context use, 5-hour and weekly plan limits, session name and id.
-
-const EFFORTS = [
-  ['low', 'Low', 'Fastest; least thinking'],
-  ['medium', 'Medium', 'Balanced'],
-  ['high', 'High', 'Thinks more before answering'],
-  ['xhigh', 'Extra high', 'Deep thinking for hard problems'],
-  ['max', 'Max', 'Everything it has; slowest'],
-];
-function effortBars(value) {
-  const level = { none: 0, minimal: 1, ultra: 5 }[value] ?? EFFORTS.findIndex((e) => e[0] === value) + 1;
-  const bars = h('span', 'bars' + (value === 'max' || value === 'ultra' ? ` ${value}` : ''));
-  for (let i = 1; i <= 5; i++) bars.append(h('span', i <= level ? 'on' : ''));
-  return bars;
-}
-
-// Effort: the button shows the level; clicking opens a slider (left = low, right = max).
-function effortSlider(value, onInput, choices = EFFORTS) {
-  const wrap = h('div', 'eff-slider');
-  const range = h('input');
-  range.type = 'range'; range.min = '0'; range.max = String(choices.length - 1); range.step = '1'; range.disabled = choices.length < 2;
-  range.value = String(Math.max(0, choices.findIndex((e) => e[0] === value)));
-  const ticks = h('div', 'eff-ticks');
-  choices.forEach(([, label], i) => {
-    const t = h('span', null, label);
-    t.style.left = `${(i / Math.max(1, choices.length - 1)) * 100}%`;
-    t.onclick = () => { range.value = String(i); paint(); onInput(choices[i][0]); };
-    ticks.append(t);
-  });
-  const desc = h('div', 'eff-desc');
-  function paint() {
-    const i = Number(range.value);
-    range.style.setProperty('--fill', `${(i / Math.max(1, choices.length - 1)) * 100}%`);
-    ticks.querySelectorAll('span').forEach((t, j) => t.classList.toggle('on', j === i));
-    desc.textContent = choices[i][2];
-  }
-  range.oninput = () => { paint(); onInput(choices[range.value][0]); };
-  paint();
-  wrap.append(range, ticks, desc);
-  wrap.step = (d) => { range.value = String(Math.min(choices.length - 1, Math.max(0, Number(range.value) + d))); paint(); return choices[range.value][0]; };
-  return wrap;
-}
-// Under a list of models (the model panel's, /model's): in `box`, the effort slider of model `value` of picker `v`
-// (engines.js), showing `effort`; `set` gets each one picked. Returns it (null: the model has no efforts).
-function modelEffort(box, v, value, effort, set, keep = false) {
-  const levels = v.efforts(value);
-  if (!levels.length) { box.replaceChildren(); return null; }
-  // (one the model doesn't take: the model's own default, else its first, which `set` gets too unless `keep`;
-  // none known yet: left so, until you pick one)
-  if ((effort || v.fallback) && !levels.some((e) => e[0] === effort)) {
-    const preferred = v.fallback?.(value);
-    effort = levels.some((e) => e[0] === preferred) ? preferred : levels[0][0];
-    if (!keep) set(effort);
-  }
-  const slider = effortSlider(effort, set, levels);
-  box.replaceChildren(h('div', 'mp-sep'), slider);
-  return slider;
-}
-
-// The model and effort button opens the same panel as ⌥M.
-const MODEL_BTN_TITLE = $('modelBtn').title;
-function refreshModelBtn() {
-  const btn = $('modelBtn');
-  const s0 = sessions[current];
-  if (!s0) { btn.disabled = true; return; }
-  const c = engines.label(s0), live = connected() && (s0.draft || alive(s0));
-  const { name, effort: v, text: label } = c;
-  btn.disabled = !live || !!s0.pending || !!c.why;
-  btn.title = c.why || MODEL_BTN_TITLE;
-  // (redrawn only when it changes: the bars stay as they are while a turn streams, so Ultra's runs its course)
-  const shown = `${name}\n${v}\n${label}`;
-  if (btn.dataset.shown === shown) return;
-  btn.dataset.shown = shown;
-  const eff = h('span', 'dd-effort');
-  eff.append(effortBars(v), h('span', 'dd-label', label));
-  btn.replaceChildren(h('span', 'dd-label mb-name', name), ...(label ? [eff] : [])); // (a model without effort levels has none to show)
-}
-
-// The open popover (the model panel): { el, anchor, key(ev), onClose(apply) }. A click elsewhere
-// closes it and applies; another menu opening closes it without.
-let floating = null;
-function closeFloating(apply) {
-  if (floating) hideLayer(!!apply);
-}
-function openFloating(el, anchor, opts = {}) {
-  const f = { el, anchor, ...opts };
-  showLayer(el, { anchor, onClose: (how) => {
-    if (floating === f) floating = null;
-    el.remove();
-    anchor.classList.remove('open');
-    f.onClose?.(how === true || how === 'outside');
-  } });
-  document.body.append(el);
-  placeNear(el, anchor.getBoundingClientRect(), { gap: 8, above: true }); // (its button is at the foot of the page)
-  anchor.classList.add('open');
-  floating = f;
-}
-
-// ⌥M: models (↑ ↓) and effort (← →) in one panel; Enter applies, Esc cancels. At its top, the provider
-// (each engine's). A draft can change to the other one (applied with the rest); a session
-// that has started stays with its own.
-async function openModelPanel() {
-  const anchor = $('modelBtn');
-  const s = sessions[current];
-  if (!s || anchor.disabled) return;
-  const own = s.engine, switchable = !!s.draft && !s.pending;
-  const pop = h('div', 'popover model-pop');
-  const tabs = h('div', 'seg mp-tabs'), body = h('div', 'mp-body'); // (the segmented control the usage page's views use)
-  tabs.setAttribute('role', 'tablist');
-  pop.append(h('div', 'pop-title', 'Model & effort'), tabs, body, h('div', 'pop-hint', '↑ ↓ model · ← → effort · Enter apply · Esc cancel'));
-  const tabEls = engineSeg(null, (e) => e.vendor, show, true);
-  for (const t of tabEls) {
-    t.disabled = t.dataset.engine !== own && !switchable;
-    if (t.disabled) t.title = 'A session stays with the provider it started on: start a new session for the other';
-    t.onmousedown = (ev) => ev.preventDefault(); // (the input keeps the focus, and with it the panel's keys)
-  }
-  tabs.append(...tabEls);
-  // What the panel shows: one provider's models and efforts (`view`), drawn into `body`.
-  let view = null, asked = 0;
-  async function engineView(engine) {
-    const p = await engines.picker(engine === own ? s : { engine, draft: true, cwd: s.cwd });
-    return { ...p, index: Math.max(0, p.choices.findIndex((m) => m.value === p.value)),
-      ...(p.choices.length ? {} : { fix: ['Runtime & account', () => { closeFloating(false); showAccount(engine); }] }) };
-  }
-  async function show(engine) {
-    if (view?.engine === engine) return;
-    tabEls.forEach((t) => { t.classList.toggle('active', t.dataset.engine === engine); t.setAttribute('aria-selected', String(t.dataset.engine === engine)); });
-    const me = ++asked;
-    body.replaceChildren(h('div', 'mp-note', 'Loading…'));
-    const v = { engine, ...await engineView(engine) };
-    if (me !== asked || (view && !pop.isConnected)) return; // (closed meanwhile: the first view is drawn before the panel opens)
-    view = v;
-    if (!v.choices.length) {
-      body.replaceChildren(h('div', 'mp-note', v.empty));
-      if (v.fix) { const b = h('button', 'mp-fix', v.fix[0]); b.type = 'button'; b.onclick = v.fix[1]; body.append(b); }
-      if (pop.isConnected) placeNear(pop, anchor.getBoundingClientRect(), { gap: 8, above: true });
-      return;
-    }
-    v.start = v.choices[v.index].value;
-    const list = h('div', 'mp-list'), effortBox = h('div');
-    v.rows = v.choices.map((m, i) => {
-      const r = h('div', 'dd-item');
-      const t = h('span', 'dd-rich');
-      t.append(h('span', 'dd-label', m.displayName || m.value), h('span', 'dd-desc', m.description || ''));
-      r.append(t, h('span', 'dd-check'));
-      r.onmousedown = (ev) => { ev.preventDefault(); v.index = i; v.mark(); v.renderEffort(); };
-      r.ondblclick = () => closeFloating(true);
-      list.append(r);
-      return r;
-    });
-    v.mark = () => v.rows.forEach((r, i) => { r.classList.toggle('hover', i === v.index); r.querySelector('.dd-check').textContent = i === v.index ? '✓' : ''; });
-    v.renderEffort = () => {
-      const value = v.choices[v.index].value;
-      v.slider = modelEffort(effortBox, v, value, v.effort, (x) => { v.effort = x; }, value === v.start);
-      effortBox.hidden = !v.slider;
-    };
-    v.renderEffort();
-    body.replaceChildren(list, effortBox);
-    v.mark();
-    if (pop.isConnected) placeNear(pop, anchor.getBoundingClientRect(), { gap: 8, above: true }); // (the other provider's list: another height)
-    v.rows[v.index].scrollIntoView({ block: 'nearest' });
-  }
-  await show(own); // (drawn first: the panel opens at the height it has)
-  if (sessions[current] !== s) return;
-  openFloating(pop, anchor, {
-    key(ev) {
-      const act = actionFor(ev, 'model'), v = view;
-      if (v?.rows && (act === 'model.next' || act === 'model.prev')) { v.index = (v.index + (act === 'model.next' ? 1 : v.choices.length - 1)) % v.choices.length; v.mark(); v.renderEffort(); v.rows[v.index].scrollIntoView({ block: 'nearest' }); return true; }
-      if (v?.slider && (act === 'effort.down' || act === 'effort.up')) { v.effort = v.slider.step(act === 'effort.down' ? -1 : 1); return true; }
-      if (ev.key === 'Enter') { closeFloating(true); return true; }
-      if (ev.key === 'Escape') { closeFloating(false); return true; }
-      return false;
-    },
-    async onClose(apply) {
-      const v = view;
-      if (!apply || !v?.rows) return;
-      if (v.engine !== own) switchEngine(s, v.engine);
-      await v.apply(v.choices[v.index].value, v.effort, v.start);
-    },
-  });
-  view?.rows?.[view.index].scrollIntoView({ block: 'nearest' });
-}
-
-$('modelBtn').onclick = () => (floating?.anchor === $('modelBtn') ? closeFloating(true) : openModelPanel());
-
-// /model: the session's models in a dialog, the effort under them (the levels of the model picked). A click picks a
-// model (↑ ↓ and Enter too), ← → or the slider the effort; Apply, Enter on the picked model or a double click sets both.
-async function showModelDialog() {
-  const s = sessions[current];
-  if (!s) return;
-  const v = await engines.picker(s);
-  if (sessions[current] !== s) return;
-  const body = openModal('Model');
-  if (!v.choices.length) return void body.append(meta(v.empty));
-  let index = Math.max(0, v.choices.findIndex((m) => m.value === v.value)), effort = v.effort, slider = null;
-  const start = v.choices[index].value;
-  const apply = async () => { closeModal(); await v.apply(v.choices[index].value, effort, start); };
-  const rows = v.choices.map((m, i) => {
-    const row = h('div', 'hrow'), t = h('div', 't', m.displayName || m.value);
-    t.append(h('span', 'hrow-check'));
-    row.append(t, h('div', 'm', m.description || m.value));
-    row.onclick = () => { if (i === index && document.activeElement === row) return void apply(); index = i; mark(); drawEffort(); };
-    row.ondblclick = apply;
-    return row;
-  });
-  const effortBox = h('div'), go = h('button', 'primary', 'Apply');
-  go.type = 'button';
-  go.onclick = apply;
-  const mark = () => rows.forEach((r, i) => { r.querySelector('.hrow-check').textContent = i === index ? '✓' : ''; });
-  const drawEffort = () => { slider = modelEffort(effortBox, v, v.choices[index].value, effort, (x) => { effort = x; }); };
-  const actions = h('div', 'modal-actions');
-  actions.append(go);
-  body.append(...rows, effortBox, actions);
-  mark(); drawEffort();
-  body.closest('.modal').addEventListener('keydown', (ev) => {
-    const act = actionFor(ev, 'model');
-    if (slider && (act === 'effort.down' || act === 'effort.up') && !(ev.target instanceof HTMLInputElement)) { ev.preventDefault(); effort = slider.step(act === 'effort.down' ? -1 : 1); }
-  });
-}
-
-// ⇧Tab cycles the permissions through the options the engine marks for it, like the terminal (engines.js).
-const cycleMode = () => { if (sessions[current]) engines.cycle(); };
-
-// ⌥M is a dead key on some layouts (US Extended: an accent waiting for the next letter). The
-// system starts composing it into the focused field before the page sees keydown, so
-// preventDefault can't stop it. A composition that starts right after ⌥M is ended at once and
-// the field put back as it was; otherwise the accent lands in the input, and keys pressed while it
-// is pending (← → in the panel) reach the page twice.
-let deadKey = null; // { el, value, start, end, until }
-function guardDeadKey() {
-  const el = document.activeElement;
-  if (!el || !('selectionStart' in el) || el.readOnly) return;
-  if (!(deadKey?.el === el && deadKey.composing)) deadKey = { el, value: el.value, start: el.selectionStart, end: el.selectionEnd };
-  deadKey.until = Date.now() + 100; // it arrives with the key press, not later (later is typing)
-}
-document.addEventListener('compositionstart', (ev) => {
-  if (deadKey?.el !== ev.target) return;
-  deadKey.composing = true;
-  if (Date.now() > deadKey.until) { deadKey = null; return; }
-  setTimeout(() => { const el = deadKey?.el; if (el && document.activeElement === el) { el.blur(); el.focus(); } }); // commits it
-}, true);
-document.addEventListener('compositionend', (ev) => {
-  const g = deadKey;
-  if (g?.el !== ev.target) return;
-  deadKey = null;
-  setTimeout(() => {
-    if (g.el.value === g.value) return;
-    g.el.value = g.value;
-    g.el.setSelectionRange(g.start, g.end);
-    g.el.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-}, true);
-
-// Each press of a key acts once in a popover: a keydown that isn't a repeat counts only after a
-// keyup of that key (a pending composition can deliver one press twice).
-const keysDown = new Set();
-document.addEventListener('keyup', (ev) => keysDown.delete(ev.code), true);
-window.addEventListener('blur', () => keysDown.clear());
-
-document.addEventListener('keydown', (ev) => {
-  if (floating?.key && !matches('model.panel', ev)) {
-    const again = !ev.repeat && keysDown.has(ev.code);
-    keysDown.add(ev.code);
-    if (again && /^Arrow/.test(ev.key)) { ev.preventDefault(); ev.stopPropagation(); return; }
-    if (floating.key(ev)) { ev.preventDefault(); ev.stopPropagation(); return; }
-  }
-  if (matches('model.panel', ev)) {
-    if ($('modal') || covered()) return; // (it opened behind the dialog, and took its keys)
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (ev.altKey) guardDeadKey();
-    if (floating?.anchor === $('modelBtn')) closeFloating(true); // ⌥M again closes (and applies)
-    else openModelPanel();
-    return;
-  }
-  // Not while typing somewhere else (btw's follow-up, an answer box, the title): ⇧Tab moves focus there.
-  const elsewhere = ev.target !== input && typingIn(ev.target);
-  if (matches('mode.cycle', ev) && !$('modal') && !covered() && !elsewhere) { ev.preventDefault(); cycleMode(); }
-  const step = matches('anchor.prev', ev) ? -1 : matches('anchor.next', ev) ? 1 : 0;
-  if (step && !$('modal') && !floating && !covered() && !elsewhere) { ev.preventDefault(); stepAnchor(step); }
-}, true);
-
-function countdown(iso, days) {
-  if (!iso) return '';
-  const s = Math.max(0, (new Date(iso) - Date.now()) / 1000);
-  const pad = (n) => String(Math.floor(n)).padStart(2, '0');
-  return days ? `${pad(s / 86400)}d${pad((s % 86400) / 3600)}h` : `${pad(s / 3600)}h${pad((s % 3600) / 60)}m`;
-}
-// How far into its window a limit is, 0..1, from the reset time and the window's length. Local time
-// on the page's minute clock; the reset time is set again by each new reading (every 5 minutes).
-function windowElapsed(iso, windowMs) {
-  if (!iso) return null;
-  const left = new Date(iso) - clockNow();
-  return Number.isFinite(left) ? Math.min(1, Math.max(0, 1 - left / windowMs)) : null;
-}
-// The sidebar's usage card: one row per limit, the number and a thin bar, with a small triangle
-// under the bar for how far the reset window has run. Its colour (`level`, render.js limitLevel) is
-// where the limit is heading by its reset, not only how much is used.
-function usageMeter(el, label, pct, extra, title, elapsed, level) {
-  el.innerHTML = '';
-  el.className = 'uc-meter' + (pct == null ? ' none' : level === 'hot' || level === 'warm' ? ' ' + level : '');
-  const time = h('span', 'uc-time');
-  if (pct != null && elapsed != null) {
-    const tick = h('span', 'uc-tick');
-    tick.style.left = `${elapsed * 100}%`;
-    time.append(tick);
-  }
-  el.append(meterTop(label, pct == null ? '—' : `${Math.round(pct)}%`), fillBar('uc-bar', 'uc-fill', Math.min(100, pct || 0)), time);
-  el.title = [title, extra && `resets in ${extra}`].filter(Boolean).join('\n');
-}
-// A meter's line: what it measures, and at its right how far it is (`pct`, as text). (the usage card's, the usage
-// page's sync bar, the update's steps)
-function meterTop(label, pct, tag = 'span') {
-  const top = h(tag, 'uc-top');
-  top.append(h('span', null, label), h('span', 'uc-pct', pct));
-  return top;
-}
-// A meter's bar (`cls`), filled `width`% (its fill: `fillCls`). (the usage card's, the sync bar, the context meter)
-function fillBar(cls, fillCls, width) {
-  const bar = h('span', cls), fill = h('span', fillCls);
-  fill.style.width = `${width}%`;
-  bar.append(fill);
-  return bar;
-}
-// Plan limits are per engine and account, not per session: the server keeps one level of each and pushes every newer
-// one (a session finishing a turn, its samples). `levels`: engine -> { limits: { five, week } as ./render.js reads
-// them, at: the server's time of it, forecast: usageForecast's { week }, where the weekly level is heading }.
-const levels = new Map();
-const levelOf = (engine) => levels.get(engine) || levels.set(engine, { limits: null, at: 0, forecast: null }).get(engine);
-// The engine whose usage the card and the Usage page show: picked on the page, kept in this browser.
-const USAGE_ENGINE_KEY = 'iro-usage-provider';
-let usageEngine = localStorage.getItem(USAGE_ENGINE_KEY) || '';
-// The engines of this server are known (or others than before): one that isn't there gives way to the first of them.
-function usageEngines() {
-  const tabs = $('usageProvider').childElementCount;
-  if (!$('usageView').hidden) { drawUsageTabs(); if ($('usageProvider').childElementCount !== tabs) redrawUsagePage?.(); }
-  if (engineList().some((e) => e.id === usageEngine)) return renderUsageCard();
-  const first = engineList()[0]?.id;
-  if (!first) return renderUsageCard();
-  if ($('usageView').hidden) { usageEngine = first; renderUsageCard(); loadLimits(); } else showUsagePage({ quiet: true, engine: first });
-}
-const usageLabel = (id) => engineList().find((e) => e.id === id)?.label || id;
-function renderUsageCard() {
-  $('usageBtn').querySelector('.uc-head > span').textContent = usageEngine ? `${usageLabel(usageEngine)} usage` : 'Usage';
-  const { limits, forecast } = levelOf(usageEngine);
-  // (a window whose reset time has passed is over: nothing used in it yet, until a new number arrives)
-  for (const [id, key] of [['sb-5h', 'five'], ['sb-7d', 'week']]) {
-    const w = windowNow(limits?.[key], clockNow()), ms = windowMs(limits?.[key], key), name = windowName(limits?.[key], key);
-    // (a plan with one limit alone: the other's row is left out)
-    $(id).hidden = lacksLimit(limits, key);
-    usageMeter($(id), name.short, w?.pct, countdown(w?.resets, key === 'week'), name.limit, windowElapsed(w?.resets, ms),
-      limitLevel(w, ms, { forecast: key === 'week' ? forecast?.week : null, now: clockNow() }));
-  }
-}
-function miniMeter(el, label, pct, extra, title) {
-  el.innerHTML = '';
-  if (pct == null) { el.hidden = true; return; }
-  el.hidden = false;
-  // Quiet by default: grey until half used, dark amber after that, deep red when nearly full.
-  const level = pct >= 85 ? 'hot' : pct >= 50 ? 'warm' : 'ok';
-  el.className = 'sb-meter ' + level;
-  el.append(h('span', 'sb-lab', label), fillBar('mini', 'mini-fill', Math.min(100, pct)));
-  if (extra) el.append(h('span', 'sb-dim', extra));
-  el.title = title || '';
-}
-function setItem(id, text, title) {
-  const el = $(id);
-  el.textContent = text || '';
-  el.hidden = !text;
-  el.title = title || '';
-}
-function renderStatus() {
-  const s = sessions[current];
-  renderUsageCard();
-  $('statusbar').hidden = !s;
-  document.querySelector('.head-sub').hidden = !s || s.draft;
-  renderWorkplace(s && !s.draft ? s.stats?.work : null);
-  if (!s) return;
-  const st = s.stats || {};
-  refreshModelBtn();
-  setItem('sb-dir', `${tilde(st.cwd || s.cwd || '')}${st.branch ? ' · ' + st.branch : ''}`, `${st.cwd || s.cwd}${st.branch ? '\ngit branch: ' + st.branch : ''}`);
-  // (cut short at its start, style.css: the folder's own name and the branch are what tell it apart)
-  const dir = $('sb-dir');
-  if (dir.textContent) dir.replaceChildren(h('bdi', null, dir.textContent));
-  const se = st.session;
-  setItem('sb-tokens', se ? `↑${fmtK(se.inTok)} ↓${fmtK(se.outTok)}` : '', 'tokens in / out this session');
-  setItem('sb-cost', se && se.cost != null ? `$${(se.cost || 0).toFixed(2)}` : '', 'this session at API rates');
-  setItem('sb-time', se ? `⏱ ${fmtSecs((se.durationMs || 0) / 1000)}` : '', 'session duration');
-
-  const ctx = st.ctx;
-  miniMeter($('sb-ctx'), 'Context', ctx?.pct, ctx ? `${fmtK(ctx.used)} / ${fmtK(ctx.max)}` : '', ctx ? `context window: ${fmtK(ctx.used)} of ${fmtK(ctx.max)} tokens · click for details` : '');
-  // (an engine that can't say: greyed out, with the reason)
-  const unsaid = engines.missing(s, 'context');
-  if (unsaid) miniMeter($('sb-ctx'), 'Context', 0, '', unsaid);
-  $('sb-ctx').classList.toggle('off', !!unsaid);
-  const sid = $('sb-sid');
-  const id = st.nativeSessionId || nativeId(s);
-  sid.innerHTML = '';
-  sid.hidden = !id;
-  sid.title = id ? `Session ID ${id} (click to copy)` : '';
-  if (id) {
-    const dot = h('span', 'sid-dot');
-    dot.style.background = sessionColor(s.color) || 'var(--base-fill)'; // the session's colour, as in the sidebar
-    const copy = h('span', 'sid-copy');
-    copy.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>';
-    sid.append(dot, h('span', null, id.slice(0, 8)), copy); // the short form; the copy is the full id
-  }
-}
-// Beside the title: the git worktree the session works in (named when it isn't the session folder's own
-// checkout) and its branch. `w`: stats.work (daemon: workplace()), null outside git.
-const BRANCH_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 3-7 2.5-7 4.5"/></svg>';
-function renderWorkplace(w) {
-  const el = $('sb-work');
-  el.hidden = !w;
-  if (!w) return;
-  const name = w.root.split('/').pop();
-  el.innerHTML = w.other && name !== w.branch ? '<span class="wt"></span>' : '';
-  el.firstChild?.append(name);
-  if (w.branch) { el.insertAdjacentHTML('beforeend', BRANCH_ICON); el.append(h('span', null, w.branch)); }
-  else if (!el.firstChild) el.append(h('span', 'wt', name));
-  el.title = `${w.other ? 'Worktree' : 'Folder'}: ${w.root}${w.branch ? `\nBranch: ${w.branch}` : ''}`;
-}
-$('sb-sid').onclick = () => {
-  const id = nativeId(sessions[current]);
-  if (id) copyText(id, $('sb-sid'), 'Session ID copied');
-};
-
-
-// The page also asks for the level every 5 minutes while in view, and on coming back to it; the server asks the
-// engine at most once per 5 minutes. (`levels`: above, at the usage card)
-let redrawUsagePage = null; // set while the plan usage page is open
-// `other`: of another account than the one shown, so it takes its place whenever it was read.
-function gotLimits(l, engine, other = false) {
-  const now = levelOf(engine);
-  if (!other && (!l || l.t <= now.at)) return;
-  now.limits = l; now.at = l?.t || 0;
-  if (engine !== usageEngine) return;
-  renderUsageCard();
-  redrawUsagePage?.();
-}
-async function loadLimits(engine = usageEngine) {
-  if (!engine) return; // (the server's engines aren't known yet: usageEngines loads them once they are)
-  call('usageForecast', { engine, cached: true }, { quiet: true }).then((f) => { if (f) { levelOf(engine).forecast = f; renderUsageCard(); } });
-  gotLimits(await call('limits', { engine }, { quiet: true }), engine);
-}
-const STALE_LIMITS = 5 * 60000;
-// (`at` is a server's time: the reading's)
-const comeBack = () => { if (connected() && document.visibilityState === 'visible' && Date.now() - skew - levelOf(usageEngine).at > STALE_LIMITS) loadLimits(); };
-document.addEventListener('visibilitychange', comeBack);
-document.addEventListener('visibilitychange', () => { if (connected() && document.visibilityState === 'visible') loadOverview(); }); // (not polled while hidden)
-// While the page is in view, a new reading every 5 minutes: keeps the numbers and the reset times right.
-setInterval(() => { if (connected() && document.visibilityState === 'visible') loadLimits(); }, STALE_LIMITS);
-window.addEventListener('focus', comeBack);
-async function pollStats() {
-  const sid = current;
-  const s = sessions[sid];
-  if (!connected() || !alive(s)) return renderStatus();
-  const told = s.statsTold;
-  const st = await call('stats', { sid }, { quiet: true });
-  // (not over stats the server sent meanwhile: this answer may be from before them, a turn's end say)
-  if (st && sessions[sid] && sessions[sid].statsTold === told) { sessions[sid].stats = st; if (sid === current) renderControls(); }
-}
-setInterval(() => { if (current) renderStatus(); }, 30000); // countdowns
+const status = createStatus({
+  get clockNow() { return clockNow; },
+  drawUsageTabs,
+  get engineList() { return engineList; },
+  showUsagePage,
+  get sessions() { return sessions; },
+  get current() { return current; },
+  refreshModelBtn,
+  get tilde() { return tilde; },
+  get activity() { return activity; },
+  get engines() { return engines; },
+  get call() { return call; },
+  get connected() { return connected; },
+  loadOverview,
+  renderControls
+});
+function usageEngines(...args) { return status.usageEngines(...args); }
+function loadLimits(...args) { return status.loadLimits(...args); }
+function gotLimits(...args) { return status.gotLimits(...args); }
+function meterTop(...args) { return status.meterTop(...args); }
+function renderUsageCard(...args) { return status.renderUsageCard(...args); }
+function pollStats(...args) { return status.pollStats(...args); }
+function renderStatus(...args) { return status.renderStatus(...args); }
+function fillBar(...args) { return status.fillBar(...args); }
 
 // The title is edited in place: Enter or leaving it saves, Esc puts the old name back.
 $('title').onkeydown = (ev) => {
@@ -1437,1078 +817,72 @@ async function detachSession(typed) {
   if (r?.unsent) gotUnsent(sid, { ...r.unsent, first: false }); // (a message sent a moment ago: never got to Claude)
 }
 
-// ---------------------------------------------------------------- feed: turns
-
-const feed = () => $('feed');
-const nearBottom = () => { const f = feed(); return f.scrollHeight - f.scrollTop - f.clientHeight < 120; };
-const scrollDown = () => { const f = feed(); f.scrollTop = f.scrollHeight; scrolledUp = false; };
-
-// The logo turning under the latest message while the main process works: a message sent now would wait for it
-// (starting the session counts too, not waiting on you). It also keeps the end of the reply clear of the composer.
-// When the work ends it finishes its turn, then hides, keeping its place (the feed does not jump at the end of every
-// turn; a feed drawn anew drops it); it is always the feed's last child.
-function syncThinking() {
-  const s = sessions[current];
-  const on = !!s && view?.sid === current && connected() && (s.state === 'running' || !!s.pending);
-  // (a feed drawn anew drops it: back it goes, as long as it turns for this session, ending its turn or not)
-  if (on || (thinkingLogo?.running && thinkingFor === current)) {
-    if (!thinkingEl) { thinkingEl = h('div', 'feed-thinking'); thinkingLogo = new LogoMotion(thinkingEl, 'feed-thinking'); }
-    thinkingFor = current;
-    placeThinking();
-  }
-  if (on) thinkingEl.classList.remove('idle');
-  if (!thinkingLogo) return;
-  // The message it turned for was just taken back (Stop right after sending it): gone at once, as if never sent.
-  if (!on && thinkingFor === current && Date.now() - (s?.unsentAt || 0) < 3000) {
-    thinkingLogo.cancel();
-    thinkingEl.classList.add('idle');
-    return;
-  }
-  thinkingLogo.hold('work', on);
-  if (!on) thinkingLogo.settled().then(() => { if (!thinkingLogo.running) thinkingEl.classList.add('idle'); });
-}
-function placeThinking() {
-  const f = feed();
-  if (f.lastElementChild === thinkingEl) return;
-  const stick = following();
-  f.append(thinkingEl);
-  fitFeedPad();
-  if (stick) scrollDown();
-}
-// Whatever goes into the feed itself (a turn, a note) goes above it.
-new MutationObserver(() => { if (thinkingEl?.parentElement === feed()) placeThinking(); }).observe(feed(), { childList: true });
-
-// Where you were in a session you left, and what you had opened or typed in it (by its own id, as its input is kept:
-// bufKey; a reconnect gives it a new sid), drawn so again when you come back; at the bottom, it opens at the bottom as before.
-const readings = new Map();
-function saveReading() {
-  if (!view || !sessions[view.sid] || !view.turns.length) return;
-  const f = feed(), key = bufKey(view.sid);
-  const r = { folds: new Map(), drafts: new Map() };
-  for (const t of view.turns) {
-    if (!t.sec.isConnected) continue;
-    t.sec.querySelectorAll('.steps').forEach((g, i) => r.folds.set(`${t.seq}:s${i}`, g.classList.contains('open')));
-    t.sec.querySelectorAll('details').forEach((d, i) => r.folds.set(`${t.seq}:d${i}`, d.open));
-    r.folds.set(`${t.seq}:q`, t.sec.querySelector('.turn-q')?.classList.contains('open'));
-  }
-  for (const c of f.querySelectorAll('.tool[data-id]')) r.folds.set(`t:${c.dataset.id}`, c.classList.contains('open'));
-  // (a question half answered: its ticks and its own answers)
-  for (const [rid, box] of view.approvals) {
-    if (box.classList.contains('settled') || !box.querySelector('.q')) continue;
-    r.drafts.set(rid, { ticked: [...box.querySelectorAll('.opt input')].map((i) => i.checked), own: [...box.querySelectorAll('textarea')].map((t) => t.value) });
-  }
-  if (!nearBottom()) {
-    const top = f.scrollTop + (parseFloat(getComputedStyle(f).getPropertyValue('--fade')) || 0);
-    const t = view.turns.findLast((x) => x.sec.isConnected && x.sec.offsetTop <= top) || view.turns.find((x) => x.sec.isConnected);
-    if (t) Object.assign(r, { seq: t.seq, off: f.scrollTop - t.sec.offsetTop, pinned: pinned === t.sec });
-  }
-  readings.set(key, r);
-}
-// (true when it put the feed where it was)
-function restoreReading(sid) {
-  const r = readings.get(bufKey(sid));
-  if (!r || !view) return false;
-  readings.delete(bufKey(sid));
-  for (const t of view.turns) {
-    t.sec.querySelectorAll('.steps').forEach((g, i) => { const o = r.folds.get(`${t.seq}:s${i}`); if (o != null && o !== g.classList.contains('open')) g.querySelector(':scope > .steps-head')?.click(); });
-    t.sec.querySelectorAll('details').forEach((d, i) => { const o = r.folds.get(`${t.seq}:d${i}`); if (o != null) d.open = o; });
-    const q = t.sec.querySelector('.turn-q');
-    if (r.folds.get(`${t.seq}:q`) && q && !q.classList.contains('open')) q.querySelector('.turn-expand')?.click();
-  }
-  for (const c of feed().querySelectorAll('.tool[data-id]')) {
-    const o = r.folds.get(`t:${c.dataset.id}`);
-    if (o != null && o !== c.classList.contains('open') && !c.querySelector('.q')) c.querySelector('.tool-head')?.click(); // (a question's head folds it instead)
-  }
-  for (const [rid, d] of r.drafts) {
-    const box = view.approvals.get(rid);
-    if (!box || box.classList.contains('settled')) continue;
-    box.querySelectorAll('.opt input').forEach((i, n) => { i.checked = !!d.ticked[n]; });
-    box.querySelectorAll('textarea').forEach((t, n) => { t.value = d.own[n] || ''; fitArea(t); });
-  }
-  const t = r.seq != null ? view.turns.find((x) => x.seq === r.seq) : null;
-  if (!t?.sec.isConnected) return false;
-  fitFeedPad();
-  const f = feed();
-  f.scrollTop = t.sec.offsetTop + r.off;
-  if (r.pinned) pinned = t.sec;
-  return true;
-}
-function renderFeed() {
-  saveReading();
-  const f = feed();
-  const last = view?.turns?.at(-1)?.sec;
-  if (last) feedSizeObserver.unobserve(last);
-  fitObserver.disconnect(); // the old feed's file lists go; the new one observes its own
-  f.innerHTML = '';
-  unpin();
-  $('outline').innerHTML = '';
-  const s = sessions[current];
-  renderQueue(); // first: the queue above the composer is this session's, even if drawing the feed fails below
-  progress.sync(); // and so is the progress list at the rail's foot
-  todo.sync(); // and the to-do list in the rail's Todo tab
-  view = s ? {
-    sid: current, tools: new Map(), groups: new Map(), approvals: new Map(), unsettled: 0, live: new Map(), bare: new Map(),
-    turns: [], turn: null, preamble: h('div', 'preamble'),
-  } : null;
-  if (s) view.feed = feedOf(s);
-  if (!s) { f.append(h('div', 'empty', 'Pick a session on the left, or start one with + on a folder.')); return renderControls(); }
-  if (s.draft && !s.pending) {
-    const intro = h('div', 'draft-intro');
-    const pick = h('div', 'seg draft-engine');
-    pick.setAttribute('role', 'group');
-    pick.setAttribute('aria-label', 'Session engine');
-    pick.append(...engineSeg(s.engine, (e) => e.label, (engine) => { switchEngine(s, engine); input.focus(); }));
-    intro.append(h('div', 'di-t', 'New session'), h('div', 'di-dir', tilde(s.cwd)), pick);
-    f.append(intro);
-    return renderControls();
-  }
-  // A long session opens on its last turns: drawing thousands (Markdown, highlighting, diffs) froze the page
-  // for seconds on every switch. "Show earlier turns" at the top draws more.
-  const from = feedStart(s, s.feedTurns || FEED_TURNS);
-  if (from.hidden > 0) {
-    const btn = h('button', 'feed-earlier', `Show ${Math.min(from.hidden, FEED_MORE)} earlier turn${Math.min(from.hidden, FEED_MORE) > 1 ? 's' : ''} (${from.hidden} not shown)`);
-    btn.onclick = () => showEarlier(s);
-    f.append(btn);
-  }
-  f.append(view.preamble);
-  if (s.dormant && !s.transcript) loadTranscript(current);
-  if (from.index > 0 && s.events[0]?.kind === 'created') appendEvent(s.events[0]);
-  for (let i = from.index; i < s.events.length; i++) appendEvent(s.events[i]);
-  resumeLive(s);
-  if (s.pending?.kind === 'new') startTurn({ text: s.pending.text, images: s.pending.images, shown: s.pending.shown, ts: s.pending.at });
-  if (s.pending) putText(meta(s.pending.kind === 'new' ? 'starting the session…' : 'starting the branch…', 'note pending-note'));
-  fitFeedPad();
-  if (!restoreReading(current)) scrollDown();
-  markActiveTurn();
-  renderControls();
-}
-
-// Where the feed starts drawing for the last `n` turns.
-// Never after a question or approval still waiting for an answer (its card must be there to answer it).
-const FEED_TURNS = 60, FEED_MORE = 100;
-function feedStart(s, n) {
-  const starts = [], open = new Map();
-  s.events.forEach((e, i) => {
-    if (e.kind === 'notify' || e.kind === 'user_text' || (isEv(e, 'turn.start') && !e.of)) starts.push(i);
-    else if (isEv(e, 'ask')) open.set(e.ev.id, i);
-    else if (isEv(e, 'ask.done')) open.delete(e.ev.id);
-  });
-  const hidden = Math.min(starts.length - n, starts.filter((i) => i <= Math.min(...open.values())).length - 1);
-  return hidden > 0 ? { index: starts[hidden], hidden } : { index: 0, hidden: 0 };
-}
-// More of the earlier conversation, keeping the turn that was first on screen where it was. It is found
-// counted from the end (a transcript's turns, a detached session's, have no seq to find it by).
-function showEarlier(s) {
-  const first = view?.turns[0], f = feed();
-  const n = view?.turns.length || 0, offset = first ? first.sec.offsetTop - f.scrollTop : 0;
-  s.feedTurns = (s.feedTurns || FEED_TURNS) + FEED_MORE;
-  renderFeed();
-  const again = n ? view?.turns.at(-n) : null;
-  if (again) { fitFeedPad(); f.scrollTop = again.sec.offsetTop - offset; markActiveTurn(); }
-}
-
-
-// Like the terminal's fullscreen mode, any question can be scrolled up to the very top: the feed
-// always ends with enough blank space for the last one, which its reply then fills. Anchors scroll a
-// question there, and so does each new message, whose reply then grows below it (no following the
-// bottom) until you scroll yourself.
-//
-// While a turn is pinned, nothing else moves the feed: the reply streaming in, the composer or the
-// activity line changing the feed's height, the blank space shrinking. Any scroll of your own unpins it.
-const FEED_PAD = 24;
-let pinned = null;    // the turn section held at the top
-let smoothing = null; // { timer } while jumpToTurn's smooth scroll runs
-const pinTop = (f, sec) => Math.max(0, sec.offsetTop - (parseFloat(getComputedStyle(f).getPropertyValue('--fade')) || 0)); // its card just below the header's fade
-// (not once you scroll up yourself, however little: near the bottom, each frame of the reply pulled you back down.
-// Back at the very bottom, it follows again)
-let scrolledUp = false, sentAt = 0; // (and when this page last sent a message)
-const following = () => !pinned && !scrolledUp && nearBottom(); // keep the bottom in view as the reply grows
-// The blank space is for your last request, not for a turn a background task or subagent started after it:
-// that turn reads on below it, as its reply did, and never lifts your request off the top.
-function fitFeedPad() {
-  const turns = view?.turns || [];
-  const f = feed(), last = (turns.findLast((t) => !t.sec.classList.contains('trigger')) || turns.at(-1))?.sec;
-  // measured with the current padding in place: removing it first would clamp the scroll position (a jump)
-  const content = f.scrollHeight - (parseFloat(getComputedStyle(f).paddingBottom) || 0);
-  const pad = `${Math.max(FEED_PAD, last?.isConnected ? pinTop(f, last) + f.clientHeight - content : 0)}px`;
-  if (f.style.paddingBottom !== pad) f.style.paddingBottom = pad;
-}
-// Puts the pinned turn back at the top, e.g. after the feed grew taller and the browser clamped the
-// scroll position. Not during the smooth scroll there: setting scrollTop would cut it short.
-function holdPin() {
-  if (!pinned || smoothing) return;
-  if (!pinned.isConnected) { pinned = null; return; }
-  const f = feed(), top = pinTop(f, pinned);
-  if (Math.abs(f.scrollTop - top) > 1) f.scrollTop = top;
-}
-function endSmooth() {
-  if (!smoothing) return;
-  clearTimeout(smoothing.timer);
-  smoothing = null;
-  fitFeedPad();
-  holdPin(); // it may have stopped short: the feed changed size while it ran
-}
-function jumpToTurn(sec) {
-  const f = feed();
-  fitFeedPad();
-  pinned = sec;
-  const top = pinTop(f, sec);
-  if (smoothing) clearTimeout(smoothing.timer);
-  smoothing = null;
-  if (Math.abs(f.scrollTop - top) <= 1) return markActiveTurn(); // already there: no scroll, so no scrollend either
-  smoothing = { timer: setTimeout(endSmooth, 1500) }; // in case scrollend never comes
-  f.scrollTo({ top, behavior: lessMotion.matches ? 'instant' : 'smooth' });
-}
-function unpin() {
-  pinned = null;
-  if (smoothing) { clearTimeout(smoothing.timer); smoothing = null; }
-}
-$('feed').addEventListener('scrollend', endSmooth);
-// Scrolling yourself (wheel, touch, keys, the scrollbar, find in page) lets go of the pinned turn.
-$('feed').addEventListener('wheel', (ev) => { unpin(); if (ev.deltaY < 0) scrolledUp = true; }, { passive: true });
-$('feed').addEventListener('touchmove', () => { unpin(); scrolledUp = true; }, { passive: true });
-$('feed').addEventListener('keydown', (ev) => { if (/^(ArrowUp|PageUp|Home)$/.test(ev.key)) scrolledUp = true; });
-$('feed').addEventListener('scroll', () => { const f = feed(); if (scrolledUp && f.scrollHeight - f.scrollTop - f.clientHeight < 4) scrolledUp = false; }, { passive: true });
-$('feed').addEventListener('pointerdown', (ev) => { if (ev.target === feed() || ev.button === 1) unpin(); }); // the scrollbar, middle-click autoscroll
-// Our own scrolling keeps the pinned turn at its spot, so a scroll that moved it elsewhere was yours, except
-// when the browser clamped it: the feed grew taller (the activity line went away) with the old blank space,
-// and the layout was read before the ResizeObserver could refit it. That scroll ends at the very bottom, above
-// the pin, where scrolling yourself (up: not at the bottom; down: past the pin) never does.
-$('feed').addEventListener('scroll', () => {
-  if (!pinned || smoothing || !pinned.isConnected) return;
-  const f = feed(), top = pinTop(f, pinned);
-  if (Math.abs(f.scrollTop - top) <= 2) return;
-  if (f.scrollTop < top && f.scrollHeight - f.clientHeight - f.scrollTop <= 1) { fitFeedPad(); holdPin(); }
-  else unpin();
+const turns = createTurns({
+  get sessions() { return sessions; },
+  get current() { return current; },
+  get connected() { return connected; },
+  get bufKey() { return bufKey; },
+  renderQueue,
+  get progress() { return progress; },
+  get todo() { return todo; },
+  renderControls,
+  engineSeg,
+  switchEngine,
+  get input() { return composer.input; },
+  get tilde() { return tilde; },
+  loadTranscript,
+  get resumeLive() { return resumeLive; },
+  get mediaSrc() { return mediaSrc; },
+  turnMenu,
+  get fmtSecs() { return activity.fmtSecs; },
+  get dropLive() { return dropLive; },
+  get live() { return live; },
+  reopen,
+  get openModal() { return openModal; },
+  get finishLive() { return finishLive; },
+  get call() { return call; },
+  get placeApproval() { return placeApproval; },
+  get finishApproval() { return finishApproval; }
 });
-// The feed's height (window, composer, activity line) and the last turn's height change outside the
-// event flow too, e.g. while the reply streams in: refit the blank space and hold the pin before the
-// frame is painted, so neither shows as a jump.
-const feedSizeObserver = new ResizeObserver(() => { if (view) { fitFeedPad(); holdPin(); } });
-feedSizeObserver.observe($('feed'), { box: 'border-box' }); // not its padding, which fitFeedPad sets
-// A question box leaves room for the conversation (style.css, .turn-q): it shows up to four lines, fewer
-// when that card (24px a line, 30px around them) would take over a third of the feed's height, and an
-// opened one stops short of the feed's. Not a size container query: that would make #feed the containing
-// block of the fixed popups inside it.
-let questionLines = 4;
-new ResizeObserver(() => {
-  const f = feed(), h = f.clientHeight;
-  const set = (name, value) => { if (f.style.getPropertyValue(name) !== value) f.style.setProperty(name, value); };
-  questionLines = Math.max(1, Math.min(4, Math.floor((h / 3 - 30) / 24)));
-  set('--feed-h', `${h}px`);
-  set('--q-lines', String(questionLines));
-  f.classList.toggle('q-one', questionLines === 1);
-}).observe($('feed'));
+showRailTab(activity.railTab);
+function placeNewestAnchorSoon(...args) { return turns.placeNewestAnchorSoon(...args); }
+function renderFeed(...args) { return turns.renderFeed(...args); }
+function saveReading(...args) { return turns.saveReading(...args); }
+function appendEvent(...args) { return turns.appendEvent(...args); }
+function fitFeedPad(...args) { return turns.fitFeedPad(...args); }
+function jumpToTurn(...args) { return turns.jumpToTurn(...args); }
+function holdPin(...args) { return turns.holdPin(...args); }
+function syncThinking(...args) { return turns.syncThinking(...args); }
+function unpin(...args) { return turns.unpin(...args); }
+function stepAnchor(...args) { return turns.stepAnchor(...args); }
+function settleBare(...args) { return turns.settleBare(...args); }
+function target(...args) { return turns.target(...args); }
+function thinkingBlock(...args) { return turns.thinkingBlock(...args); }
+function putText(...args) { return turns.putText(...args); }
+function showOutput(...args) { return turns.showOutput(...args); }
 
-// The time alone today, else with the date (and the year, when not this one).
-function sentLabel(ms) {
-  const d = new Date(ms), now = new Date();
-  const opts = { hour: 'numeric', minute: '2-digit' };
-  if (d.toDateString() !== now.toDateString()) Object.assign(opts, { month: 'short', day: 'numeric' }, d.getFullYear() !== now.getFullYear() && { year: 'numeric' });
-  return d.toLocaleString([], opts);
-}
-
-// A request shows at most four lines (questionLines, above). A longer one is cut there (style.css) and
-// gets the input's corner button, which opens it and closes it again. How many lines it takes changes
-// with the column's width, so each one is measured whenever it is laid out anew.
-const questionObserver = new ResizeObserver((entries) => {
-  for (const { target: text } of entries) {
-    const q = text.closest('.turn-q');
-    if (!q) continue;
-    const long = text.scrollHeight > questionLines * parseFloat(getComputedStyle(text).lineHeight) + 2; // the cut lines count too
-    q.classList.toggle('long', long);
-    if (!long && q.classList.contains('open')) q.querySelector('.turn-expand').click();
-  }
+const live = createLive({
+  get sessions() { return sessions; },
+  get view() { return turns.view; },
+  get replaying() { return replaying; },
+  settleBare,
+  target,
+  thinkingBlock,
+  get following() { return turns.following; },
+  renderActivity,
+  get scrollDown() { return turns.scrollDown; }
 });
+const { itemText, dropStreams, streamed, resumeLive, dropLive, finishLive } = live;
 
-// A request with quotes, drawn from what was typed (`shown`: { text, quotes }): each quote and image the text names
-// as its chip where it was named. Returns the quotes it doesn't name (they go first, with the images).
-function requestTyped(el, shown, images = []) {
-  const quotes = new Map(shown.quotes.map((q) => [q.label, q]));
-  const pics = new Map((images || []).filter((im) => im.placed && im.label).map((im) => [im.label, im]));
-  const named = new Set();
-  let last = 0;
-  for (const m of shown.text.matchAll(REF)) {
-    const q = quotes.get(m[1]), im = pics.get(m[1]);
-    if (!q && !im) continue;
-    if (m.index > last) el.append(shown.text.slice(last, m.index));
-    el.append(q ? chipOf(m[1], { quote: q.quote }) : chipOf(m[1], { src: mediaSrc(im) }));
-    if (q) named.add(m[1]);
-    last = m.index + m[0].length;
-  }
-  if (last < shown.text.length) el.append(shown.text.slice(last));
-  return shown.quotes.filter((q) => !named.has(q.label));
-}
-// A request's text as it was written: its quote lines (> …) as a quote, the images placed in it (OBJ) where
-// they were placed, as chips like the input's.
-function requestText(el, text, images = []) {
-  const placed = (images || []).filter((im) => im.placed);
-  let k = 0;
-  const groups = [];
-  for (const line of text.split('\n')) {
-    const q = /^>\s?(.*)$/.exec(line);
-    const kind = q ? 'quote' : 'text';
-    if (groups.at(-1)?.kind !== kind) groups.push({ kind, lines: [] });
-    groups.at(-1).lines.push(q ? q[1] : line);
-  }
-  for (const g of groups) {
-    if (g.kind === 'quote') { el.append(h('div', 'turn-q-quote', g.lines.join('\n'))); continue; }
-    // (a quote is a block of its own: the empty lines that kept it apart from the text are not needed)
-    const lines = [...g.lines];
-    if (g !== groups[0]) while (lines.length && !lines[0].trim()) lines.shift();
-    if (g !== groups.at(-1)) while (lines.length && !lines.at(-1).trim()) lines.pop();
-    const parts = lines.join('\n').split(OBJ);
-    parts.forEach((t, i) => {
-      if (t) el.append(t);
-      if (i === parts.length - 1) return;
-      const im = placed[k++];
-      if (im) el.append(chipOf(im.label || `p${k}`, { src: mediaSrc(im) }));
-    });
-  }
-}
-function startTurn(e) {
-  const sec = h('section', 'turn');
-  const q = h('div', 'turn-q');
-  const scroll = h('div', 'turn-q-scroll');
-  q.append(scroll);
-  const expand = h('button', 'turn-expand');
-  expand.type = 'button';
-  expand.append($('expandInput').firstElementChild.cloneNode(true)); // the same arrows: outwards, and inwards once open
-  const setOpen = (open) => {
-    q.classList.toggle('open', open);
-    expand.title = open ? 'Show less' : 'Show the whole request';
-    expand.setAttribute('aria-label', expand.title);
-    expand.setAttribute('aria-expanded', String(open));
-  };
-  setOpen(false);
-  expand.onclick = (ev) => {
-    ev.stopPropagation();
-    setOpen(!q.classList.contains('open'));
-    scroll.scrollTop = 0;
-    fitFeedPad(); holdPin(); // the card's height is part of the feed's
-  };
-  q.append(expand);
-  const qText = h('div', 'turn-q-text');
-  const cmd = isCommand(e.text) && /^\s*(\S+)/.exec(e.text);
-  let frontQuotes = [];
-  if (cmd) { // the /name stays code; what you wrote after it reads in serif like any request
-    requestText(qText, e.text.slice(cmd[0].length), e.images);
-    qText.prepend(h('span', 'turn-q-cmd', cmd[1]));
-  } else if (e.shown) frontQuotes = requestTyped(qText, e.shown, e.images);
-  else requestText(qText, e.text, e.images);
-  // Sent from Slack (forward mode): Slack's mark in place of your initial.
-  if (e.via === 'slack') {
-    q.classList.add('slack');
-    const mark = h('span', 'turn-q-slack');
-    mark.title = 'Sent from Slack';
-    qText.prepend(mark);
-  }
-  // The images the text doesn't place come first, as they went to Claude.
-  const front = (e.images || []).filter((im) => !im.placed);
-  if (front.length || frontQuotes.length) {
-    const row = h('div', 'thumbs');
-    for (const im of front) {
-      const img = h('img');
-      img.src = mediaSrc(im);
-      img.loading = 'lazy';
-      // (with its number from the input, as it was named there: p1…)
-      const t = h('span', 'sent-thumb');
-      t.append(img);
-      if (im.label) t.append(h('span', 'ref-label', im.label));
-      row.append(t);
-    }
-    for (const q of frontQuotes) row.append(chipOf(q.label, { quote: q.quote }));
-    scroll.append(row);
-  }
-  scroll.append(qText);
-  questionObserver.observe(qText);
-  const body = h('div', 'turn-body');
-  const foot = h('div', 'turn-foot');
-  // The card sticks only within question + reply: at the end of the reply it is pushed up, so it
-  // never covers the footer (the "done …" line that divides one turn from the next).
-  const main = h('div', 'turn-main');
-  main.append(q);
-  const time = sentTime(e, 'turn-time');
-  if (time) main.append(time);
-  main.append(body);
-  const item = h('div', 'ol-item', requestTitle(e.text).slice(0, 80) || '(image)');
-  item.title = e.text.replaceAll(OBJ, '[image]').slice(0, 400); // (cut short in the rail)
-  const turn = addTurn(e, sec, main, body, foot, item);
-  turn.command = isCommand(e.text) ? e.text.trim() : null;
-  if (turn.command) sec.classList.add('command');
-  q.request = { e, turn }; // (for the right-click menu)
-  if (e.sid) { // ⋯ on the question
-    const more = h('button', 'turn-more', '⋯');
-    more.title = 'More';
-    more.onclick = (ev) => { ev.stopPropagation(); turnMenu(e, turn, more.getBoundingClientRect()); };
-    q.append(more);
-  }
-}
-
-// When a message was sent, in this computer's time zone. A replayed transcript carries the original time
-// (`sent`, null if unknown); otherwise it is the event's own.
-function sentTime(e, cls) {
-  const at = 'sent' in e ? e.sent : e.ts;
-  if (!at) return null;
-  const time = h('time', cls, sentLabel(at));
-  time.dataset.at = at; // (relabelled when the day turns: refreshTimes)
-  time.dateTime = new Date(at).toISOString();
-  time.title = new Date(at).toLocaleString([], { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
-  return time;
-}
-
-// A label says the time alone on the day it was sent, and the date too after that: drawn once, yesterday's still read
-// as today's the morning after. Looked at again as the day turns, and when the tab comes back into view.
-let labelDay = new Date().toDateString();
-function refreshTimes() {
-  const today = new Date().toDateString();
-  if (today === labelDay) return;
-  labelDay = today;
-  for (const t of document.querySelectorAll('#feed time[data-at]')) t.textContent = sentLabel(Number(t.dataset.at));
-}
-setInterval(refreshTimes, 60e3);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshTimes(); });
-
-// A turn's section into the feed (and into the outline, with an `item`), as the current turn.
-function addTurn(e, sec, main, body, foot, item = null) {
-  sec.append(main, foot);
-  feed().append(sec);
-  feedSizeObserver.observe(sec); // its growth eats into the blank space below it
-  const prev = view.turns.at(-1)?.sec;
-  if (prev) feedSizeObserver.unobserve(prev);
-  const turn = { sec, body, foot, group: null, command: null, changes: new Map(), seq: e.seq };
-  view.turn = turn;
-  view.turns.push(turn);
-  turn.outlineItem = item;
-  if (item) {
-    item.onclick = () => jumpToTurn(sec);
-    $('outline').append(item);
-    placeNewestAnchorSoon();
-  }
-  return turn;
-}
-
-// ---- what started a turn you didn't send (the daemon's trigger()) ----
-// A bubble at the turn's head says what it was: a subagent or a background task reporting back, a message from
-// another session, a schedule firing. It opens to what that said. Several at once share the head; one that comes
-// in while Claude works sits in the turn running, where Claude read it.
-const TRIGGER_ICONS = {
-  agent: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13.5h.01M15 13.5h.01"/>',
-  task: '<polyline points="5 16 10 11 5 6"/><line x1="12" y1="18" x2="19" y2="18"/>',
-  session: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
-  wakeup: '<circle cx="12" cy="12" r="8.5"/><polyline points="12 7.5 12 12 15 14"/>',
-  other: '<polyline points="14 9 19 14 14 19"/><path d="M5 4v6a4 4 0 0 0 4 4h10"/>',
-};
-function triggerIcon(source) {
-  const av = h('span', 'trig-av');
-  av.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TRIGGER_ICONS[source] || TRIGGER_ICONS.other}</svg>`;
-  return av;
-}
-function triggerBubble(n, small) {
-  const wrap = h('div', `trig src-${TRIGGER_ICONS[n.source] ? n.source : 'other'}${small ? ' small' : ''}`);
-  const row = h('div', 'trig-row');
-  const btn = h('button', 'trig-btn');
-  btn.type = 'button';
-  const kind = { agent: 'Subagent', task: 'Background task', wakeup: 'Wakeup', session: n.from || 'Another session' }[n.source]
-    || n.from || (n.title ? 'Message' : 'Agent');
-  btn.append(triggerIcon(n.source), h('span', 'trig-kind', kind));
-  btn.append(h('span', 'trig-title', n.title || (n.source === 'other' && !n.from ? 'continued on its own' : '')));
-  const facts = [];
-  if (n.exit != null) facts.push([`exit ${n.exit}`, n.exit ? 'bad' : '']);
-  else if (n.status) facts.push([{ completed: 'done', killed: 'stopped' }[n.status] || n.status, n.status === 'failed' ? 'bad' : '']);
-  if (n.toolUses != null) facts.push([`${n.toolUses} tool${n.toolUses === 1 ? '' : 's'}`]);
-  if (n.durationMs != null) facts.push([fmtSecs(n.durationMs / 1000)]);
-  if (facts.length) {
-    const f = h('span', 'trig-facts');
-    facts.forEach(([t, cls], i) => { if (i) f.append(' · '); f.append(cls ? h('span', cls, t) : t); });
-    btn.append(f);
-  }
-  row.append(btn);
-  const time = !small && sentTime(n, 'trig-time');
-  if (time) row.append(time);
-  wrap.append(row);
-  const body = String(n.body || '').trim();
-  if (body && body !== String(n.title || '').trim()) {
-    btn.append(h('span', 'chev'));
-    btn.setAttribute('aria-expanded', 'false');
-    let pane = null;
-    btn.onclick = () => {
-      if (!pane) { // a command's output stays as printed; anything else is text Claude or a person wrote
-        pane = h('div', 'trig-pane');
-        pane.append(n.source === 'task' ? h('pre', 'trig-out', body) : markdown(body));
-        wrap.append(pane);
-      }
-      const open = !wrap.classList.contains('open');
-      wrap.classList.toggle('open', open);
-      btn.setAttribute('aria-expanded', String(open));
-      fitFeedPad(); holdPin();
-    };
-  } else btn.disabled = true;
-  return wrap;
-}
-function triggerEvent(e) {
-  const t = view.turn;
-  if (t?.head && !t.body.childElementCount) { t.head.append(triggerBubble(e)); return; } // several at once
-  if (e.turn === false && t) { putText(triggerBubble(e, true)); return; } // read in the middle of a turn
-  dropLive('');
-  const sec = h('section', 'turn trigger');
-  const head = h('div', 'trig-head'), body = h('div', 'turn-body'), foot = h('div', 'turn-foot'), main = h('div', 'turn-main');
-  head.append(triggerBubble(e));
-  main.append(head, body);
-  addTurn(e, sec, main, body, foot).head = head; // not an anchor: the outline lists your requests
-}
-
-// Main-thread content goes into the current turn; subagent content into its Agent card.
-function target(parentId) {
-  if (parentId) return view.tools.get(parentId)?.children || null;
-  return view.turn?.body || view.preamble;
-}
-
-function putText(el, parentId) {
-  const t = target(parentId);
-  if (!t) return;
-  if (!parentId && view.turn) view.turn.group = null; // text ends a run of steps
-  t.append(el);
-}
-
-// Consecutive tool calls / thinking collapse into one "steps" line; expand to see them.
-const stepGroups = new WeakMap(); // a group's .steps element -> the group
-const groupOf = (card) => stepGroups.get(card.closest('.steps')); // (also for a subagent's card, inside its Agent card)
-const regroup = (card) => { const g = groupOf(card); if (g) refreshGroup(g); }; // (the head of a card's group, again)
-function putStep(el, api, parentId) {
-  if (parentId) { target(parentId)?.append(el); return; }
-  const turn = view.turn;
-  if (!turn) { view.preamble.append(el); return; }
-  stepInto(turn, el, api);
-}
-function stepInto(turn, el, api) {
-  let g = turn.group;
-  if (!g) {
-    g = { apis: [], thinking: 0, el: h('div', 'steps'), head: h('div', 'steps-head'), list: h('div', 'steps-list') };
-    g.head.onclick = () => { g.el.classList.toggle('open'); g.autoOpened = false; };
-    g.el.append(g.head, g.list);
-    stepGroups.set(g.el, g);
-    turn.body.append(g.el);
-    turn.group = g;
-  }
-  g.list.append(el);
-  if (api) { g.apis.push(api); view.groups.set(api.card.dataset.id, g); } else g.thinking++;
-  refreshGroup(g);
-}
-
-function refreshGroup(g) {
-  const counts = new Map();
-  for (const a of g.apis) counts.set(a.name, (counts.get(a.name) || 0) + 1);
-  const parts = [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n));
-  if (g.thinking) parts.unshift('thinking');
-  const running = g.apis.filter((a) => a.status === 'running').pop();
-  // what waits on you: a card of the group, or a subagent's inside one of its Agent cards (looked for only
-  // while an approval is open: this runs for every step of a feed drawn anew)
-  const nested = view.unsettled ? g.apis.flatMap((a) => (a.children ? [...a.children.querySelectorAll('.tool.asking')] : [])) : [];
-  const asking = g.apis.some((a) => a.status === 'asking') || nested.length > 0;
-  const question = g.apis.some((a) => a.status === 'asking' && (a.name === 'AskUserQuestion' || a.question)) || nested.some((c) => view.tools.get(c.dataset.id)?.name === 'AskUserQuestion');
-  const errors = g.apis.filter((a) => a.status === 'error').length;
-  const n = g.apis.length;
-  g.head.innerHTML = '';
-  g.head.append(h('span', 'chev'), h('span', 'steps-count', n ? `${n} step${n > 1 ? 's' : ''}` : 'thinking'), h('span', 'steps-kinds', parts.join(' · ')));
-  if (errors) g.head.append(h('span', 'steps-err', `${errors} failed`));
-  if (asking) g.head.append(h('span', 'steps-ask', question ? 'needs your answer' : 'needs your approval'));
-  else if (running) g.head.append(h('span', 'steps-now', `${running.name} ${running.label}`.trim()));
-  g.el.classList.toggle('busy', !!running || asking);
-  // An approval opens the group; once answered it folds back unless you opened it yourself.
-  if (asking && !g.el.classList.contains('open')) { g.el.classList.add('open'); g.autoOpened = true; }
-  else if (!asking && g.autoOpened) { g.el.classList.remove('open'); g.autoOpened = false; }
-}
-
-function appendEvent(e) {
-  const s = sessions[view.sid];
-  if (e.kind === 'ev') { view.feed.event(e); return; }
-  switch (e.kind) {
-    // The folder and the model are in the header and the settings line; only a reopen is worth a line here.
-    case 'created': if (e.resumed) view.preamble.append(meta('reopened from history')); break;
-    case 'notify': triggerEvent(e); break;
-    case 'user_text': dropLive(''); startTurn(e); break;
-    // (a reply cut off by these never gets its message: its live block would blink on for good)
-    case 'error': dropAllLive(); putText(h('div', 'err', '⚠ ' + e.text)); break;
-    case 'state': if (e.state === 'ended') { dropAllLive(); unfinished(true); if (!s.closedNoted) putText(view.endNote = endedNote(s)); } break;
-    // (a detach ends it first: one note, the detach's)
-    case 'closed': dropAllLive(); unfinished(true); s.closedNoted = true; view.turn = null; view.endNote?.remove(); view.endNote = null; feed().append(endedNote(s, 'detached')); break;
-    case 'sys':
-      if (e.subtype === 'resumed' || e.subtype === 'branched') {
-        view.turn = null; view.preamble = h('div', 'preamble');
-        feed().append(meta(e.subtype === 'branched' ? '— branched: the conversation above is a copy; new messages go to this branch only —' : '— earlier conversation above; new messages continue it —', 'divider'), view.preamble);
-      }
-      break;
-    case 'rewound': {
-      view.turn = null;
-      feed().append(meta('— rewound: the conversation continues from here —', 'divider'));
-      break;
-    }
-  }
-}
-// Tool calls that will never get their result: the turn is over (`all`: the session is), and they still showed as
-// running, their dot pulsing for good. A turn's own calls end with it; a subagent's, inside its card, may run on
-// in the background until the session ends.
-function unfinished(all) {
-  const groups = new Set();
-  for (const t of view.tools.values()) {
-    if (t.status !== 'running' || (!all && t.card.parentElement?.closest('.tool'))) continue;
-    t.card.classList.replace('running', 'stopped');
-    t.card.querySelector('.tool-status')?.setAttribute('title', 'No result: the turn was stopped, or the session ended');
-    const g = groupOf(t.card);
-    if (g) groups.add(g);
-  }
-  for (const g of groups) refreshGroup(g);
-}
-
-function endedNote(s, why = 'ended') {
-  const d = meta(why === 'detached' ? 'Detached. ' : 'Session ended. ', 'warn detached-note');
-  if (nativeId(s)) {
-    const btn = h('button', null, 'Reattach');
-    btn.onclick = () => reopen(s);
-    d.append(btn);
-  }
-  return d;
-}
-
-function showOutput(title, text) {
-  const body = openModal(title);
-  body.append(markdown(text));
-}
-
-// Marks the changed-file paths cut short at their start (see .chg-path.cut), again whenever the width changes.
-const fitObserver = new ResizeObserver((entries) => {
-  for (const { target } of entries) {
-    for (const p of target.querySelectorAll('.chg-path')) p.classList.toggle('cut', p.firstChild.offsetWidth > p.clientWidth + 0.5);
-  }
+const approvals = createApprovals({
+  get view() { return turns.view; },
+  get current() { return current; },
+  renderActivity,
+  putText,
+  get regroup() { return turns.regroup; },
+  get input() { return composer.input; }
 });
-
-// The foot of the turn that is over: the files it changed, and `line`.
-function endTurn(line, ok) {
-  const turn = view.turn;
-  if (!turn) return;
-  turn.foot.innerHTML = '';
-  if (turn.changes.size) {
-    // One file per line; over five, the first four and a line that shows the rest.
-    const files = h('div', 'changed');
-    const all = [...turn.changes.values()];
-    files.append(h('div', 'muted', `Changed ${all.length} file${all.length > 1 ? 's' : ''}`));
-    // The +/− counts stay at the end of the line; a long path is cut at its start ("…/name.ext").
-    const rows = all.map((c) => {
-      const row = h('div', 'chg');
-      const f = h('span', 'file-link chg-path');
-      f.append(h('bdi', null, relPath(c.file, sessions[view.sid]?.cwd)));
-      f.dataset.path = c.file;
-      row.append(f, h('span', 'chg-n', ''));
-      row.lastChild.append(h('span', 'plus', `+${c.add}`), h('span', 'minus', ` −${c.del}`));
-      return row;
-    });
-    const MAX = 5;
-    files.append(...rows);
-    if (rows.length > MAX) {
-      const more = h('button', 'chg-more');
-      const show = (all) => {
-        rows.forEach((r, i) => { r.hidden = !all && i >= MAX - 1; });
-        more.textContent = all ? 'Show less' : `Show ${rows.length - MAX + 1} more`;
-        more.onclick = () => show(!all);
-      };
-      show(false);
-      files.append(more);
-    }
-    turn.foot.append(files);
-    fitObserver.observe(files);
-  }
-  turn.foot.append(line);
-  turn.sec.classList.add(ok ? 'ok' : 'bad');
-}
-
-// What an engine's own events are drawn with (ui/feed.js), in the open conversation.
-function feedOf(s) {
-  const sid = current;
-  return createFeed({
-    cwd: s.cwd, mediaSrc, tools: view.tools, turn: () => view.turn, startTurn, trigger: triggerEvent, put: putText, putStep, settleBare, dropLive, endTurn, tell,
-    stepChanged: (api) => regroup(api.card),
-    reply(text, parent) { const el = assistantText(text); settleBare(parent || ''); putText(el, parent); noteBare(parent || '', el, text); finishLive(parent || '', el, text); },
-    thinking(text, parent) {
-      settleBare(parent || '');
-      const wasOpen = view.live.get(parent || '')?.el.open; // (opened while it streamed: it stays open where it lands, its group with it)
-      dropLive(parent || '');
-      const d = thinkingBlock(text);
-      putStep(d, null, parent);
-      if (wasOpen) { d.open = true; d.closest('.steps')?.classList.add('open'); }
-    },
-    answer: (rid, answer) => call('answer', { sid, rid, ...answer }),
-    placeAsk(rid, box, { item, question, head }) { const api = item && view.tools.get(item); if (api) api.question = question; placeApproval(rid, box, item, head); },
-    settleAsk: (rid, how) => finishApproval({ rid, ...how }),
-  });
-}
-
-// A reply's text block -> the markdown it was drawn from (Copy reply as Markdown).
-const mdSource = new WeakMap();
-function assistantText(text) {
-  const el = markdown(text);
-  el.classList.add('assistant');
-  mdSource.set(el, text);
-  return el;
-}
-// Text Claude left without a marker (skills/system-prompt.md, item 4) reads as the reply while it is the last
-// thing Claude wrote in its thread; once more of the turn's model output follows it, it was a progress note
-// and shows as a log.
-function noteBare(key, el, text) {
-  if (el.classList.contains('has-bare')) view.bare.set(key, { el, text, turn: view.turn });
-}
-function settleBare(key) {
-  const b = view.bare.get(key);
-  if (!b) return;
-  view.bare.delete(key);
-  if (b.turn !== view.turn) return; // the next turn's: the last answer stays one
-  b.el.replaceChildren(...markdown(b.text, 'log').childNodes);
-  b.el.classList.remove('has-bare');
-}
-
-function thinkingBlock(text) {
-  const d = h('details', 'thinking');
-  d.append(h('summary', null, 'Thinking'), markdown(text));
-  return d;
-}
-
-// Outline on the right: one entry per request of yours; the one you are reading (or the last before the turn
-// you are reading, one Claude started itself) is highlighted.
-const anchors = () => view.turns.filter((t) => t.outlineItem);
-function activeTurn() {
-  const t = readTurn(), all = anchors();
-  if (!t || !all.length) return null;
-  return view.turns.slice(0, view.turns.indexOf(t) + 1).reverse().find((x) => x.outlineItem) || all[0];
-}
-function readTurn() {
-  if (!view?.turns.length) return null;
-  const top = feed().getBoundingClientRect().top + 8;
-  let active = pinned && view.turns.find((t) => t.sec === pinned); // the one you jumped to, even if the turns below are short
-  if (!active) {
-    if (nearBottom()) active = view.turns[view.turns.length - 1]; // the last turn may be too short to reach the top
-    else { // the last turn whose top is above that line: turns are in page order, so a binary search
-      let lo = 0, hi = view.turns.length - 1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (view.turns[mid].sec.getBoundingClientRect().top <= top + 40) { active = view.turns[mid]; lo = mid + 1; } else hi = mid - 1;
-      }
-    }
-  }
-  return active || view.turns[0];
-}
-function markActiveTurn() {
-  if (!view) return;
-  const active = activeTurn();
-  const was = $('outline').querySelector('.ol-item.active');
-  if (was !== active?.outlineItem) { was?.classList.remove('active'); active?.outlineItem.classList.add('active'); }
-  if (active && active.outlineItem !== was) revealInRail(active.outlineItem);
-}
-// ⌥↑ / ⌥↓: the anchor before or after the turn you are reading (the first or last stays put). Counted from
-// that turn, not its anchor: from a turn Claude started above the first request, ⌥↓ goes to that request.
-function stepAnchor(dir) {
-  const t = readTurn();
-  if (!t) return;
-  const at = view.turns.indexOf(t);
-  const next = dir > 0 ? view.turns.slice(at + 1).find((x) => x.outlineItem) : view.turns.slice(0, at).reverse().find((x) => x.outlineItem);
-  if (!next) return;
-  jumpToTurn(next.sec);
-  markActiveTurn();
-}
-// Scrolls only the rail to show the item. scrollIntoView would also scroll every scrolling ancestor,
-// and in Chrome it cuts short a smooth scroll still running in the feed.
-function revealInRail(el) {
-  const rail = $('rail');
-  if (!el.offsetParent) return; // its pane is hidden
-  if (el === $('outline').lastElementChild) return placeNewestAnchor();
-  const r = el.getBoundingClientRect(), box = rail.getBoundingClientRect();
-  const tabs = $('railtabs').getBoundingClientRect().bottom; // the sticky tabs cover the rail's top
-  const foot = box.bottom - progress.height(); // and the progress list, when there is one, its foot
-  if (r.top < tabs) rail.scrollTop -= tabs - r.top;
-  else if (r.bottom > foot) rail.scrollTop += r.bottom - foot;
-}
-// The newest anchor rests a third of the way down the rail (below the tabs): a new one pushes the list up,
-// never down. A short list stays at the top. The blank space below the last anchor is just what it needs
-// to reach that spot, and you can still scroll down into it.
-function placeNewestAnchor() {
-  const rail = $('rail'), list = $('outline'), last = list.lastElementChild;
-  if (!last?.offsetParent) return; // no anchors, or the pane is hidden
-  const box = rail.getBoundingClientRect();
-  const tabs = $('railtabs').getBoundingClientRect().bottom - box.top;
-  const foot = progress.height(); // the progress list docked at the rail's foot: the anchors have the room above it
-  const spot = tabs + (rail.clientHeight - foot - tabs) / 3;
-  const top = last.getBoundingClientRect().top - box.top + rail.scrollTop; // in the rail's content
-  // (what follows the list in the rail: its bottom padding, or the progress list, which sits on that padding)
-  const pad = top > spot ? `${Math.max(0, rail.clientHeight - spot - last.offsetHeight - (foot || parseFloat(getComputedStyle(rail).paddingBottom) || 0))}px` : '';
-  if (list.style.paddingBottom !== pad) list.style.paddingBottom = pad;
-  rail.scrollTop = Math.max(0, top - spot);
-  placeNewestAnchor.at = rail.scrollTop; // (where it put the rail: scrolled from there, it is yours)
-}
-function placeNewestAnchorSoon() { // a declaration: showRailTab calls it at startup, before this line runs
-  placeNewestAnchorSoon.raf ||= requestAnimationFrame(() => { placeNewestAnchorSoon.raf = 0; placeNewestAnchor(); });
-}
-let scrollRaf = 0;
-$('feed').addEventListener('scroll', () => {
-  if (!scrollRaf) scrollRaf = requestAnimationFrame(() => { scrollRaf = 0; markActiveTurn(); });
-});
-
-// ---------------------------------------------------------------- streaming (live, not logged)
-
-// What each session is streaming right now, kept whichever session is open (s.streams: thread key ->
-// { block, text, gap, lastAt }), so a session opened mid-reply shows it so far and types on from there, at
-// the pace its bursts come in.
-function keepStream(d) {
-  const s = sessions[d.sid];
-  if (!s) return;
-  const key = d.parent || '';
-  if (d.op === 'start') (s.streams ??= {})[key] = { block: d.block, text: '', gap: 0, lastAt: 0 };
-  else if (s.streams?.[key]?.block === d.block) {
-    const st = s.streams[key];
-    st.text += d.text;
-    // Deltas that come in together (one network packet) are one burst; the gap is the one between bursts.
-    const now = performance.now(), dt = now - st.lastAt;
-    if (st.lastAt && dt > TYPE_SAME_BURST_MS) st.gap = st.gap ? st.gap * 0.7 + dt * 0.3 : dt;
-    st.lastAt = now;
-  }
-}
-// A piece of a live block: kept, and typed out where its session is open (`quietly`: the feed is drawn later).
-function streamed(d, quietly) { keepStream(d); if (!quietly && view && d.sid === view.sid) livePartial(d); }
-// A piece of an item of an engine's: of a text or thinking begun before it (its 'start' is in the log), or of what a
-// tool prints. (whole: all of it so far, for a page that has just connected)
-function itemText(d) {
-  const s = sessions[d.sid];
-  if (!s) return;
-  if (d.of === 'output') { if (view?.sid === d.sid) view.feed?.output(d.item, d.text); return; }
-  const i = s.events.findLast((e) => isEv(e, 'item') && e.ev.id === d.item)?.ev;
-  if (i) streamed({ op: 'delta', sid: d.sid, block: d.of, parent: i.parent, text: d.text }, replaying);
-}
-// The event that ends a live block (as appendEvent ends it) ends its kept stream too.
-function dropStreams(s, e) {
-  if (e.kind === 'ev') {
-    const i = e.ev;
-    if (i.type === 'turn.end') delete s.streams[''];
-    else if (i.type === 'item' && (i.phase === 'end' || i.kind === 'tool')) { delete s.streams[i.parent || '']; if (i.phase === 'end') delete s.streams[i.id]; }
-    return;
-  }
-  if (e.kind === 'closed' || e.kind === 'rewound' || e.kind === 'error' || (e.kind === 'state' && e.state === 'ended')) s.streams = null;
-  else if (e.kind === 'user_text' || (e.kind === 'notify' && e.turn !== false)) delete s.streams[''];
-}
-// The open session's kept streams, drawn as they are so far (renderFeed: the feed was just rebuilt).
-function resumeLive(s) {
-  for (const [key, st] of Object.entries(s.streams || {})) {
-    const live = makeLive(key, st.block);
-    if (!live) continue;
-    live.text = st.text;
-    live.shown = st.text.length; // typing goes on from here: what came while away is not typed out again
-    if (st.text) drawLive(live, performance.now());
-  }
-}
-
-// One live block per thread: '' is the main conversation, otherwise the Agent tool_use id.
-// From a remote server the text arrives in bursts (a sentence at a time): it is typed out at an even
-// pace instead, each burst spread over about the time until the next one, so it never falls behind.
-function makeLive(key, block) {
-  dropLive(key);
-  settleBare(key);
-  const t = target(key || undefined);
-  if (!t) return null;
-  const el = block === 'thinking' ? thinkingBlock('') : h('div', 'md assistant live');
-  if (block === 'thinking') el.classList.add('live');
-  // Thinking goes in once it has text: without its summary it never gets any (the status line says Thinking…).
-  else t.append(el);
-  const live = { el, at: t, block, text: '', shown: 0, speed: 0, raf: 0, frameAt: 0, drawnAt: 0, cost: 0, final: null };
-  view.live.set(key, live);
-  return live;
-}
-function livePartial(d) {
-  const key = d.parent || '';
-  if (d.op === 'start') {
-    const stick = following();
-    if (!makeLive(key, d.block)) return;
-    renderActivity();
-    if (stick) scrollDown();
-  } else if (d.op === 'delta') {
-    const live = view.live.get(key);
-    if (!live || live.block !== d.block) return;
-    live.text += d.text;
-    if (!live.el.isConnected) {
-      if (!live.text.trim() || !live.at.isConnected) return; // (a redrawn feed: it ends here, as in typeFrame)
-      const stick = following();
-      live.at.append(live.el);
-      if (stick) scrollDown();
-    }
-    const gap = sessions[d.sid]?.streams?.[key]?.gap; // (keepStream times the bursts)
-    const over = gap ? Math.min(TYPE_MAX_MS, Math.max(TYPE_MIN_MS, gap)) : TYPE_FIRST_MS;
-    live.speed = (live.text.length - live.shown) / over; // chars per ms
-    typeOn(live);
-  }
-}
-// a burst is spread over the gap until the next one (the first over TYPE_FIRST_MS), within these bounds
-const TYPE_SAME_BURST_MS = 15, TYPE_FIRST_MS = 200, TYPE_MIN_MS = 40, TYPE_MAX_MS = 600;
-
-function typeOn(live) {
-  if (document.hidden || lessMotion.matches) live.shown = live.text.length; // no frames to animate in (or less motion asked for): all of it at once
-  if (live.raf) return;
-  live.frameAt = performance.now();
-  live.raf = requestAnimationFrame((t) => typeFrame(live, t));
-}
-function typeFrame(live, t) {
-  live.raf = 0;
-  if (!live.el.isConnected) return; // the feed was redrawn
-  const dt = Math.min(50, Math.max(0, t - live.frameAt));
-  live.frameAt = t;
-  live.shown = Math.min(live.text.length, live.shown + Math.max(1, live.speed * dt));
-  const done = live.shown >= live.text.length;
-  if (done && live.final) { // the finished message takes its place
-    const stick = following();
-    live.el.remove();
-    live.final.style.display = '';
-    if (stick) scrollDown();
-    return;
-  }
-  // a long reply takes longer to draw: drawn less often, so typing never costs more than a third of the time
-  if (done || t - live.drawnAt >= live.cost * 3) drawLive(live, t);
-  if (!done) live.raf = requestAnimationFrame((t2) => typeFrame(live, t2));
-}
-function drawLive(live, t) {
-  const t0 = performance.now();
-  const stick = following();
-  let n = Math.floor(live.shown);
-  if (n < live.text.length && /[\uD800-\uDBFF]/.test(live.text[n - 1] || '')) n++; // never half a surrogate pair
-  const rendered = markdown(live.text.slice(0, n));
-  if (live.block === 'thinking') live.el.querySelector('.md').replaceWith(rendered);
-  else live.el.replaceChildren(...rendered.childNodes); // (its nodes, not a copy of their markup: what watches them, the :::log dot's size, comes along)
-  if (stick) scrollDown();
-  live.drawnAt = t;
-  live.cost = performance.now() - t0;
-}
-// The text block's final message `el` (already in place, after the live one) arrived. Text still being
-// typed out finishes first, quickly (within TYPE_MAX_MS), and then `el` replaces it.
-function finishLive(key, el, text) {
-  const live = view.live.get(key);
-  if (!live || live.block !== 'text' || live.shown >= text.length || document.hidden || !live.el.isConnected || !el.isConnected) return dropLive(key);
-  view.live.delete(key); // the next block gets its own; this one ends by itself
-  live.text = text;
-  live.final = el;
-  live.speed = Math.max(live.speed, (text.length - live.shown) / TYPE_MAX_MS);
-  el.style.display = 'none';
-  el.before(live.el);
-  typeOn(live);
-}
-
-function dropLive(key) {
-  const live = view?.live.get(key);
-  if (live) {
-    cancelAnimationFrame(live.raf);
-    live.el.remove();
-    view.live.delete(key);
-  }
-}
-const dropAllLive = () => { for (const key of [...(view?.live.keys() || [])]) dropLive(key); };
-
-// ---------------------------------------------------------------- approvals
-
-// A pending question waits for your answer; anything else for your approval.
-function waitingLabel() {
-  const open = view?.sid === current ? [...view.approvals.values()].filter((b) => !b.classList.contains('settled')) : [];
-  return open.length && open.every((b) => b.querySelector('.q')) ? 'Waiting for your answer' : 'Waiting for your approval';
-}
-
-// The box of a request, in the card of the tool it is about (`tool`: its id), else in a card of its own (`title`).
-function placeApproval(rid, box, tool, title) {
-  view.approvals.set(rid, box);
-  view.unsettled++;
-  renderActivity(); // "answer" or "approval"
-
-  const api = tool && view.tools.get(tool);
-  if (api && view.turn && !view.turn.sec.contains(api.card)) {
-    // Its card is in an earlier turn (a background subagent's, asking after the conversation went on): the request
-    // is answered here, at the end, in a copy of that card named by its subagent; the card itself is only marked.
-    api.card.classList.add('asking');
-    box.origin = api.card;
-    const card = h('div', 'tool asking ask-copy open'), head = api.card.querySelector(':scope > .tool-head').cloneNode(true);
-    const agent = view.tools.get(api.card.parentElement?.closest('.tool')?.dataset.id);
-    if (agent) head.querySelector('.tool-name')?.before(h('span', 'ask-from', `${agent.label} ·`));
-    const body = api.card.querySelector(':scope > .tool-body').cloneNode(true);
-    body.querySelector(':scope > .children')?.remove();
-    const approval = h('div', 'tool-approval');
-    approval.append(box);
-    card.append(head, body, approval);
-    putText(card);
-    regroup(api.card);
-  } else if (api) {
-    api.setApproval(box);
-    // A subagent's card is inside its Agent card (closed, in a folded group): every card around it opens.
-    for (let p = api.card.parentElement?.closest('.tool'); p; p = p.parentElement?.closest('.tool')) view.tools.get(p.dataset.id)?.expand();
-    regroup(api.card);
-  } else { // no card to attach to: show it on its own
-    const card = h('div', 'tool asking');
-    card.append(h('div', 'tool-head', title), box);
-    putText(card);
-  }
-}
-
-
-// An answered question stays as you left it: the picked options stay selected, your own text stays
-// (read-only). The selection is rebuilt from the answers, so a replayed history shows it too.
-function showAnswers(box, questions, answers) {
-  box.querySelectorAll('.q').forEach((qbox, qi) => {
-    let rest = String(answers[questions[qi]?.question] ?? '');
-    const has = (label) => (', ' + rest + ', ').includes(', ' + label + ', ');
-    for (const inp of qbox.querySelectorAll('.opt input')) {
-      inp.checked = !!inp.value && has(inp.value);
-      if (inp.checked) rest = (', ' + rest + ', ').replace(', ' + inp.value + ', ', ', ').slice(2, -2);
-    }
-    const other = qbox.querySelector('.other');
-    if (other) other.value = rest.trim();
-  });
-  box.querySelectorAll('input, textarea').forEach((i) => (i.disabled = true));
-  box.querySelectorAll('.other').forEach(fitArea);
-}
-
-function finishApproval(e) {
-  const box = view.approvals.get(e.rid);
-  if (!box) return;
-  const card = box.closest('.tool');
-  // Answered, it can fold away to its one-line head (never before: an open question must stay visible).
-  const fold = (cls, verdict) => {
-    card.classList.add('answered');
-    card.querySelector('.tool-head')?.append(h('span', cls, verdict));
-    card.querySelector('.tool-head')?.addEventListener('click', () => card.classList.toggle('folded'));
-  };
-  if (e.answers && box.querySelector('.q')) {
-    showAnswers(box, box.questions || [], e.answers);
-    box.querySelector('.btns')?.remove();
-    if (card) fold('ask-done', '✓ answered');
-  } else if (box.querySelector('.q') && !e.allow) {
-    // Not answered (Skip): the questions stay, greyed, with what became of them; replaced by
-    // the verdict alone, what Claude had asked was gone from the page.
-    for (const el of box.querySelectorAll('input, textarea, button')) el.disabled = true;
-    box.querySelector('.btns')?.remove();
-    box.classList.add('unanswered');
-    const verdict = e.verdict || (e.cancelled ? '✗ cancelled' : '✗ skipped');
-    if (card) fold('ask-done skipped', verdict); // (it folds as an answered one does)
-    else box.append(meta(verdict, 'warn'));
-  } else {
-    // (cancelled: nobody answered it, the turn was stopped or the session ended)
-    const verdict = e.verdict || (e.cancelled ? '✗ cancelled' : !e.allow ? '✗ denied' : e.answers ? '✓ answered' : e.always ? '✓ always allowed' : '✓ allowed');
-    if (card?.classList.contains('ask-copy')) { // (the copy at the end folds to its head and the verdict, as an answered question does)
-      card.classList.add('answered', 'folded');
-      card.querySelector('.tool-head').append(h('span', e.allow ? 'ask-done' : 'ask-done skipped', verdict));
-      card.querySelector('.tool-head').addEventListener('click', () => card.classList.toggle('folded'));
-      box.replaceChildren(); // (its head says it; opened, it shows what was asked)
-    } else box.replaceChildren(meta(verdict, e.allow ? 'ok' : 'warn'));
-  }
-  if (!box.classList.contains('settled')) view.unsettled--;
-  box.classList.add('settled');
-  card?.classList.remove('asking');
-  if (card) regroup(card);
-  if (box.origin) { // (the card it was about, in its earlier turn)
-    box.origin.classList.remove('asking');
-    regroup(box.origin);
-  }
-  // (the button pressed went with its box: the keys go back to the input, not to the page)
-  if (document.activeElement === document.body && !$('modal') && !input.disabled && view.sid === current) input.focus({ preventScroll: true });
-}
+const { waitingLabel, placeApproval, finishApproval } = approvals;
 
 // ---------------------------------------------------------------- new session / history
 
@@ -2523,147 +897,37 @@ async function reopen(source) {
 }
 
 
-// ---------------------------------------------------------------- full pages (not tied to a session)
-
-// What shows in place of the conversation: 'usage' (plan usage), 'skills' (UI Skills), 'plugins' (Plugins), or none of them (null: the conversation). A page closes the btw window, which is the conversation's.
-function showPage(name) {
-  if (name) closeBtw();
-  const usage = name === 'usage';
-  if (!usage) { redrawUsagePage = null; stopUsageWait(); }
-  brandLogo.hold('sync', usage && usageSyncing);
-  document.querySelector('main').classList.toggle('usage-mode', usage);
-  $('usageView').hidden = !usage;
-  $('usageBtn').classList.toggle('on', usage);
-  if (name !== 'skills') skillsPage.hide();
-  if (name !== 'plugins') pluginsPage.hide();
-  if (name === 'skills') skillsPage.show();
-  if (name === 'plugins') pluginsPage.show();
-}
-
-let usagePos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: 'week' }; // how far back each card is paged with its ‹ › (0: the latest); Daily peek's view
-// While the usage page has nothing to draw, the logo turns, large, in its middle, and the sidebar's with it.
-let usageWait = null;
-function stopUsageWait() {
-  usageWait?.hold('loading', false);
-  usageWait = null;
-  brandLogo.hold('usage', false);
-}
-function startUsageWait() {
-  const box = h('div', 'usage-wait');
-  stopUsageWait();
-  usageWait = new LogoMotion(box, 'usage-wait');
-  usageWait.hold('loading', true);
-  brandLogo.hold('usage', true);
-  $('usageBody').replaceChildren(box);
-  return usageWait;
-}
-// `quiet` (opened by itself, on a fresh page): no alert, and nothing asked until the server is connected.
-// `engine`: whose usage (else the one shown last). Every engine's is loaded and drawn the same way, below.
-async function showUsagePage({ quiet = false, engine = usageEngine } = {}) {
-  if (engine !== usageEngine) {
-    usageEngine = engine;
-    localStorage.setItem(USAGE_ENGINE_KEY, engine);
-    renderUsageCard();
-  }
-  if (connected()) loadLimits(engine); // (the one on file may be an old sample; the server asks the engine at most once per 5 minutes)
-  drawUsageTabs();
-  redrawUsagePage = null;
-  stopUsageWait();
-  showPage('usage');
-  usagePos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: usagePos.peek }; // (the view stays as it was left)
-  // At once, what this browser drew last time for this server; then what the client has on file (as of
-  // its last round of the account's machines, so close to now); then the fresh samples, and after them
-  // the fresh cost (one round of the machines at a time), each drawn over the one before: nothing older
-  // ever replaces something fresher. (All the client keeps, for good: the cards page back through it; a daemon
-  // answering itself has its last 14 days.) What the
-  // work cost comes again as the level moves; a server from before the command draws the week bare.
-  const kept = keptUsage(engine);
-  let samples = kept?.samples || null, forecast = kept?.forecast || null, cost = kept?.cost || null;
-  let fresh = false, costFresh = false, costAt = 0;
-  // Nothing to draw yet: the logo turns until there is. What comes mid-turn is drawn as the turn ends (the
-  // latest by then): the logo never stops half way.
-  let wait = samples ? null : startUsageWait(), ending = false;
-  const lacks = () => ({ limits: engines.missing(engine, 'usage.limits'), spend: engines.missing(engine, 'usage.spend') });
-  const paint = () => $('usageBody').replaceChildren(usagePage(samples, { forecast, live: levelOf(engine).limits, cost, lacks: lacks(), interval: appSettings?.usageInterval || 30, pos: usagePos }));
-  const draw = () => {
-    if (!samples) return;
-    if (!wait) return paint();
-    if (ending) return;
-    ending = true;
-    if (usageWait === wait) stopUsageWait();
-    wait.settled().then(() => { wait = null; if (open()) paint(); });
-  };
-  const open = () => redrawUsagePage === redraw && !$('usageView').hidden; // (not closed, nor opened again, meanwhile)
-  const priced = async () => {
-    if (!fresh || Date.now() - costAt < 60 * 1000) return;
-    costAt = Date.now();
-    const out = await post('usageCost', { engine, days: 35 }).catch(() => null);
-    if (out?.data && open()) { cost = out.data; costFresh = true; keepUsage(engine, { samples, forecast, cost }); draw(); }
-  };
-  const redraw = () => { draw(); priced(); };
-  redrawUsagePage = redraw;
-  draw();
-  // (A client from before `cached` answers it only after its round: by then the fresh answer is in, and
-  // its cost is not asked for twice at once.)
-  call('usageHistory', { engine, days: 35, all: true, cached: true }, { quiet: true }).then(async (s) => {
-    if (fresh || !s) return;
-    const f = s.length ? await call('usageForecast', { engine, cached: true }, { quiet: true }) : null;
-    if (s.length && open() && !fresh) { samples = s; forecast = f; draw(); }
-    const c = fresh ? null : await post('usageCost', { engine, days: 35, cached: true }).catch(() => null);
-    if (!open() || !c?.data || costFresh || !(s.length || c.data.length)) return;
-    if (!fresh) samples ||= s; // (a login with no limits to sample: what its work cost is on file all the same)
-    cost = c.data;
-    draw();
-  });
-  const [s, f] = await Promise.all([call('usageHistory', { engine, days: 35, all: true }, { quiet }), call('usageForecast', { engine }, { quiet: true })]);
-  if (!open()) return;
-  // Not connected yet (a fresh page): the page opens again once it is (see the connection's handler).
-  if (!s) { redrawUsagePage = null; return; }
-  samples = s; forecast = f; fresh = true;
-  keepUsage(engine, { samples, forecast, cost });
-  redraw();
-}
-// The usage page as this browser drew it last, for the server it was on, by engine: drawn at once on opening. Its last
-// 35 days only (the history grows for good, browser storage is small): the rest comes with the client's answer.
-const USAGE_KEPT = 'iro-usage-page';
-const keptPages = () => { try { const k = JSON.parse(localStorage.getItem(USAGE_KEPT) || 'null'); return k?.server === serverId() && k.engines || {}; } catch { return {}; } };
-const keptUsage = (engine) => keptPages()[engine] || null;
-function keepUsage(engine, { samples, forecast, cost }) {
-  const cut = Date.now() - 35 * 24 * 3600 * 1000, page = { samples: samples?.filter((x) => x.t >= cut), forecast, cost: cost?.filter((r) => r[0] >= cut) };
-  try { localStorage.setItem(USAGE_KEPT, JSON.stringify({ server: serverId(), engines: { ...keptPages(), [engine]: page } })); } catch {}
-}
-$('usageBtn').onclick = () => (!$('usageView').hidden ? showPage(null) : showUsagePage());
-// A tab per engine this server runs.
-function drawUsageTabs() {
-  $('usageProvider').replaceChildren(...engineSeg(usageEngine, (e) => usageLabel(e.id), (id) => { if (id !== usageEngine) showUsagePage({ engine: id }); }));
-}
-// The sync bar beside the page's title: the round of questions the client has out to the account's
-// machines (their samples and costs read, the samples one missed copied to it), as far as the data of
-// their answers has arrived, and in its tooltip who hasn't answered yet. `s`: null when no round is under
-// way; the bar then fades.
-function gotUsageSync(s) {
-  const el = $('usageSync');
-  el.classList.toggle('on', !!s);
-  usageSyncing = !!s;
-  brandLogo.hold('sync', usageSyncing && !$('usageView').hidden); // (the logo turns while the bar is seen moving)
-  el.title = s?.waiting.length ? `Waiting for ${s.waiting.join(', ')}` : '';
-  if (!s) return;
-  el.replaceChildren(meterTop(s.text + '…', `${s.pct}%`), fillBar('uc-bar', 'uc-fill', s.pct));
-}
-$('usageBack').onclick = () => showPage(null);
-$('settingsBtn').onclick = async () => {
-  if (!appSettings) await loadSettings();
-  if (!appSettings) return tell('Not connected to the server right now.');
-  // (the pages open from the Settings dialog, which goes)
-  openSettings({
-    openModal, call, openSkills: (at) => { closeModal(); skillsPage.at(at); showPage('skills'); }, openPlugins: () => { closeModal(); showPage('plugins'); },
-    getSettings: () => appSettings,
-    colors: Object.keys(SESSION_COLORS), setThemeColor, serverName: () => serverName,
-    engine: sessions[current]?.engine, cwd: sessions[current]?.cwd || folders()?.[0],
-    nativeSessionId: alive(sessions[current]) ? nativeId(sessions[current]) : undefined,
-    engines: engines.list, openAccount: (id) => { closeModal(); showAccount(id); },
-  });
-};
+const pages = createPages({
+  get closeBtw() { return closeBtw; },
+  get status() { return status; },
+  get brandLogo() { return brandLogo; },
+  get skillsPage() { return skillsPage; },
+  get pluginsPage() { return pluginsPage; },
+  renderUsageCard,
+  get connected() { return connected; },
+  loadLimits,
+  get engines() { return engines; },
+  get appSettings() { return appSettings; },
+  get post() { return post; },
+  get call() { return call; },
+  get serverId() { return serverId; },
+  engineSeg,
+  meterTop,
+  fillBar,
+  loadSettings,
+  get openModal() { return openModal; },
+  get closeModal() { return closeModal; },
+  get setThemeColor() { return setThemeColor; },
+  get serverName() { return serverName; },
+  get sessions() { return sessions; },
+  get current() { return current; },
+  get folders() { return folders; },
+  showAccount
+});
+function showUsagePage(...args) { return pages.showUsagePage(...args); }
+function gotUsageSync(...args) { return pages.gotUsageSync(...args); }
+function showPage(...args) { return pages.showPage(...args); }
+function drawUsageTabs(...args) { return pages.drawUsageTabs(...args); }
 
 // ---------------------------------------------------------------- modal + file viewer
 
@@ -2672,667 +936,69 @@ $('settingsBtn').onclick = async () => {
 initDiagrams(openModal); // mermaid diagrams: pan, zoom, source, a larger view
 const widgets = createWidgets({ post, openModal, leaveModal, onClose: onModalClose, onLeave: onModalLeave, connected }); // the plugins' tiles above the Usage card
 
-// Paths Claude references: click copies the absolute path on the server (relative paths are taken
-// from the session directory); ⌘/Ctrl/Shift-click opens it: text in the file viewer (at the lines the
-// reference names, if any), images and videos in a dialog of their own (ui/resources.js).
-function absPath(p) {
-  const cwd = sessions[current]?.cwd || remoteHome || '/';
-  let full = p;
-  if (p === '~' || p.startsWith('~/')) full = (remoteHome || '~') + p.slice(1);
-  else if (!p.startsWith('/')) full = `${cwd}/${p}`;
-  const out = [];
-  for (const seg of full.split('/')) {
-    if (!seg || seg === '.') continue;
-    if (seg === '..') out.pop(); else out.push(seg);
-  }
-  return (full.startsWith('/') ? '/' : '') + out.join('/');
-}
-
-async function copyPathRef(el) {
-  const abs = absPath(el.dataset.path);
-  const text = abs + (el.dataset.line ? `:${el.dataset.line}${el.dataset.lineEnd ? `-${el.dataset.lineEnd}` : ''}` : '');
-  if (!await copyText(text, el, `Copied ${text}`)) return;
-  const st = await call('stat', { sid: current, path: abs }, { quiet: true });
-  if (st && !st.exists) toast(`Copied, but ${abs} does not exist on the server`, el);
-}
-
-// A folder doesn't open: once known to be one, its reference only copies its path.
-async function openPathRef(el) {
-  if (el.classList.contains('path-dir')) return;
-  const st = await call('stat', { sid: current, path: absPath(el.dataset.path) });
-  if (!st) return;
-  if (!st.exists) return toast(`Not found on the server: ${st.path}`, el);
-  if (st.dir) return markDir(el);
-  const from = Number(el.dataset.line);
-  resources.open(st.path, st, { lines: from ? { from, to: Number(el.dataset.lineEnd) || from } : null, anchor: el });
-}
-function markDir(el) {
-  el.classList.add('path-dir');
-  el.title = 'A folder · click: copy the absolute path';
-}
-// A reference is looked up the first time the pointer rests on it, so a folder never shows as openable.
-document.addEventListener('mouseover', async (ev) => {
-  const ref = ev.target.closest?.('.path-ref');
-  if (!ref?.dataset.path || ref.dataset.checked) return;
-  ref.dataset.checked = '1';
-  if (/\/$/.test(ref.dataset.path)) return markDir(ref);
-  const st = await call('stat', { sid: current, path: absPath(ref.dataset.path) }, { quiet: true });
-  if (st?.dir) markDir(ref);
+const conversationMenu = createConversationMenu({
+  get sessions() { return sessions; },
+  get current() { return current; },
+  get remoteHome() { return remoteHome; },
+  get call() { return call; },
+  get post() { return post; },
+  get openModal() { return openModal; },
+  get closeModal() { return closeModal; },
+  get token() { return token; },
+  addQuote,
+  get turnItems() { return turnItems; },
+  get turns() { return turns; },
+  get canBtw() { return canBtw; },
+  get openBtwCard() { return openBtwCard; },
+  get aside() { return aside; }
 });
 
-const resources = createResources({ call, post, openModal: (t) => openModal(t), closeModal, label: (p) => relPath(p, sessions[current]?.cwd), showText, toast, token });
-
-// A text file ({ path, size, text, binary, truncated }) in the dialog opened for it.
-// `lines` ({ from, to }, from a reference like a.py:12-40): the viewer opens at them, marked in the gutter.
-function showText(body, r, lines) {
-  body.innerHTML = '';
-  body.parentElement.querySelector('.modal-title').title = r.path;
-  if (r.binary) return body.append(meta(`Binary file, ${fmtK(r.size)} bytes`));
-  if (r.truncated) body.append(meta(`Showing the first 1 MB of ${fmtK(r.size)} bytes`, 'warn'));
-  const html = r.text.length < 300000 ? highlight(r.text, langOf(r.path)) : esc(r.text);
-  const n = r.text.split('\n').length;
-  const wrap = h('div', 'fileview');
-  const nums = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i).join('\n');
-  const gutter = h('pre', 'gutter');
-  const to = Math.min(lines?.to, n);
-  const mark = lines?.from <= n ? h('span', 'lines', nums(lines.from, to)) : null; // (a block: it breaks the line before and after itself)
-  if (mark) gutter.append(nums(1, lines.from - 1), mark, nums(to + 1, n));
-  else gutter.textContent = nums(1, n);
-  const pre = h('pre', 'src');
-  pre.innerHTML = `<code class="hljs">${html}</code>`;
-  wrap.append(gutter, pre);
-  body.append(wrap);
-  // (the first of them two fifths of the way down the viewer)
-  if (mark) body.scrollTop = mark.getBoundingClientRect().top - body.getBoundingClientRect().top - 0.4 * body.clientHeight;
-}
-
-// On macOS, Control-click arrives as a context-menu click.
-document.addEventListener('contextmenu', (ev) => {
-  const ref = ev.target.closest('.path-ref, .file-link');
-  if (ref?.dataset.path && ev.ctrlKey) { ev.preventDefault(); openPathRef(ref); }
+const commands = createCommands({
+  get engines() { return engines; },
+  get askBtw() { return askBtw; },
+  showStatus,
+  showModelDialog,
+  get openHistory() { return openHistory; },
+  get sessions() { return sessions; },
+  get current() { return current; },
+  clearSession,
+  detachSession,
+  branchSession,
+  renameCurrent,
+  get setColor() { return setColor; },
+  get call() { return call; },
+  showOutput,
+  setInput,
+  get composer() { return composer; },
+  updateCompletion,
+  get post() { return post; },
+  putBackInto,
+  select,
+  clearComposer,
+  newDraft,
+  putBack,
+  get openModal() { return openModal; },
+  allCommands,
+  get serverName() { return serverName; },
+  get onModalClose() { return onModalClose; },
+  showUsagePage,
+  get closeModal() { return closeModal; },
+  get status() { return status; }
 });
+function engineSaid(...args) { return commands.engineSaid(...args); }
+function queuedRan(...args) { return commands.queuedRan(...args); }
+function showAccount(...args) { return commands.showAccount(...args); }
+function panelModal(...args) { return commands.panelModal(...args); }
+function localCommand(...args) { return commands.localCommand(...args); }
 
-// ---------------------------------------------------------------- right-click in the conversation
-// The menu is for what is under the pointer: the selection (when the click is on it), then a file path, a link,
-// a code block or a tool's output, your message, a reply. Anything else, Shift+right-click, and the text fields
-// keep the browser's own menu.
-const isMac = /Mac/.test(navigator.platform);
-// The selection in the conversation, if the point (x, y) is on it: { text, code (all of it in one code block) }.
-function feedSelection(x, y) {
-  const sel = getSelection();
-  if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-  const feed = $('feed'), r = sel.getRangeAt(0);
-  if (!feed.contains(r.commonAncestorContainer)) return null;
-  if (x != null && ![...r.getClientRects()].some((b) => x >= b.left - 2 && x <= b.right + 2 && y >= b.top - 2 && y <= b.bottom + 2)) return null;
-  const text = String(sel);
-  if (!text.trim()) return null;
-  const at = r.commonAncestorContainer.nodeType === 1 ? r.commonAncestorContainer : r.commonAncestorContainer.parentElement;
-  return { text, code: !!at?.closest('pre') };
-}
-// A reply's text without the UI's block markers (:::reply, :::log, :::ask[1], :::).
-const withoutMarkers = (md) => md.split('\n').filter((l) => !/^\s*:::(\w+(\[\d+\])?)?\s*$/.test(l)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
-const codeOf = (block) => (block.querySelector('code') || block).textContent.replace(/\n$/, '');
-function feedMenu(t, x, y) {
-  const copyKey = isMac ? '⌘C' : 'Ctrl+C';
-  const picked = feedSelection(x, y);
-  if (picked) return [
-    { label: 'Quote', key: '>', run: () => addQuote(picked.text, picked.code) },
-    { label: 'Ask aside (btw)…', run: () => askAside(picked.text, picked.code) },
-    { label: 'Copy', key: copyKey, run: () => copyText(picked.text, t) },
-  ];
-  const ref = t.closest('.path-ref, .file-link');
-  if (ref?.dataset.path) return [
-    { label: 'Open', key: isMac ? '⌘-click' : 'Ctrl+click', run: () => openPathRef(ref) },
-    { label: 'Copy path', key: 'click', run: () => copyPathRef(ref) },
-  ];
-  const link = t.closest('a[href]');
-  if (link && /^https?:/.test(link.href)) return [
-    { label: 'Open link', run: () => window.open(link.href, '_blank', 'noopener') },
-    { label: 'Copy link', run: () => copyText(link.href, link, 'Link copied') },
-  ];
-  const code = t.closest('.codeblock, pre');
-  if (code && !t.closest('.turn-q')) return [
-    { label: 'Quote code block', run: () => addQuote(codeOf(code), true) },
-    { label: 'Copy code', run: () => copyText(codeOf(code), code) },
-  ];
-  const q = t.closest('.turn-q');
-  if (q?.request) {
-    const { e, turn } = q.request;
-    return [
-      { label: 'Copy message', run: () => copyText(e.text.replaceAll(OBJ, ''), q) },
-      ...(e.sid ? ['sep', ...turnItems(e, turn)] : []),
-    ];
-  }
-  const md = t.closest('.md.assistant');
-  if (md) {
-    const block = t.closest('p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th, .math-block');
-    const para = block && md.contains(block) && block.innerText.trim();
-    return [
-      ...(para ? [{ label: 'Quote paragraph', run: () => addQuote(para) }] : []),
-      { label: 'Copy reply as Markdown', run: () => copyText(mdSource.has(md) ? withoutMarkers(mdSource.get(md)) : md.innerText, md) },
-    ];
-  }
-  return null;
-}
-$('feed').addEventListener('contextmenu', (ev) => {
-  if (ev.shiftKey || ev.defaultPrevented) return;
-  const t = ev.target;
-  if (t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
-  if (ev.ctrlKey && t.closest('.path-ref, .file-link')) return; // (Control-click on a path opens it: above)
-  const items = feedMenu(t, ev.clientX, ev.clientY);
-  if (!items) return;
-  ev.preventDefault();
-  contextMenu(items, pointer(ev));
+const aside = createAside({
+  get sessions() { return sessions; },
+  get current() { return current; },
+  get call() { return call; },
+  get engines() { return engines; },
+  showRailTab
 });
-// > with text selected in the conversation quotes it (outside the text fields, where it types).
-document.addEventListener('keydown', (ev) => {
-  if (ev.key !== '>' || ev.ctrlKey || ev.altKey || ev.metaKey || imeKey(ev) || ev.defaultPrevented) return;
-  if (typingIn(ev.target) || $('modal')) return;
-  const picked = feedSelection();
-  if (!picked) return;
-  ev.preventDefault();
-  addQuote(picked.text, picked.code);
-});
-// Ask aside (btw) on a selection: a side question with the selection quoted in its box, for you to ask about.
-function askAside(text, code) {
-  if (!canBtw(sessions[current])) return;
-  openBtwCard({});
-  const f = btw.els.follow;
-  f.value = quoteBlock({ quote: text.replace(/\s+$/, ''), code }) + '\n\n';
-  fitArea(f);
-  f.focus();
-  f.setSelectionRange(f.value.length, f.value.length);
-}
-
-// A code block's Copy button says how the copy went for a moment: { label (its own), timer }.
-const copyFlash = new WeakMap();
-document.addEventListener('click', async (ev) => {
-  const ref = ev.target.closest('.path-ref, .file-link');
-  if (ref?.dataset.path) {
-    ev.preventDefault();
-    return ev.metaKey || ev.ctrlKey || ev.shiftKey ? openPathRef(ref) : copyPathRef(ref);
-  }
-  const code = ev.target.closest('code.code-copy');
-  if (code) {
-    const text = code.textContent.trim();
-    return copyText(text, code, `Copied ${text}`);
-  }
-  const btn = ev.target.closest('.codeblock .copy');
-  if (btn) {
-    const f = copyFlash.get(btn) || { label: btn.innerHTML }; // clicked again before it went back: still its own label
-    copyFlash.set(btn, f);
-    btn.textContent = await copyText(btn.closest('.codeblock').querySelector('code').textContent) ? 'Copied' : 'Failed';
-    clearTimeout(f.timer);
-    f.timer = setTimeout(() => { btn.innerHTML = f.label; copyFlash.delete(btn); }, 1200);
-    return;
-  }
-  // A log in a reply opens and closes from its dot (style.css: .md-log-dot), if it has more than its first line.
-  const log = ev.target.closest('.turn-body > .md > .md-log > .md-log-dot')?.parentElement;
-  if (log && (log.classList.contains('more') || log.classList.contains('open'))) toggleLog(log);
-});
-
-// ---------------------------------------------------------------- slash commands handled here
-// Commands the terminal shows as panels, or that the SDK can't run, open a dialog in the page.
-
-// (`needs`: the engine's feature it is nothing without, or the reason it can't be used in a session)
-const lacking = (s, c) => (typeof c.needs === 'function' ? c.needs(s) : c.needs ? engines.missing(s, c.needs) : '');
-const LOCAL_COMMANDS = {
-  help: { desc: 'List commands and shortcuts', run: showHelp },
-  keybindings: { desc: 'Change the keyboard shortcuts', run: showKeys },
-  usage: { desc: 'Plan limits and this session’s usage', run: showUsage },
-  cost: { desc: 'This session’s cost at API rates, with the plan limits', run: showUsage },
-  context: { desc: 'What fills the context window', run: showContext, needs: 'context' },
-  btw: { desc: 'Side question; doesn’t touch the conversation (no argument: list them)', hint: '<question>', run: askBtw, needs: 'side' },
-  status: { desc: 'Session, account and MCP status', run: showStatus },
-  login: { desc: 'Sign in on this server (or switch accounts)', run: () => showAccount(), needs: 'account' },
-  mcp: { desc: 'MCP servers and their state', run: () => showStatus('mcp'), needs: 'mcp.status' },
-  model: { desc: 'Pick the model and effort for this session', run: showModelDialog, when: (args) => !args, needs: (s) => engines.label(s).why },
-  permissions: { desc: 'Pick what this session may do without asking', run: async () => { const why = await engines.openAccess(); if (why) tell(`/permissions: ${why}`); }, needs: 'access' },
-  resume: { desc: 'Reopen a past session of this folder', run: () => openHistory(sessions[current]?.cwd), needs: 'history' },
-  // (archives the session, which stops its background work)
-  clear: { desc: 'Start a fresh session in the same directory', run: clearSession, queue: true, stopsWork: true },
-  // (its Claude process stops, and the background tasks and processes it started with it)
-  detach: { desc: 'Detach this session: it stops, with its background tasks (reattach any time)', run: () => detachSession(true), queue: true, stopsWork: true },
-  branch: { desc: 'Branch this conversation into a new session (this one stays as it is)', hint: '[name]', run: (args) => branchSession(args || undefined), queue: true, needs: 'fork' },
-  rename: { desc: 'Rename this session', hint: '<title>', run: (args) => renameCurrent(args || undefined) },
-  color: { desc: 'Colour of this session (page accent)', hint: '<red|orange|yellow|green|blue|purple|pink|cyan|default>', run: setColor },
-  suggest: {
-    desc: 'Grey next-prompt suggestions on or off', hint: 'on|off',
-    run: async (args) => {
-      const r = await call('setSuggest', { on: args.trim().toLowerCase() !== 'off' });
-      if (r) showOutput('Suggestions', `Next-prompt suggestions are now **${r.suggest ? 'on' : 'off'}**. Each engine makes its own.`);
-    },
-  },
-};
-
-// The ones that change the session (`queue`) wait their turn like a message while it is in a turn or has
-// messages queued: the server runs them then. One that stops the session's background work (`stopsWork`)
-// asks before it is queued while any runs.
-function localCommand(text) {
-  const m = /^\/([\w:.-]+)\s*([\s\S]*)$/.exec(text.trim());
-  if (m?.[1] === 'skills' && engines.skills(sessions[current])) return () => { setInput('$' + m[2].trim()); input.focus(); updateCompletion(); };
-  if (m?.[1] === 'compact' && engines.missing(sessions[current], 'compact')) return () => tell(`/compact: ${engines.missing(sessions[current], 'compact')}`);
-  const c = m && LOCAL_COMMANDS[m[1]];
-  if (!c || (c.when && !c.when(m[2].trim()))) return null;
-  const why = lacking(sessions[current], c);
-  if (why) return () => tell(`/${m[1]}: ${why}`);
-  return async () => {
-    const sid = current, s = sessions[sid];
-    if (c.queue && alive(s)) {
-      const queued = inTurn(s) || s.queue?.length;
-      if (c.stopsWork && (s.act?.tasks?.length || s.act?.procs?.length)
-        && queued && !await ask(null, { ok: `Queue /${m[1]}` })) return;
-      const r = await post('queue', { sid, op: 'add', text: text.trim(), ifBusy: !queued });
-      if (r.error) {
-        tell(r.error);
-        if (sessions[sid]) putBackInto(sid, text);
-      }
-      if (!r.data?.runNow || current !== sid) return;
-    }
-    return c.run(m[2].trim());
-  };
-}
-
-// A queued /clear or /branch has run on the server. Where its session is open, what came of it opens:
-// the fresh session that took what was queued behind a /clear (else a draft, as /clear gives), with
-// what is typed in the input; the branch.
-function queuedRan(d) {
-  const s = sessions[d.sid];
-  if (!s || current !== d.sid) return;
-  if (d.op === 'branched') { if (sessions[d.to]) select(d.to); return; }
-  const text = input.value, images = attachments, skills = selectedSkills;
-  clearComposer();
-  if (sessions[d.next]) select(d.next); else newDraft(s.cwd, s, s.title);
-  putBack(text, images, undefined, skills);
-}
-
-async function showHelp() {
-  const body = openModal('Commands and shortcuts');
-  const cmds = await allCommands(current);
-  // One line per row: a long command or description ends in … and shows whole on hover.
-  const table = (rows) => {
-    const t = h('table', 'help oneline');
-    for (const [a, b] of rows) {
-      const tr = h('tr');
-      tr.append(h('td', 'mono', a), h('td', null, b));
-      tr.title = b ? `${a} — ${b}` : a;
-      t.append(tr);
-    }
-    return t;
-  };
-  body.append(table(cmds.map((c) => ['/' + c.name + (c.argumentHint ? ' ' + c.argumentHint : ''), c.description])), h('h4', null, 'Keys'), table([['Enter', 'Send'], ['Shift+Enter', 'New line'], ['Esc', 'Close a dialog'],
-    ...ACTIONS.map((a) => [label(a.id), a.desc + (a.scope === 'global' ? '' : ` (${SCOPES[a.scope].toLowerCase()})`)]),
-    ['/', 'Commands'], ['@', 'Files'], ['Paste', 'Attach an image']]));
-  const edit = h('button', 'keys-edit', 'Change shortcuts…');
-  edit.onclick = showKeys;
-  body.append(edit);
-}
-
-// The keyboard shortcuts dialog (/keybindings): click a key, press the new one (Esc cancels).
-// The choices stay in this browser (ui/keys.js).
-let recording = null; // { id, btn, msg, draw } while a key is being recorded (draw: the dialog again, in place)
-function showKeys() {
-  const body = openModal('Keyboard shortcuts');
-  const draw = () => {
-    recording = null;
-    body.replaceChildren();
-    for (const [scope, title] of Object.entries(SCOPES)) {
-      body.append(h('h4', null, scope === 'model' ? `${title} (${label('model.panel')})` : title));
-      const t = h('table', 'help keys');
-      for (const a of ACTIONS.filter((x) => x.scope === scope)) {
-        const tr = h('tr');
-        const btn = h('button', 'key-btn' + (isDefault(a.id) ? '' : ' changed'), label(a.id));
-        btn.dataset.action = a.id;
-        btn.title = 'Click, then press the new key';
-        const msg = h('span', 'key-msg');
-        btn.onclick = () => {
-          if (recording) { recording.btn.classList.remove('rec'); recording.btn.textContent = label(recording.id); recording.msg.textContent = ''; }
-          recording = { id: a.id, btn, msg, draw };
-          btn.classList.add('rec');
-          btn.textContent = 'Press a key…';
-        };
-        const reset = h('button', 'key-reset', 'Default');
-        reset.title = `Back to ${keyLabel(a.key)}`;
-        reset.classList.toggle('off', isDefault(a.id));
-        reset.onclick = () => {
-          const why = resetKey(a.id);
-          if (why) msg.textContent = `${keyLabel(a.key)}: ${why}`; else draw();
-        };
-        const cell = h('td'), act = h('td', 'key-act');
-        cell.append(btn, msg);
-        act.append(reset);
-        tr.append(h('td', null, a.desc), cell, act);
-        t.append(tr);
-      }
-      body.append(t);
-    }
-    const foot = h('div', 'keys-foot');
-    const all = h('button', null, 'Restore all defaults');
-    all.disabled = ACTIONS.every((a) => isDefault(a.id));
-    all.onclick = () => { resetAll(); draw(); };
-    foot.append(h('span', 'muted', 'Enter, Shift+Enter and Esc are fixed. Shortcuts are saved in this browser.'), all);
-    body.append(foot);
-  };
-  draw();
-}
-// While recording, the next key press is the shortcut: it goes nowhere else (on window, so it runs
-// before the page's other key handlers).
-window.addEventListener('keydown', (ev) => {
-  if (!recording) return;
-  if (!$('modal') || !document.contains(recording.btn)) { recording = null; return; }
-  ev.preventDefault();
-  ev.stopImmediatePropagation();
-  const { id, btn, msg, draw } = recording;
-  if (ev.key === 'Escape' && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
-    recording = null; btn.classList.remove('rec'); btn.textContent = label(id); msg.textContent = '';
-    return;
-  }
-  const key = comboOf(ev);
-  if (!key) return; // a modifier on its own: wait for the key
-  const why = problem(id, key);
-  if (why) { msg.textContent = `${keyLabel(key)}: ${why}`; return; }
-  setKey(id, key);
-  draw();
-}, true);
-
-// The key hints in the buttons' tooltips follow the shortcuts.
-function keyHints() {
-  $('modelBtn').title = `Model and effort (${label('model.panel')})`;
-  $('stop').title = `Interrupt (${label('turn.interrupt')})`;
-}
-keyHints();
-onKeysChange(keyHints);
-
-// An engine's runtime and account (account.js), the open session's by default: /login, Settings, the model panel, the connection notice.
-let accountView = null;
-function showAccount(id = sessions[current]?.engine) {
-  const engine = engines.of(id);
-  if (!engine) return tell('Reconnect to update this server first');
-  const body = openModal(`${engine.label} · runtime and account`);
-  body.parentElement.style.width = 'min(560px, 100%)'; // (as Settings, which opens it)
-  const me = accountView = { id, ...openAccount({ engine, body, ask,
-    op: (op, args, failed) => call('engine', { engine: id, op, args }, failed ? { failed } : {}),
-    where: () => (serverName === 'local' ? 'this machine' : serverName || 'the server'),
-    onChange: () => engines.load(), // (its models and permissions may be other now)
-    onClose: (fn) => { onModalClose(() => { if (accountView === me) accountView = null; fn(); }); } }) };
-}
-// What an engine reports of itself, not of a session: its account changed.
-function engineSaid(d) {
-  if (d.ev?.type === 'account' && accountView?.id === d.engine) accountView.changed();
-}
-
-// A dialog that shows "loading…" until the command's data is in, then draw(data). Without the data it closes
-// (if it is still open: not a dialog opened meanwhile).
-async function panelModal(title, type, draw) {
-  // (each asks the running session: a draft or a detached one has none to ask, and the dialog only flashed open)
-  if (!alive(sessions[current]) || sessions[current]?.draft) {
-    if (type === 'usage') return showUsagePage({ engine: sessions[current]?.engine }); // (the plan's usage needs no session)
-    return void tell(`${title} needs a running session: send a message first`);
-  }
-  const body = openModal(title);
-  body.append(meta('loading…'));
-  const data = await call(type, { sid: current });
-  if (data) body.replaceChildren(draw(data)); else if (body.isConnected) closeModal();
-}
-function showUsage() { return panelModal('Usage', 'usage', (u) => usagePanel(u, { forecast: levelOf(sessions[current]?.engine).forecast?.week })); }
-function showContext() {
-  const s = sessions[current];
-  const why = engines.missing(s, 'context');
-  if (why) return void tell(why);
-  const COLORS = ['accent', 'blue', 'green', 'orange', 'purple', 'cyan'];
-  return panelModal('Context window', 'context', (c) => contextPanel({ totalTokens: c.used, maxTokens: c.max, percentage: (c.used / c.max) * 100, model: engines.label(s).name,
-    categories: [...c.parts.map((p, i) => ({ name: p.label, tokens: p.tokens, kind: 'used', color: COLORS[i % COLORS.length] })), { name: 'Free space', tokens: Math.max(0, c.max - c.used), kind: 'free' }] }));
-}
-// The context meter under the composer opens the same panel as /context.
-$('sb-ctx').onclick = () => { if (alive(sessions[current])) showContext(); };
-
-// /btw: side threads on a fork of the session. The answer streams into a floating card with a
-// follow-up box; the conversation is untouched. Past threads are listed under the "btw" tab.
-let btw = null; // open card: { bid, sid, messages, streaming, early, els }
-// What each thread is answering now (bid -> the text so far), its window open or not: the server keeps no
-// deltas, so a window opened in the middle of an answer starts from what came here.
-const btwTexts = new Map();
-// The btw tab marks the thread whose window is open.
-function markBtwRow() {
-  for (const r of $('btwlist').querySelectorAll('.btw-item')) r.classList.toggle('active', !!btw?.bid && r.dataset.bid === btw.bid);
-}
-// Closing only hides the window: the thread stays under the btw tab (and keeps answering on the server).
-function closeBtw() {
-  document.getElementById('btw')?.remove();
-  btw = null;
-  markBtwRow();
-}
-
-// The window can be dragged by its head anywhere over the session (<main>: the conversation and the rail). Where it
-// was put (px from main's corner) holds for the windows opened after it in this page; null: the stylesheet's place.
-let btwAt = null;
-function placeBtw(card) {
-  if (!btwAt) { // (by the rail, as wide as it was dragged)
-    const rail = $('rail');
-    card.style.right = rail.offsetParent ? `${rail.offsetWidth + 20}px` : '';
-    return;
-  }
-  const m = document.querySelector('main').getBoundingClientRect();
-  card.style.left = `${m.left + Math.max(0, Math.min(btwAt.x, m.width - card.offsetWidth))}px`;
-  card.style.top = `${m.top + Math.max(0, Math.min(btwAt.y, m.height - card.offsetHeight))}px`;
-  card.style.right = 'auto';
-}
-window.addEventListener('resize', () => { const card = document.getElementById('btw'); if (card) placeBtw(card); });
-
-function openBtwCard(thread) {
-  document.getElementById('btw')?.remove();
-  const card = h('div', 'btw');
-  card.id = 'btw';
-  const head = h('div', 'btw-head');
-  const x = h('button', 'btw-close', '✕');
-  x.title = 'Close (the thread stays under the btw tab)';
-  x.onclick = closeBtw;
-  const title = h('span', 'btw-q');
-  head.append(h('span', 'btw-tag', 'BTW'), title, x);
-  const body = h('div', 'btw-body');
-  const follow = h('textarea', 'btw-input');
-  follow.rows = 1;
-  follow.placeholder = 'Follow up on the side…';
-  follow.setAttribute('aria-label', 'Follow up');
-  const send = h('button', 'primary btw-send');
-  send.title = 'Send (Enter)';
-  send.setAttribute('aria-label', 'Send');
-  send.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>';
-  // (typed while the answer comes, it waits for it: Enter does nothing until then)
-  const submit = () => {
-    const text = follow.value.trim();
-    if (text && btw && btw.streaming == null && canBtw(sessions[btw.sid])) { follow.value = ''; fitArea(follow); btwSend(text); }
-    follow.focus();
-  };
-  follow.addEventListener('input', () => fitArea(follow)); // (a longer follow-up grows the box, as the composer does)
-  send.onclick = submit;
-  follow.addEventListener('keydown', (ev) => {
-    ev.stopPropagation(); // keep Esc/Enter away from the main composer shortcuts
-    if (ev.key === 'Escape') { closeBtw(); return; }
-    if (ev.key === 'Enter' && !ev.shiftKey && !imeKey(ev)) { ev.preventDefault(); submit(); }
-  });
-  const pill = h('div', 'btw-pill');
-  pill.append(follow, send);
-  const foot = h('div', 'btw-foot');
-  foot.append(pill);
-  card.append(head, body, foot);
-  document.body.append(card);
-  placeBtw(card);
-  let grab = null; // where in the window the pointer took it
-  dragEdge(head, {
-    cls: 'moving',
-    skip: (ev) => ev.button !== 0 || !!ev.target.closest('button'),
-    onMove(ev, start) {
-      if (!grab) { const r = card.getBoundingClientRect(); grab = { x: start.clientX - r.left, y: start.clientY - r.top }; }
-      const m = document.querySelector('main').getBoundingClientRect();
-      btwAt = { x: ev.clientX - grab.x - m.left, y: ev.clientY - grab.y - m.top };
-      placeBtw(card);
-    },
-    onEnd() {
-      grab = null;
-      // kept as the window shows it, so a later resize starts from where it is, not from beyond an edge
-      if (btwAt) { const r = card.getBoundingClientRect(), m = document.querySelector('main').getBoundingClientRect(); btwAt = { x: r.left - m.left, y: r.top - m.top }; }
-    },
-  });
-  btw = { bid: thread.bid || null, sid: current, messages: [...(thread.messages || [])], streaming: thread.busy ? btwTexts.get(thread.bid) || '' : null, early: [], els: { title, body, follow, send } };
-  drawBtw();
-  markBtwRow();
-  follow.focus();
-  if (thread.busy) recheckBtw();
-}
-// The window shows an answer coming that may have come (or failed) while nothing told this page: before the window
-// was there to take it, or over a dropped connection (its end is not replayed). Asked again, a finished one shows as
-// it is. One that failed has lost its question (the server drops it, and keeps no error): the question stays here
-// with the failure under it, as a live one shows.
-function recheckBtw() {
-  const mine = btw;
-  if (!mine?.bid || mine.streaming == null) return;
-  call('btwList', btwWhom(mine.sid), { quiet: true }).then((list) => {
-    const t = list?.find((x) => x.bid === mine.bid);
-    if (btw !== mine || mine.streaming == null || !t || t.busy) return;
-    if (t.messages.length < mine.messages.length || t.messages.at(-1)?.role === 'user') mine.error = 'The side conversation stopped before answering';
-    else mine.messages = [...t.messages];
-    mine.streaming = null;
-    drawBtw();
-  });
-}
-
-function drawBtw() {
-  if (!btw) return;
-  const { title, body, follow } = btw.els;
-  title.textContent = title.title = `Side question · ${sessions[btw.sid]?.title || ''} · doesn't interrupt the session`;
-  body.innerHTML = '';
-  for (const m of btw.messages) {
-    if (m.role === 'user') body.append(h('div', 'btw-user', m.text));
-    else { const a = markdown(m.text); a.classList.add('btw-answer'); body.append(a); }
-  }
-  if (btw.streaming != null) body.append(btwLive());
-  if (btw.error) body.append(h('div', 'err', btw.error));
-  btw.els.send.disabled = btw.streaming != null;
-  body.scrollTop = body.scrollHeight;
-}
-// The answer being written, as far as it has come.
-function btwLive() {
-  const a = btw.streaming ? markdown(btw.streaming) : meta('thinking…');
-  a.classList.add('btw-answer', 'live');
-  return a;
-}
-
-// Only the answer that is streaming (the thread's earlier messages stay as they are).
-function drawBtwLive() {
-  const { body } = btw.els;
-  const old = body.querySelector('.btw-answer.live');
-  if (!old || btw.streaming == null) return drawBtw();
-  const a = btwLive();
-  const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
-  old.replaceWith(a);
-  if (stick) body.scrollTop = body.scrollHeight;
-}
-
-async function btwSend(text) {
-  btw.messages.push({ role: 'user', text });
-  btw.streaming = '';
-  btw.error = null;
-  if (btw.bid) btwTexts.delete(btw.bid); // (a new answer)
-  drawBtw();
-  const mine = btw;
-  const r = await call('btw', { ...btwWhom(mine.sid), text, bid: mine.bid || undefined });
-  if (!r) {
-    // (the error is told) A first question that failed leaves no thread: no empty window either.
-    if (!mine.bid && mine.messages.length === 1 && btw === mine) { closeBtw(); return; }
-    mine.messages.pop(); mine.streaming = null; drawBtw();
-    // (what was asked goes back into the box, unless something else is typed there by now)
-    if (btw === mine && !mine.els.follow.value.trim()) { mine.els.follow.value = text; fitArea(mine.els.follow); }
-    return;
-  }
-  mine.bid = r.bid;
-  if (btw === mine) for (const d of mine.early.filter((x) => x.bid === r.bid)) btwCard(d);
-  mine.early = [];
-}
-
-// Which session a btw request is about: its sid, and for a detached one the server may not hold (detached before
-// the server started, or opened from Past sessions), its engine, the engine's id for it and its folder.
-function btwWhom(sid) {
-  const s = sessions[sid];
-  return { sid, engine: s?.engine, nativeSessionId: nativeId(s) || undefined, cwd: s?.cwd || undefined };
-}
-
-// A side question forks the running conversation: one that has not started or is detached has none (its old threads
-// stay readable in the btw tab). Says so, if not.
-function canBtw(s) {
-  if (!s || s.draft || !nativeId(s)) tell('/btw needs a conversation to ask about: send a message first');
-  else if (engines.missing(s, 'side')) tell(engines.missing(s, 'side'));
-  else if (!alive(s)) tell('Reattach this session first (send a message or click Reattach), then ask.');
-  else return true;
-  return false;
-}
-function askBtw(question) {
-  if (!question) { showRailTab('btw'); return; }
-  if (!canBtw(sessions[current])) return;
-  openBtwCard({});
-  btwSend(question);
-}
-
-function btwPartial(d) {
-  if (d.op === 'btw') btwTexts.set(d.bid, (btwTexts.get(d.bid) || '') + d.text);
-  else { btwTexts.delete(d.bid); refreshBtwList(); } // btw-done
-  btwCard(d);
-}
-// The open window, for a part of an answer or its end.
-function btwCard(d) {
-  if (!btw) return;
-  if (!btw.bid) { btw.early.push(d); return; } // reply to our request not in yet
-  if (d.bid !== btw.bid) return;
-  if (d.op === 'btw') {
-    btw.streaming = btwTexts.get(d.bid) || '';
-    // (only the answer being written is drawn again, and less often as it grows: it is rendered whole each time)
-    const mine = btw;
-    if (!mine.raf) mine.raf = requestAnimationFrame(function draw() {
-      if (btw !== mine) return;
-      if (performance.now() < (mine.next || 0)) { mine.raf = requestAnimationFrame(draw); return; }
-      mine.raf = 0;
-      const t0 = performance.now();
-      drawBtwLive();
-      mine.next = performance.now() + 4 * (performance.now() - t0);
-    });
-    return;
-  }
-  if (d.error) btw.error = d.error;
-  else btw.messages.push({ role: 'assistant', text: d.text });
-  btw.streaming = null;
-  drawBtw();
-  // Back to the follow-up box, unless you went on typing elsewhere (the main input) meanwhile.
-  const f = document.activeElement;
-  if (!f || f === document.body || f.closest('#btw')) btw.els.follow.focus();
-}
-
-// ---------------------------------------------------------------- btw list (right rail)
-
-async function refreshBtwList() {
-  const box = $('btwlist'), sid = current;
-  if (!sid) { box.replaceChildren(meta('Open a session first.')); return; }
-  if (sessions[sid]?.draft) { box.replaceChildren(h('div', 'side-empty', 'None yet. Side questions need a started session.')); return; }
-  const threads = (await call('btwList', btwWhom(sid), { quiet: true })) || [];
-  if (current !== sid) return; // another session was opened meanwhile: its own list is on its way
-  box.innerHTML = '';
-  if (!threads.length) box.append(h('div', 'side-empty', 'None yet.'));
-  for (const t of threads) {
-    // Only an entry: the question, one line of the answer; the window holds the conversation.
-    const row = h('div', 'btw-item' + (btw?.bid === t.bid ? ' active' : ''));
-    row.dataset.bid = t.bid;
-    row.title = t.messages[0]?.text?.slice(0, 400) || ''; // (its question, cut short in the row)
-    const n = t.messages.filter((m) => m.role === 'user').length;
-    const top = h('div', 'bi-top');
-    top.append(h('span', 'btw-tag', 'BTW'), h('span', 't', t.messages[0]?.text || '(empty)'));
-    const answer = t.messages.find((m) => m.role === 'assistant')?.text || '';
-    // (its first line of text: not a `:::reply`-style marker line)
-    row.append(top, h('div', 'bi-sum', answer.replace(/[#*`>_]/g, '').split('\n').find((l) => l.trim() && !/^\s*:::/.test(l)) || (t.busy ? 'answering…' : '')),
-      h('div', 'm', `${n} exchange${n > 1 ? 's' : ''} · ${ago(t.created)}${t.busy ? ' · answering…' : ''}`));
-    row.onclick = () => openBtwCard(t);
-    box.append(row);
-  }
-  box.append(h('div', 'side-hint', 'Start one with /btw in the message box.'));
-}
+const { recheckBtw, btwPartial, closeBtw, refreshBtwList, canBtw, openBtwCard, askBtw } = aside;
 
 function showStatus(only) {
   return panelModal(only === 'mcp' ? 'MCP servers' : 'Status', 'status', (st) => statusPanel(st, only));
@@ -3385,7 +1051,7 @@ async function rewindTo(e) {
   if (r === undefined) return;
   // (a message held behind it comes back too, after it)
   const later = r?.unsent && r.unsent.qid !== e.uuid ? [{ text: r.unsent.text, images: r.unsent.images }] : [];
-  if (current === sid) { putBack('', [], [{ text: e.text, images, shown: e.shown }, ...later]); input.focus(); }
+  if (current === sid) { putBack('', [], [{ text: e.text, images, shown: e.shown }, ...later]); composer.input.focus(); }
   toast('Rewound', $('input'));
 }
 
@@ -3430,488 +1096,44 @@ async function clearSession() {
   if (!s.draft) await call('archive', { sid });
 }
 
-// ---------------------------------------------------------------- composer: send, images, /, @ and $ completion
-
-// The message's attachments, in the order they came: images ({ media_type, data (base64), url }) and quotes
-// ({ quote: the text, code: true for a piece of code }). Each has its number (n), which names it in the text
-// (<p1>, <q1>: a chip there, ui/richinput.js) and in the row above the box.
-let attachments = [];
-// A reference in the text: its number, and a taste of what it names (the picture, the quote's first words).
-const refChip = (a) => chipOf(refLabel(a), isQuote(a) ? { quote: a.quote } : { src: a.url });
-const input = richInput($('input'), { chip: (label) => { const a = attachments.find((x) => refLabel(x) === label); return a ? refChip(a) : null; } });
-let selectedSkills = []; // an engine's $skills: { name, path } on the execution host
-
-// ---- input history (↑/↓, like the terminal) and inline suggestions (→ to accept)
-
-const HISTORY_KEY = 'iro-input-history';
-// The browser's one list, which every tab adds to (null: storage can't be read).
-const storedHistory = () => { try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch { return null; } };
-let history = storedHistory() || [];
-let histIndex = null; // position while browsing with ↑/↓; null = editing a fresh draft
-let histList = []; // what ↑/↓ steps through: the open session's own messages, taken when browsing starts
-
-function remember(text) {
-  text = text.trim();
-  if (!text) return;
-  history = (storedHistory() || history).filter((h0) => h0 !== text); // read again: what other tabs sent since stays
-  history.push(text);
-  if (history.length > 500) history = history.slice(-500);
-  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch {}
-  // (also kept on the session: a command the page runs itself never becomes one of its messages)
-  const s = sessions[current];
-  if (s) (s.typed ||= []).push({ text, ts: Date.now() - skew });
-  histIndex = null;
-}
-
-// ↑ recalls what was sent in this session (from any page or Slack, or before a reopen), oldest first,
-// each text once, at its last use.
-function sessionHistory(s) {
-  if (!s) return [];
-  const sent = (s.events || []).filter((e) => e.kind === 'user_text' && e.text && e.text !== IMAGE_ONLY).map((e) => ({ text: e.text.replaceAll(OBJ, '').trim(), ts: e.ts || 0 }));
-  const all = [...sent, ...(s.typed || [])].sort((a, b) => a.ts - b.ts).map((x) => x.text).filter(Boolean);
-  return all.filter((t, i) => all.lastIndexOf(t) === i);
-}
-
-function setInput(v) {
-  input.value = v;
-  selectedSkills = mentionedSkills(v, selectedSkills);
-  input.setSelectionRange(v.length, v.length);
-  updateGhost();
-  fitInput();
-}
-
-// Grey text after the caret: Claude's predicted next prompt when the box is empty,
-// otherwise the most recent history entry that starts with what you typed.
-let ghostText = '';
-function updateGhost() {
-  const v = input.value;
-  ghostText = '';
-  if (!input.disabled && popup.hidden && input.selectionStart === v.length && !v.includes('\n')) {
-    if (!v) ghostText = sessions[current]?.suggestion || '';
-    else {
-      for (let i = history.length - 1; i >= 0; i--) {
-        if (history[i].length > v.length && history[i].startsWith(v) && !history[i].includes('\n')) { ghostText = history[i].slice(v.length); break; }
-      }
-    }
-  }
-  const g = $('ghost');
-  // (behind the box: a copy of what it shows, chips too, so the grey text starts where the text ends)
-  g.replaceChildren(...(ghostText ? [...[...input.childNodes].map((n) => n.cloneNode(true)), h('span', 'g', ghostText)] : []));
-  g.scrollTop = input.scrollTop;
-  input.placeholder = !v && ghostText ? '' : input.dataset.placeholder;
-}
-input.dataset.placeholder = input.placeholder;
-input.addEventListener('scroll', () => { $('ghost').scrollTop = input.scrollTop; });
-input.addEventListener('keyup', (ev) => { if (ev.key.startsWith('Arrow') || ev.key === 'Home' || ev.key === 'End') updateGhost(); });
-input.addEventListener('click', updateGhost);
-
-function acceptGhost() {
-  if (!ghostText) return false;
-  setInput(input.value + ghostText);
-  updateCompletion();
-  return true;
-}
-
-function historyKey(ev) {
-  const v = input.value, caret = input.selectionStart;
-  if (ev.key === 'ArrowUp' && !v.slice(0, caret).includes('\n')) {
-    // Only an empty box starts browsing: with text in it, ↑ just moves the caret.
-    if (histIndex === 0 || (histIndex == null && v)) return false;
-    if (histIndex == null) {
-      histList = sessionHistory(sessions[current]);
-      if (!histList.length) return false;
-      histIndex = histList.length;
-    }
-    histIndex--;
-    setInput(histList[histIndex]);
-    return true;
-  }
-  if (ev.key === 'ArrowDown' && histIndex != null && !v.slice(caret).includes('\n')) {
-    histIndex++;
-    if (histIndex >= histList.length) { histIndex = null; setInput(''); }
-    else setInput(histList[histIndex]);
-    return true;
-  }
-  return false;
-}
-
-
-
-let sending = false; // a send waiting for the server: Enter again must not send it twice
-async function send() {
-  const text = input.value;
-  if (sending || (!text.trim() && !attachments.length) || !current || sessions[current]?.pending || forwarded(sessions[current])) return;
-  const { text: composed, images, shown } = composeMessage(text, attachments);
-  if ($('send').disabled && !localCommand(composed)) return void tell('Not connected to the server right now: what you typed stays here'); // (the input stays on while the connection is down)
-  remember(composed.replaceAll(OBJ, ''));
-  sentAt = Date.now();
-  const local = !images.length && localCommand(composed);
-  if (local) { clearComposer(); return local(); }
-  const sent = [...attachments];
-  const body = composed.trim() ? composed : IMAGE_ONLY;
-  const s = sessions[current], from = bufKey(current);
-  const skills = mentionedSkills(text, selectedSkills);
-  let ok;
-  sending = true;
-  try {
-    if (s.draft) {
-      // The first message is what creates the session. It shows as started at once (the message, its
-      // row in the sidebar, titled as the server will title it); the server's session replaces it.
-      const stand = current;
-      s.pending = { kind: 'new', text: body, typed: text, images, shown, attachments: sent, skills, at: Date.now() };
-      const title = s.keepTitle ? s.title : undefined;
-      if (!title) s.title = requestTitle(body).slice(0, 60);
-      s.lastActive = Date.now();
-      clearComposer();
-      renderList(); renderFeed();
-      return void await startPending(stand, 'new', { engine: s.engine, cwd: s.cwd, title, text: body, images, shown, skills, settings: engines.picked(s) });
-    } else {
-      let sid = current;
-      if (!alive(s)) {
-        // Detached: reattach first, then send to the reattached session.
-        const r = nativeId(s) && await reopen(s);
-        if (!r) return;
-        sid = r.sid;
-      }
-      const msg = { sid, text: body, images, shown, skills, messageId: nonce() };
-      ok = await call('send', { ...msg, cold: 'ask' });
-      if (ok?.cold) {
-        // Not sent: after an hour idle the cache of the conversation is gone (another engine's: it may be), and a long one costs a lot to write again.
-        const { idle, tokens } = ok.cold;
-        const how = await ask(`Idle for ${ago(Date.now() - idle).replace(' ago', '')}: the cached context has probably expired. Sending writes its ${fmtK(tokens)} tokens again.`,
-          { ok: 'Send', also: 'Compact, then send' });
-        if (!how) return; // (what was typed stays in the input)
-        ok = await call('send', how === 'also' ? { ...msg, cold: 'compact' } : msg);
-      }
-    }
-  } finally { sending = false; }
-  // Only what was sent leaves the input: the send can take seconds (a reattach first), and what was
-  // typed or pasted meanwhile stays. Moved to another session meanwhile: it leaves that session's
-  // kept input instead.
-  if (ok === undefined) return;
-  if (bufKey(current) !== from) {
-    const b = buffers[from];
-    if (b?.text.startsWith(text)) {
-      b.text = b.text.slice(text.length).replace(/^\s*\n/, '');
-      b.attachments = b.attachments.filter((a) => !sent.includes(a));
-      b.skills = mentionedSkills(b.text, b.skills || []);
-      if (!b.text && !b.attachments.length) delete buffers[from];
-    }
-  } else if (input.value.startsWith(text)) {
-    clearComposer(input.value.slice(text.length).replace(/^\s*\n/, ''), attachments.filter((a) => !sent.includes(a)));
-  }
-}
-// The input after a send (or on another server): what is left of its text and images, none by default.
-function clearComposer(text = '', images = []) {
-  input.value = text; attachments = images;
-  selectedSkills = mentionedSkills(text, selectedSkills);
-  if (!text) inputExpanded = false; // empty: back to the small box
-  renderAttachments(); fitInput();
-  hidePopup(); // (it draws the grey suggestion again too)
-}
-$('send').onclick = send;
-// Held for a second: forward mode on (or off again): see toggleForward.
-holdToRun($('send'), () => toggleForward(), { ms: 1000, ring: true, keys: false, when: canForward });
-// Stop (Ctrl+C). Right after a message is sent the server still holds it (a moment, before Claude gets it):
-// then Stop takes it back instead, out of the conversation and into the input again.
-$('stop').onclick = async () => {
-  const sid = current, s = sessions[sid];
-  const from = s && { engine: s.engine, cwd: s.cwd, title: s.keepTitle ? s.title : undefined, choice: s.choice, settings: s.settings };
-  const r = await call('interrupt', { sid, reclaim: true });
-  if (r?.unsent) gotUnsent(sid, r.unsent, from);
-};
-// A message the server took back (`unsent`: { text, images, first }) goes into session `sid`'s input, before
-// what was typed there since. The first message of a new session took the session with it: back to a draft
-// of its folder (`from`: the session's engine, folder and settings), with the message in its input.
-function gotUnsent(sid, { text = '', images = [], first, parts, skills }, from) {
-  if (images?.length && text === IMAGE_ONLY) text = '';
-  if (!first || !from) return putBackInto(sid, text, images, [], parts, skills);
-  let typed = '', typedImages = [];
-  if (current === sid || current == null) { typed = input.value; typedImages = attachments; clearComposer(); }
-  newDraft(from.cwd, from, from.title);
-  putBackInto(current, text, images, [], parts);
-  if (typed.trim() || typedImages.length) putBack(typed, typedImages); // (what was typed since: after it)
-}
-// Text and images handed back to session `sid`'s input, before what is in it (`extra`: images already
-// attached, after those); the caret goes to the end of what came back.
-// (`parts`: the messages as the server hands them back, each as it was typed when it can say: see fromParts)
-function putBackInto(sid, text = '', images = [], extra = [], parts, skills = []) {
-  const was = parts?.length ? fromParts(parts) : fromSent(text, images);
-  putBackAt(sid, { text: was.text, attachments: mergeRefs(was.list, extra).list, skills }, { caret: true });
-}
-// `back` ({ text, attachments, skills }: its attachments numbered as its text names them) into session `sid`'s
-// input: before what is in it, or after it (`after`). The open session's input is drawn again (`caret`: the caret
-// goes to the end of what came back); another session's is kept for it.
-function putBackAt(sid, back, { after = false, caret = false } = {}) {
-  const open = current === sid, k = bufKey(sid), had = open ? { text: input.value, attachments, skills: selectedSkills } : buffers[k] || {};
-  const [a, b] = after ? [had, back] : [back, had];
-  const m = mergeRefs(a.attachments || [], b.attachments || [], b.text || '');
-  if (!open) return void (buffers[k] = { text: joinText(a.text, m.text), attachments: m.list, skills: mergeSkills(a.skills, b.skills) });
-  if (!after) input.value = joinText(a.text, m.text);
-  else if (m.text) input.value = input.value.trim() ? `${input.value.replace(/\s+$/, '')}\n\n${m.text}` : m.text;
-  attachments = m.list;
-  selectedSkills = mergeSkills(a.skills, b.skills);
-  renderAttachments(); fitInput(); updateGhost();
-  if (!caret) return;
-  input.focus();
-  const at = back.text.trim() ? back.text.length : 0;
-  input.setSelectionRange(at, at);
-}
-
-const IMAGE_TYPES = /^image\/(png|jpeg|gif|webp)$/; // what Claude takes
-const reading = new WeakMap(); // an input's attachments -> how many images are still being read into it
-function addImageFile(file) {
-  if (!IMAGE_TYPES.test(file.type)) return;
-  if (file.size > 5 * 1024 * 1024) return tell(`${file.name || 'image'} is larger than 5 MB`);
-  const into = attachments, busy = reading.get(into) || 0; // the session it was added to, even if you move on meanwhile
-  if (imagesIn(into).length + busy >= 5) return tell('At most 5 images per message'); // (several dropped at once: the ones still read count too)
-  reading.set(into, busy + 1);
-  const reader = new FileReader();
-  reader.onload = () => {
-    const url = reader.result;
-    into.push({ media_type: file.type, data: url.slice(url.indexOf(',') + 1), url });
-    numberAttachments(into);
-    if (into === attachments) { renderAttachments(); fitInput(); }
-  };
-  reader.onloadend = () => reading.set(into, reading.get(into) - 1);
-  reader.readAsDataURL(file);
-}
-// Images pasted or dropped into the input: those Claude takes are attached; when none is, it says so.
-const imageFiles = (files) => [...(files || [])].filter((f) => f.type.startsWith('image/'));
-function addImages(files) {
-  const why = engines.missing(sessions[current], 'input.images');
-  if (why) return tell(`No images here: ${why}`);
-  const ok = files.filter((f) => IMAGE_TYPES.test(f.type));
-  if (!ok.length) return tell(`Images of type ${files[0].type.slice(6)} can't be attached (PNG, JPEG, GIF or WebP)`);
-  ok.forEach(addImageFile);
-}
-// A message taken back (from the queue, or by a rewind) goes into the input, after anything already there.
-// (`images`: a sent message's, or attachments kept in another input)
-function putBack(text = '', images = [], parts, skills = []) {
-  const was = parts?.length ? fromParts(parts) : fromSent(text, images);
-  putBackAt(current, { text: was.text, attachments: was.list, skills }, { after: true });
-}
-// The row above the box: each attachment with its number. Dragged into the text, it is named there (the
-// browser drops its <p1> as text, and the box makes the chip).
-function renderAttachments() {
-  const row = $('attach');
-  numberAttachments(attachments);
-  row.replaceChildren(...attachments.map((a) => {
-    const label = refLabel(a);
-    const t = h('div', isQuote(a) ? 'thumb quote' : 'thumb');
-    t.draggable = true;
-    t.ondragstart = (ev) => { ev.dataTransfer.setData('text/plain', `<${label}>`); ev.dataTransfer.effectAllowed = 'copy'; t.classList.add('dragging'); };
-    t.ondragend = () => t.classList.remove('dragging');
-    if (isQuote(a)) {
-      const sum = h('div', 'quote-sum' + (a.code ? ' code' : ''));
-      sum.append(h('span', 'ref-label', label), document.createTextNode(a.quote.replace(/\s+/g, ' ').trim()));
-      t.title = a.quote.slice(0, 2000);
-      t.append(sum);
-    } else {
-      const img = h('img');
-      img.src = a.url;
-      img.draggable = false;
-      t.append(img, h('span', 'ref-label', label));
-    }
-    const x = h('button', null, '✕');
-    x.title = `Remove ${label}`;
-    x.setAttribute('aria-label', `Remove ${label}`);
-    x.onclick = () => removeAttachment(a);
-    t.append(x);
-    return t;
-  }));
-  row.hidden = !attachments.length;
-  input.redraw();
-}
-// Gone from the message: from the row, and from the text where it was named.
-function removeAttachment(a) {
-  const token = `<${refLabel(a)}>`;
-  attachments.splice(attachments.indexOf(a), 1);
-  if (input.value.includes(token)) {
-    const at = input.selectionStart, v = input.value;
-    const before = v.slice(0, at).split(token).length - 1;
-    input.value = v.split(token).join('');
-    input.setSelectionRange(Math.max(0, at - before * token.length));
-  }
-  renderAttachments(); fitInput(); updateGhost();
-}
-// A quote of the conversation into the message (the right-click menu's Quote, or > on a selection).
-function addQuote(text, code = false) {
-  text = String(text || '').replace(/^\s*\n/, '').replace(/\s+$/, '');
-  if (!text.trim() || !current) return;
-  attachments.push({ quote: text, ...(code ? { code: true } : {}) });
-  renderAttachments(); fitInput(); updateGhost();
-  if (!input.disabled) input.focus();
-}
-// A paste with text pastes the text: an app that copies text often adds a picture of it (Excel, Word,
-// Feishu, some voice input tools). Images are attached when there is no text, or the text is only their
-// file names (a file copied in Finder).
-input.addEventListener('paste', (ev) => {
-  const files = imageFiles(ev.clipboardData?.files);
-  if (!files.length) return;
-  const text = ev.clipboardData.getData('text/plain').trim();
-  if (text && text.split(/\s*\n\s*/).some((t) => !files.some((f) => f.name === t))) return;
-  ev.preventDefault();
-  addImages(files);
+const composer = createComposer({
+  get sessions() { return sessions; },
+  get current() { return current; },
+  get skew() { return activity.skew; },
+  get forwarded() { return forwarded; },
+  localCommand,
+  get turns() { return turns; },
+  get bufKey() { return bufKey; },
+  get renderList() { return renderList; },
+  renderFeed,
+  startPending,
+  get engines() { return engines; },
+  reopen,
+  get call() { return call; },
+  get buffers() { return buffers; },
+  get toggleForward() { return toggleForward; },
+  get canForward() { return canForward; },
+  newDraft,
+  get LOCAL_COMMANDS() { return commands.LOCAL_COMMANDS; },
+  get lacking() { return commands.lacking; },
+  get serverId() { return serverId; }
 });
-// Files dropped on the composer; dropped text goes into the input as the browser puts it there.
-const dropsFiles = (ev) => !!ev.dataTransfer?.types.includes('Files');
-$('composer').addEventListener('dragover', (ev) => { if (dropsFiles(ev)) ev.preventDefault(); });
-$('composer').addEventListener('drop', (ev) => {
-  if (!dropsFiles(ev)) return;
-  ev.preventDefault();
-  const files = imageFiles(ev.dataTransfer.files);
-  if (files.length) addImages(files);
-  else tell('Only images can be attached (png, jpeg, gif, webp)'); // (a PDF or a .py dropped here went nowhere, without a word)
-});
+function hidePopup(...args) { return composer.hidePopup(...args); }
+function putBackInto(...args) { return composer.putBackInto(...args); }
+function clearComposer(...args) { return composer.clearComposer(...args); }
+function updateGhost(...args) { return composer.updateGhost(...args); }
+function putBackAt(...args) { return composer.putBackAt(...args); }
+function putBack(...args) { return composer.putBack(...args); }
+function remember(...args) { return composer.remember(...args); }
+function renderAttachments(...args) { return composer.renderAttachments(...args); }
+function fitInput(...args) { return composer.fitInput(...args); }
+function gotUnsent(...args) { return composer.gotUnsent(...args); }
+function addQuote(...args) { return composer.addQuote(...args); }
+function setInput(...args) { return composer.setInput(...args); }
+function updateCompletion(...args) { return composer.updateCompletion(...args); }
+function allCommands(...args) { return composer.allCommands(...args); }
 
-// Completion popup for /commands, @files and an engine's $skills
-const popup = $('popup');
-let pop = null; // { items, index, start, end }
-let completeTimer = 0;
-let completionVersion = 0;
-
-function hidePopup() { clearTimeout(completeTimer); completionVersion++; popup.hidden = true; pop = null; updateGhost(); }
-
-function popupNote(text) {
-  pop = null;
-  popup.replaceChildren(h('div', 'pop-note', text));
-  popup.hidden = false;
-  updateGhost();
-}
-
-function showPopup(items, start, end) {
-  if (!items.length) return hidePopup();
-  pop = { items, index: 0, start, end };
-  drawPopup();
-}
-function drawPopup() {
-  popup.innerHTML = '';
-  pop.items.forEach((it, i) => {
-    const row = h('div', 'pop-item' + (i === pop.index ? ' sel' : '') + (it.skill ? ' pop-skill' : '') + (it.off ? ' off' : ''));
-    if (it.title) row.title = it.title;
-    row.append(h('span', 'pop-main', it.label));
-    if (it.desc) row.append(h('span', 'pop-desc', it.desc));
-    row.onmousedown = (ev) => { ev.preventDefault(); pop.index = i; acceptPopup(); };
-    popup.append(row);
-  });
-  popup.hidden = false;
-  popup.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
-  $('ghost').replaceChildren();
-  ghostText = '';
-}
-function acceptPopup() {
-  const it = pop.items[pop.index];
-  const v = input.value;
-  input.value = v.slice(0, pop.start) + it.insert + v.slice(pop.end);
-  if (it.skill) selectedSkills = mergeSkills(selectedSkills, [it.skill]);
-  const caret = pop.start + it.insert.length;
-  input.setSelectionRange(caret, caret);
-  hidePopup();
-  fitInput();
-  input.focus();
-  if (it.again) updateCompletion(); // descended into a directory
-}
-
-async function commandsFor(sid) {
-  const s = sessions[sid];
-  if (!s) return [];
-  return (await engines.commands(s)).filter((c) => !c.path);
-}
-// The page's own commands, then the session's (less those the page runs itself).
-async function allCommands(sid) {
-  const local = Object.entries(LOCAL_COMMANDS).map(([name, c]) => ({ name, description: c.desc, argumentHint: c.hint || '', off: lacking(sessions[sid], c) }));
-  local.push({ name: 'compact', description: 'Sum up the conversation so far, to free the context', argumentHint: '[what to keep]', off: engines.missing(sessions[sid], 'compact') });
-  if (engines.skills(sessions[sid])) local.push({ name: 'skills', description: `Choose a skill of ${engines.of(sessions[sid])?.label || 'this engine'}` });
-  return [...local, ...(await commandsFor(sid)).filter((c) => !local.some((l) => l.name === c.name))];
-}
-
-let dismissed = null; // input text when the popup was closed with Esc; stays closed until it changes
-
-async function updateCompletion() {
-  if (!current) return hidePopup();
-  clearTimeout(completeTimer);
-  const version = ++completionVersion, sid = current, host = serverId(), s = sessions[sid], engine = s.engine;
-  const caret = input.selectionStart;
-  const before = input.value.slice(0, caret);
-  const stale = () => version !== completionVersion || current !== sid || serverId() !== host || s.engine !== engine || input.value.slice(0, input.selectionStart) !== before || input.value === dismissed;
-  if (input.value === dismissed) return hidePopup();
-  dismissed = null;
-  const skill = engines.skills(s) && /(^|\s)\$([^\s$]*)$/.exec(before);
-  if (skill) {
-    const q = skill[2].toLowerCase(), found = (await engines.commands(s)).filter((c) => c.path && c.name.toLowerCase().includes(q));
-    if (!found.length) { if (!stale()) popupNote(q ? 'No matching skills' : 'No skills here'); return; }
-    if (!stale()) showPopup(found.map((c) => ({ label: '$' + c.name, insert: '$' + c.name + ' ', skill: { name: c.name, path: c.path }, desc: c.description, title: c.path })), caret - skill[2].length - 1, caret);
-    return;
-  }
-  const slash = /^\/(\S*)$/.exec(before);
-  if (slash) {
-    const q = slash[1].toLowerCase();
-    const exact = (c) => c.name.toLowerCase() === q || !!c.aliases?.some((a) => a.toLowerCase() === q);
-    const cmds = (await allCommands(current))
-      .filter((c) => c.name.toLowerCase().startsWith(q) || c.aliases?.some((a) => a.toLowerCase().startsWith(q)))
-      .sort((a, b) => exact(b) - exact(a)) // "/usage" must not pick "/usage-credits"
-      .slice(0, 50)
-      .map((c) => ({ label: '/' + c.name + (c.argumentHint ? ' ' + c.argumentHint : ''), desc: c.off || c.description, off: !!c.off, insert: '/' + c.name + ' ', run: !c.argumentHint }));
-    if (!stale()) showPopup(cmds, 0, caret);
-    return;
-  }
-  const at = /(^|\s)@([^\s@]*)$/.exec(before);
-  if (at) {
-    const q = at[2];
-    const start = caret - q.length - 1;
-    // The list shown is for the text before this: until the new one comes, it keeps only what still
-    // matches (as the daemon matches: the letters in order), so Tab never puts in a stale entry.
-    if (pop && !popup.hidden && pop.start === start && pop.items[0].insert.startsWith('@')) { // (a list of paths, for this @)
-      const lq = q.toLowerCase();
-      const fits = (it) => { let j = 0; for (const ch of it.label.toLowerCase()) if (ch === lq[j]) j++; return j === lq.length; };
-      const items = pop.items.filter(fits);
-      if (!items.length) { popup.hidden = true; pop = null; }
-      else { pop = { items, index: Math.max(0, items.indexOf(pop.items[pop.index])), start, end: caret }; drawPopup(); }
-    }
-    clearTimeout(completeTimer);
-    completeTimer = setTimeout(async () => {
-      const paths = await call('complete', { sid: current, cwd: sessions[current]?.cwd, query: q }, { quiet: true });
-      if (!paths || stale()) return;
-      showPopup(paths.map((p) => ({ label: p, insert: '@' + p + (p.endsWith('/') ? '' : ' '), again: p.endsWith('/') })), start, caret);
-    }, 120);
-    return;
-  }
-  hidePopup();
-}
-
-input.addEventListener('input', () => {
-  histIndex = null;
-  selectedSkills = mentionedSkills(input.value, selectedSkills);
-  if (!input.value) inputExpanded = false; // cleared: back to the small box
-  updateCompletion(); updateGhost(); fitInput();
-});
-
-// The pill grows with its text up to about eight lines, then scrolls inside; the corner button
-// (shown from the third line on) opens a half-screen editor. No drag handle.
-let inputExpanded = false;
-function fitInput() {
-  const line = parseFloat(getComputedStyle(input).lineHeight) || 21;
-  const max = inputExpanded ? Math.round(window.innerHeight * 0.5) : Math.min(Math.round(line * 8 + 14), Math.round(window.innerHeight * 0.3));
-  const min = Math.round(line + 14);
-  input.style.height = '0px'; // measure the text alone ('auto' can keep the previous height)
-  const need = input.value ? Math.max(min, input.scrollHeight + 2) : min + 2; // (empty: one line as a line of text takes, whatever the hint's length)
-  input.style.height = `${inputExpanded ? max : Math.min(need, max)}px`;
-  input.style.overflowY = need > max ? 'auto' : 'hidden';
-  const btn = $('expandInput');
-  btn.classList.toggle('expanded', inputExpanded);
-  const roomy = inputExpanded || need > min + line * 1.5; // three lines or more
-  btn.classList.toggle('show', roomy); // two lines need no editor of their own
-  $('composer').classList.toggle('tall', inputExpanded || need > min + 4); // once it wraps, the pill becomes a rounded box
-  $('composer').classList.toggle('roomy', roomy);
-  btn.title = inputExpanded ? 'Shrink the input' : 'Expand the input (half screen)';
-}
-document.querySelector('.input-box').addEventListener('mousedown', (ev) => { if (ev.target.closest('#input, #expandInput')) return; ev.preventDefault(); input.focus(); });
-$('expandInput').onclick = () => { inputExpanded = !inputExpanded; fitInput(); input.focus(); };
-window.addEventListener('resize', fitInput);
-requestAnimationFrame(fitInput);
-
-// A narrow window (style.css): the rail opens over the page from the header's button, and goes again on a press
+// A narrow window (style/rail.css): the rail opens over the page from the header's button, and goes again on a press
 // outside it, Esc, an anchor picked, or the window made wide again.
 (() => {
   const btn = $('railBtn'), narrow = matchMedia('(max-width: 1100px)');
@@ -3946,34 +1168,7 @@ requestAnimationFrame(fitInput);
   });
   grip.addEventListener('dblclick', () => { want = 0; rail.style.width = ''; try { localStorage.removeItem('iro-rail-width'); } catch {} });
 })();
-input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) hidePopup(); }, 150));
-input.addEventListener('keydown', (ev) => {
-  if (imeKey(ev)) return; // the input method's (pinyin, kana…): choosing a candidate, not the popup or a send
-  if (pop && !popup.hidden) {
-    if (ev.key === 'ArrowDown') { ev.preventDefault(); pop.index = (pop.index + 1) % pop.items.length; return drawPopup(); }
-    if (ev.key === 'ArrowUp') { ev.preventDefault(); pop.index = (pop.index + pop.items.length - 1) % pop.items.length; return drawPopup(); }
-    if (ev.key === 'Enter' || ev.key === 'Tab') {
-      ev.preventDefault();
-      // Like the terminal: Enter on a command that takes no arguments, or on one typed in full, runs it; Tab only completes.
-      const it = pop.items[pop.index], whole = it.insert?.startsWith('/') && input.value.trim() === it.insert.trim();
-      acceptPopup();
-      if (ev.key === 'Enter' && (it.run || whole)) send();
-      return;
-    }
-    if (ev.key === 'Escape') { ev.preventDefault(); dismissed = input.value; return hidePopup(); }
-  } else if (ev.key === 'Escape' && /^\/\S*$|(^|\s)[@$]\S*$/.test(input.value)) {
-    dismissed = input.value; // popup may still be on its way
-    hidePopup();
-    ev.preventDefault(); // …so this Esc is about the popup, not a dialog behind it
-  }
-  if ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && !ev.shiftKey && !ev.altKey && !ev.metaKey && historyKey(ev)) { ev.preventDefault(); return; }
-  if ((ev.key === 'ArrowRight' || ev.key === 'Tab') && !ev.shiftKey && input.selectionStart === input.value.length && ghostText) {
-    ev.preventDefault();
-    acceptGhost();
-    return;
-  }
-  if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); }
-});
+composer.bindKeys();
 
 // Esc outside the popup closes a dialog. It does not interrupt the turn: Ctrl+C does that.
 // Not the Esc that cancels an input method's candidates.
@@ -3987,7 +1182,7 @@ document.addEventListener('keydown', (ev) => {
   if (!matches('turn.interrupt', ev) || ev.defaultPrevented || covered()) return;
   const f = document.activeElement;
   const picked = String(window.getSelection() || '') || (f && 'selectionStart' in f && f.selectionStart !== f.selectionEnd);
-  if (picked && keyOf('turn.interrupt') === 'Ctrl+KeyC' && !isMac) return;
+  if (picked && keyOf('turn.interrupt') === 'Ctrl+KeyC' && !conversationMenu.isMac) return;
   if ($('stop').disabled) return;
   ev.preventDefault();
   $('stop').click();
@@ -3997,8 +1192,8 @@ document.addEventListener('keydown', (ev) => {
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== '/' || ev.ctrlKey || ev.altKey || ev.metaKey || imeKey(ev) || ev.defaultPrevented) return;
   if (typingIn(ev.target)) return;
-  if ($('modal') || floating || input.disabled || !input.offsetParent) return;
+  if ($('modal') || model.floating || composer.input.disabled || !composer.input.offsetParent) return;
   ev.preventDefault();
-  input.focus();
-  input.setSelectionRange(input.value.length, input.value.length);
+  composer.input.focus();
+  composer.input.setSelectionRange(composer.input.value.length, composer.input.value.length);
 });
