@@ -149,7 +149,7 @@ export function createHandover(context) {
   function relayEvent(e, link, replay = false) {
     if (link) link.seen = Math.max(link.seen, e.seq); // (its own numbering: a re-adoption skips what came already)
     const { type, seq: was, ...rest } = e;
-    const ev = { type: 'event', seq: ++context.seq, ...rest };
+    const ev = { type: 'event', seq: context.nextSequence(), ...rest };
     if (link) {
       let map = relayedSeqs.get(link.path);
       if (!map) relayedSeqs.set(link.path, (map = new Map()));

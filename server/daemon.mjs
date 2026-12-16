@@ -506,7 +506,7 @@ const handover = createHandover({
   releaseLock: () => hostLock.releaseLock(),
   get events() { return events; },
   get subscribers() { return subscribers; },
-  get seq() { return seq; },
+  nextSequence: () => ++seq,
   logged,
   get line() { return line; },
   get toSubscribers() { return toSubscribers; },
