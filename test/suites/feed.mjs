@@ -7,6 +7,7 @@ import { addFolder, check, finish, outDir, PORT, REPO, startSuite, turn, until }
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'feed-'));
 process.env.IRO_TEST_ENGINES = path.join(REPO, 'test/fixtures/fake-engines.mjs');
 process.env.IRO_FAKE_ENGINES = 'fake-a,fake-b';
+process.env.IRO_FAKE_ENGINE_SCRIPT = path.join(REPO, 'test/suites/feed.engine.mjs');
 const { client, cmd, browser, page, pageErrors } = await startSuite(PORT);
 const last = page.locator('#feed .turn').last();
 const text = (l) => l.innerText();
@@ -76,6 +77,21 @@ await send('Ask me');
 await box.waitFor();
 await box.locator('button', { hasText: 'Skip' }).click();
 await until(async () => /✗ skipped/.test(await text(last)), 5000, 'a skipped question says so');
+
+// a request about a card of an earlier turn (a background subagent's): answered at the end, in a copy of that card
+await turn(page, 'Start a helper', quick);
+const go = path.join(work, 'go-late');
+await send(`Let the helper ask, until ${go}`);
+const copy = last.locator('.tool.ask-copy');
+await copy.waitFor({ timeout: 8000 });
+check(/Helper ·\s*Shell/.test(await text(copy.locator('.tool-head'))) && /rm -r build/.test(await text(copy.locator('.tool-body'))) && await copy.locator('.approval:not(.settled) .btns button').count() === 2,
+  'a request about a card of an earlier turn is at the end, named by its subagent, with what it runs');
+const earlier = page.locator('#feed .turn').nth(-2);
+check(await earlier.locator('.steps-ask').innerText() === 'needs your approval' && !await earlier.locator('.approval').count(), 'the earlier card is only marked');
+fs.writeFileSync(go, '');
+await until(async () => /✓ allowed/.test(await text(copy.locator('.tool-head'))), 8000, 'the request settled');
+check(await copy.evaluate((c) => c.classList.contains('folded')) && !await earlier.locator('.steps-ask').count(), 'settled, the copy folds to its head and the mark goes');
+await over('the turn’s end');
 
 // ---- /compact, /context, skills ----
 const turns = await page.locator('#feed .turn').count();

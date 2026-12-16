@@ -3192,7 +3192,23 @@ function placeApproval(rid, box, tool, title) {
   renderActivity(); // "answer" or "approval"
 
   const api = tool && view.tools.get(tool);
-  if (api) {
+  if (api && view.turn && !view.turn.sec.contains(api.card)) {
+    // Its card is in an earlier turn (a background subagent's, asking after the conversation went on): the request
+    // is answered here, at the end, in a copy of that card named by its subagent; the card itself is only marked.
+    api.card.classList.add('asking');
+    box.origin = api.card;
+    const card = h('div', 'tool asking ask-copy open'), head = api.card.querySelector(':scope > .tool-head').cloneNode(true);
+    const agent = view.tools.get(api.card.parentElement?.closest('.tool')?.dataset.id);
+    if (agent) head.querySelector('.tool-name')?.before(h('span', 'ask-from', `${agent.label} ·`));
+    const body = api.card.querySelector(':scope > .tool-body').cloneNode(true);
+    body.querySelector(':scope > .children')?.remove();
+    const approval = h('div', 'tool-approval');
+    approval.append(box);
+    card.append(head, body, approval);
+    putText(card);
+    const g = groupOf(api.card);
+    if (g) refreshGroup(g);
+  } else if (api) {
     api.setApproval(box);
     // A subagent's card is inside its Agent card (closed, in a folded group): every card around it opens.
     for (let p = api.card.parentElement?.closest('.tool'); p; p = p.parentElement?.closest('.tool')) view.tools.get(p.dataset.id)?.expand();
@@ -3258,14 +3274,23 @@ function finishApproval(e) {
   } else {
     // (cancelled: nobody answered it, the turn was stopped or the session ended)
     const verdict = e.verdict || (e.cancelled ? '✗ cancelled' : !e.allow ? '✗ denied' : e.answers ? '✓ answered' : e.always ? '✓ always allowed' : '✓ allowed');
-    const v = meta(verdict, e.allow ? 'ok' : 'warn');
-    box.replaceChildren(v);
+    if (card?.classList.contains('ask-copy')) { // (the copy at the end folds to its head and the verdict, as an answered question does)
+      card.classList.add('answered', 'folded');
+      card.querySelector('.tool-head').append(h('span', e.allow ? 'ask-done' : 'ask-done skipped', verdict));
+      card.querySelector('.tool-head').addEventListener('click', () => card.classList.toggle('folded'));
+      box.replaceChildren(); // (its head says it; opened, it shows what was asked)
+    } else box.replaceChildren(meta(verdict, e.allow ? 'ok' : 'warn'));
   }
   if (!box.classList.contains('settled')) view.unsettled--;
   box.classList.add('settled');
   card?.classList.remove('asking');
   const g = card && groupOf(card);
   if (g) refreshGroup(g);
+  if (box.origin) { // (the card it was about, in its earlier turn)
+    box.origin.classList.remove('asking');
+    const og = groupOf(box.origin);
+    if (og) refreshGroup(og);
+  }
   // (the button pressed went with its box: the keys go back to the input, not to the page)
   if (document.activeElement === document.body && !$('modal') && !input.disabled && view.sid === current) input.focus({ preventScroll: true });
 }

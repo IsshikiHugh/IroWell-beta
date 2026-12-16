@@ -711,6 +711,10 @@ table.diff tr.sep td { text-align: center; color: var(--muted); background: var(
 /* An open question can't be folded; once answered, its head folds it to one line and back. */
 .tool:has(.q):not(.answered) .tool-head { cursor: default; }
 .tool.answered.folded .approval { display: none; }
+/* A request of a card in an earlier turn, answered at the end in a copy of that card (named by its subagent). */
+.tool.ask-copy:not(.answered) .tool-head { cursor: default; }
+.tool.ask-copy.answered.folded .tool-body, .tool.ask-copy .approval:empty { display: none; }
+.ask-from { flex: none; color: var(--muted); }
 .tool-head .ask-done { margin-left: auto; flex: none; padding-left: 8px; font-size: 12px; color: var(--ok); }
 .tool-head .ask-done.skipped { color: var(--warn); }
 .tool:has(.approval.unanswered) .tool-result { display: none; } /* ("The user denied this action.": the head's ✗ says it) */
