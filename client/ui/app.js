@@ -11,7 +11,7 @@ import { createTodo } from './todo.js';
 import { createWidgets } from './widgets.js';
 import { createPluginsPage } from './plugins.js';
 import { openPicker, closePicker, pickerOpen } from './picker.js';
-import { showLayer, hideLayer, isLayer, placeNear, dragEdge } from './layer.js';
+import { showLayer, hideLayer, placeNear, dragEdge } from './layer.js';
 import { ask, tell } from './dialog.js';
 import { holdToRun, holding } from './hold.js';
 import { richInput, REF } from './richinput.js';
@@ -22,10 +22,15 @@ import { openAccount } from './account.js';
 import { createEngines } from './engines.js';
 import { createFeed } from './feed.js';
 import { ACTIONS, SCOPES, keyOf, isDefault, setKey, resetKey, resetAll, onKeysChange, comboOf, matches, actionFor, problem, keyLabel, label } from './keys.js';
+import { $, alive, inTurn, nonce, nativeId, identity, isEv, meta, lessMotion, fitArea, covered, typingIn } from './shared.js';
+import { OBJ, requestTitle, isCommand, joinText, isQuote, refLabel, imagesIn, numberAttachments, mergeRefs, chipOf, mergeSkills, mentionedSkills, IMAGE_ONLY, quoteBlock, composeMessage, fromSent, fromParts } from './message.js';
+import { pointer, contextMenu, copyText, toast, createModal } from './modal.js';
+import { SESSION_COLORS, sessionColor, createTheme } from './theme.js';
 
 // The local client's token: a restarted client has a new one, which the page takes from it (newToken).
 let TOKEN = document.querySelector('meta[name="token"]').content;
-const $ = (id) => document.getElementById(id);
+// The dialog (one at a time), with what closing it also does.
+const { openModal, closeModal, leaveModal, onClose: onModalClose, onLeave: onModalLeave } = createModal();
 // The logo before the name in the sidebar, in currentColor (the sidebar's accent). It turns while something loads
 // (the server being reached, the usage page with nothing to draw yet, its sync bar under way) and while a session's
 // dot sends out rings (something new for you), and once when it or the name is clicked.
@@ -36,24 +41,12 @@ let thinkingEl = null, thinkingLogo = null, thinkingFor = null; // the logo unde
 document.querySelector('.brand-name')?.addEventListener('click', () => brandLogo.once());
 
 let sessions = {};            // sid -> { engine, nativeSessionId, cwd, title, state, choice, settings, events: [] }
-const alive = (s) => !!s && !s.draft && !s.closed && s.state !== 'ended'; // started, and not detached
-const inTurn = (s) => s.state === 'running' || s.state === 'waiting'; // a turn is going on (or waits for you)
 // The Tasks list's names for the kinds of background task.
 const TASK_KIND = { local_bash: 'shell', local_agent: 'subagent' };
-const nonce = () => Math.random().toString(36).slice(2);
 let syncedAt = 0; // when the event log last started replaying (connect, reconnect)
 let replaying = false; // from a 'reset' until the client's copy of the log has been replayed (its status follows it)
 let lastSeq = 0, current = null, connected = false, wantNonce = null, wantFrom = null, restoreSid = null, restoreId = null;
 const INPUT_PLACEHOLDER = document.getElementById('input').getAttribute('aria-placeholder');
-// In a message's text, the place of an image the user put there (U+FFFC, the object replacement character):
-// the server sends the image there (server/daemon.mjs, sendText), and the request card draws it there.
-const OBJ = '\uFFFC';
-// What a request is about, in a line: its first line that isn't a quote (else its first), without image marks.
-function requestTitle(text = '') {
-  const lines = text.replaceAll(OBJ, '[image]').split('\n').map((l) => l.trim()).filter(Boolean);
-  return lines.find((l) => !l.startsWith('>')) || lines[0]?.replace(/^>\s?/, '') || '';
-}
-const lessMotion = matchMedia('(prefers-reduced-motion: reduce)'); // (asked for by the system: no typing out, no smooth scrolls)
 let wantDraft = null;         // the draft being turned into a real session by its first message
 let folders = null;           // the sidebar's directories, registered on the server (null until loaded)
 let remoteHome = null;        // $HOME on the server, for ~/ paths
@@ -61,9 +54,6 @@ let remoteHome = null;        // $HOME on the server, for ~/ paths
 // session has its own. Keyed by the session's own id (its engine's) once there is one, so it survives a reattach
 // or a daemon restart (both give the session a new sid).
 const buffers = {};           // key -> { text, attachments, skills }
-// A session's own id: what its engine calls it.
-const nativeId = s => s?.nativeSessionId;
-const identity = s => (s ? `${s.engine}:${nativeId(s)}` : null);
 const bufKey = (sid) => nativeId(sessions[sid]) ? identity(sessions[sid]) : sid;
 
 // Per-render state of the open conversation. The feed is a list of turns; each turn is
@@ -355,10 +345,10 @@ function setConn(up, text, error, t = {}) {
   line.append(server);
   c.append(line);
   // A server reached over ssh: its ports at localhost on this computer (ui/ports.js).
-  const ports = portsButton(t, { openModal, closeModal, post, onClose: (fn) => { onModalClose = fn; } });
+  const ports = portsButton(t, { openModal, closeModal, post, onClose: onModalClose });
   if (ports) line.append(ports);
   // What sessions that have ended left running (ui/leftrunning.js): there while there is any.
-  line.append(leftRunningButton({ openModal, closeModal, post, onClose: (fn) => { onModalClose = fn; }, tilde: (p) => tilde(p), facts: (p) => procFacts(p), title: procTitle }));
+  line.append(leftRunningButton({ openModal, closeModal, post, onClose: onModalClose, tilde: (p) => tilde(p), facts: (p) => procFacts(p), title: procTitle }));
   if (up && !t.deploying) {
     if (!stopBtn) {
       stopBtn = h('button', 'conn-icon conn-stop', '⏻');
@@ -583,8 +573,6 @@ async function startPending(stand, type, body, back) {
 function openPendingLate(stand, sid) {
   setTimeout(() => { if (sessions[stand]?.pending && sid && sessions[sid]) openPending(stand, sid); }, 1500);
 }
-// Two texts of an input, one after the other (a blank line between).
-const joinText = (a = '', b = '') => (a.trim() && b.trim() ? `${a.replace(/\s+$/, '')}\n\n${b}` : a.trim() ? a : b);
 function failPending(stand, back) {
   const d = sessions[stand];
   if (!d?.pending) return;
@@ -1016,31 +1004,6 @@ function newDraft(dir, from, title) {
   if (collapsedDirs.delete(dir)) saveCollapsed();
   select(sid);
 }
-// Where the pointer is, for placeNear (layer.js): a rectangle of no size.
-const pointer = (ev) => ({ left: ev.clientX, right: ev.clientX, top: ev.clientY, bottom: ev.clientY });
-// A small menu below `at` (a rectangle, or a point: pointer()), or above it where there is no room;
-// align 'end' puts its right edge at `at`'s. Items: { label, run, title, cls }
-// (no `run`: disabled), or 'sep'. A click outside or Esc closes it. `hold`: it runs once held for half
-// a second (hold.js), and `info()` (a promise of text) shows beside the menu while it is held.
-function contextMenu(items, at, { align = 'start', gap = 0 } = {}) {
-  const m = h('div', 'ctx-menu');
-  const close = () => { if (isLayer(m)) hideLayer(); };
-  const onEsc = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
-  for (const it of items) {
-    if (it === 'sep') { m.append(h('div', 'ctx-sep')); continue; }
-    const b = h('button', 'ctx-item' + (it.cls ? ' ' + it.cls : ''), it.label);
-    if (it.key) b.append(h('span', 'ctx-key', it.key)); // (the key or click that does the same)
-    if (it.title) b.title = it.title;
-    if (it.run && it.hold) {
-      holdToRun(b, () => { close(); it.run(); });
-    } else if (it.run) b.onclick = () => { close(); it.run(); }; else b.disabled = true;
-    m.append(b);
-  }
-  showLayer(m, { onClose: () => { m.remove(); document.removeEventListener('keydown', onEsc, true); } });
-  document.body.append(m);
-  placeNear(m, at, { gap, align });
-  document.addEventListener('keydown', onEsc, true);
-}
 
 // Right-click on a folder.
 function folderMenu(dir, at) {
@@ -1304,100 +1267,8 @@ function renderQueue() {
   queueEl.hidden = !items.length;
 }
 
-// /color: the session's colour becomes the page accent (question bars, Send, highlights).
-const SESSION_COLORS = {
-  red: '#d9534f', orange: '#e0843c', yellow: '#c4892c', green: '#3f9b5f', blue: '#3d78c2',
-  purple: '#8b6cd9', pink: '#d96ca8', cyan: '#2fa7b8',
-};
-// Text on a session colour is always white: a colour too light for it is deepened (same hue) until
-// white reads at 4.5:1 (the amber yellow is kept at 3:1, enough for the short bold labels it carries).
-const luminance = (hex) => {
-  const v = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
-};
-const onWhite = (hex) => 1.05 / (luminance(hex) + 0.05);
-const scale = (hex, f) => '#' + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * f).toString(16).padStart(2, '0')).join('');
-// Darker in steps of 2% until white reads on it at `target`:1 (never below 40% of the colour).
-const deepen = (hex, target) => { let c = hex, f = 1; while (onWhite(c) < target && f > 0.4) { f -= 0.02; c = scale(hex, f); } return c; };
-const fillCache = new Map();
-function fillFor(hex) {
-  if (!fillCache.has(hex)) fillCache.set(hex, deepen(hex, hex.toLowerCase() === SESSION_COLORS.yellow ? 3 : 4.5));
-  return fillCache.get(hex);
-}
-// Accent-coloured text (question titles, links) needs 4.5:1 on the page even for the amber yellow.
-const textFor = (fill) => deepen(fill, 4.5);
-const sessionColor = (color) => { const c = SESSION_COLORS[color] || (/^#[0-9a-f]{6}$/i.test(color || '') ? color : null); return c && fillFor(c.toLowerCase()); };
-// The theme colour: the open session's own (/color), else the server's, picked in Settings (each machine
-// keeps its own), else the built-in clay of style.css; it colours the whole page, sidebar included. The server's
-// is also --base-accent / --base-fill (a session row with no colour of its own).
-// Until the server's settings arrive, the one this browser saw last for that server (no flash of clay).
-let baseColor = null, shownColor = null;
-const THEME_KEPT = 'iro-theme-color';
-try { const k = JSON.parse(localStorage.getItem(THEME_KEPT) || 'null'); if (k && (!serverId || k.server === serverId)) baseColor = k.color || null; } catch {}
-function applyBase() {
-  const root = document.documentElement.style, c = sessionColor(baseColor);
-  for (const v of ['--base-accent', '--base-fill']) { if (c) root.setProperty(v, c); else root.removeProperty(v); }
-  applyTheme(shownColor);
-}
-function gotThemeColor(color) {
-  baseColor = color || null;
-  try { localStorage.setItem(THEME_KEPT, JSON.stringify({ server: serverId, color: baseColor })); } catch {}
-  applyBase();
-}
-// From Settings: kept on the server (whose settings, sent to every tab, then colour the page).
-async function setThemeColor(name) {
-  return !!await call('setSettings', { color: name || null });
-}
-function applyTheme(color) {
-  shownColor = color || null;
-  const root = document.documentElement.style;
-  const c = sessionColor(color) || sessionColor(baseColor);
-  if (!c) for (const v of ['--accent', '--accent-text', '--q-bg', '--q-border']) root.removeProperty(v);
-  else {
-    root.setProperty('--accent', c);
-    root.setProperty('--accent-text', textFor(c));
-    root.setProperty('--q-bg', `color-mix(in srgb, ${c} 13%, var(--bg))`);
-    root.setProperty('--q-border', `color-mix(in srgb, ${c} 38%, var(--bg))`);
-  }
-  setTabIcon(c || getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
-}
-// The tab icon: the logo in the page's accent colour (style.css's clay when no colour is picked), on a light
-// sharp-cornered frame 5 clear of it all round. Each side of the frame: a 45° cut through the two line tips at a
-// corner, a straight line across the notch along the tip's own 30° edge, and the 22.5° rise and fall of the line's
-// peak; the hole is a regular octagon. The four sides are the same, turned.
-const TAB_FRAME = 'M18.315 5.144L27.412 10.394L32 8.494L36.588 10.394L45.685 5.144L58.856 18.315L53.606 27.412L55.506 32L53.606 36.588L58.856 45.685L45.685 58.856L36.588 53.606L32 55.506L27.412 53.606L18.315 58.856L5.144 45.685L10.394 36.588L8.494 32L10.394 27.412L5.144 18.315Z'
-  + 'M38.188 32L36.376 36.376L32 38.188L27.624 36.376L25.812 32L27.624 27.624L32 25.812L36.376 27.624Z';
-let tabIconColor = null;
-function setTabIcon(color) {
-  if (!color || color === tabIconColor) return;
-  tabIconColor = color;
-  let link = document.querySelector('link[rel="icon"]');
-  if (!link) link = document.head.appendChild(Object.assign(document.createElement('link'), { rel: 'icon', type: 'image/svg+xml' }));
-  const logo = logoSvg(color, 'tab').replace('<svg ', '<svg x="10.392" y="10.392" width="43.217" height="43.217" ');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="5.144 5.144 53.712 53.712"><path d="${TAB_FRAME}" fill="#EEECE5" fill-rule="evenodd"/>${logo}</svg>`;
-  link.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
-}
-applyBase(); // (the default picked in Settings, from the first paint)
-async function setColor(arg) {
-  const name = (arg || '').trim().toLowerCase();
-  if (!name) {
-    const body = openModal('Session colour');
-    const row = h('div', 'swatches');
-    for (const [n, c] of [...Object.entries(SESSION_COLORS), ['default', null]]) {
-      const b = h('button', 'swatch-btn');
-      b.title = n;
-      b.append(h('span', 'swatch-dot'), h('span', null, n));
-      b.firstChild.style.background = c || 'var(--muted)';
-      b.onclick = () => { closeModal(); setColor(n); };
-      row.append(b);
-    }
-    body.append(row);
-    return;
-  }
-  const color = name === 'default' || name === 'reset' ? null : name;
-  if (color && !SESSION_COLORS[color] && !/^#[0-9a-f]{6}$/.test(color)) return tell(`Unknown colour "${arg}". Try: ${Object.keys(SESSION_COLORS).join(', ')}, default, or #rrggbb.`);
-  await call('setColor', { sid: current, color }); // (post: and its engine's id for it, by which a detached row is known)
-}
+// The page's colours: a session's own (/color), else the server's.
+const { applyTheme, gotThemeColor, setThemeColor, setColor } = createTheme({ serverId: () => serverId, current: () => current, call, openModal, closeModal });
 
 // ---------------------------------------------------------------- activity indicator (above the composer)
 // Like the terminal's spinner: what is running now, for how long, whether the server is still
@@ -1900,11 +1771,6 @@ document.addEventListener('keydown', (ev) => {
   const step = matches('anchor.prev', ev) ? -1 : matches('anchor.next', ev) ? 1 : 0;
   if (step && !$('modal') && !floating && !covered() && !elsewhere) { ev.preventDefault(); stepAnchor(step); }
 }, true);
-// A page over the conversation (Usage, UI skills, Plugins): the session's keys (⇧Tab,
-// ⌥M, Ctrl+C…) would act on a session that doesn't show.
-const covered = () => /\b(usage|skills|plugins)-mode\b/.test(document.querySelector('main').className);
-// A key pressed in a field it types in.
-const typingIn = (t) => t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName);
 
 function countdown(iso, days) {
   if (!iso) return '';
@@ -2051,24 +1917,6 @@ $('sb-sid').onclick = () => {
   if (id) copyText(id, $('sb-sid'), 'Session ID copied');
 };
 
-// Copies `text` to the clipboard; a toast above `anchor` (if given) says `ok`, or that it could not. True once copied.
-async function copyText(text, anchor, ok = 'Copied') {
-  try { await navigator.clipboard.writeText(text); } catch { if (anchor) toast('Could not copy', anchor); return false; }
-  if (anchor) toast(ok, anchor);
-  return true;
-}
-
-// A small note that floats above an element and fades out.
-function toast(text, anchor) {
-  document.querySelector('.toast')?.remove();
-  const t = h('div', 'toast', text);
-  document.body.append(t);
-  const r = anchor.getBoundingClientRect();
-  t.style.top = `${r.top - t.offsetHeight - 8}px`;
-  t.style.left = `${Math.min(r.left + r.width / 2 - t.offsetWidth / 2, window.innerWidth - t.offsetWidth - 8)}px`;
-  requestAnimationFrame(() => t.classList.add('show'));
-  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 250); }, 1400);
-}
 
 // The page also asks for the level every 5 minutes while in view, and on coming back to it; the server asks the
 // engine at most once per 5 minutes. (`levels`: above, at the usage card)
@@ -2316,8 +2164,6 @@ function showEarlier(s) {
   if (again) { fitFeedPad(); f.scrollTop = again.sec.offsetTop - offset; markActiveTurn(); }
 }
 
-const meta = (text, cls = '') => h('div', 'meta ' + cls, text);
-const isCommand = (text) => /^\/[\w:.-]+(\s|$)/.test((text || '').trim());
 
 // Like the terminal's fullscreen mode, any question can be scrolled up to the very top: the feed
 // always ends with enough blank space for the last one, which its reply then fills. Anchors scroll a
@@ -2435,14 +2281,6 @@ const questionObserver = new ResizeObserver((entries) => {
 // An image of a message: the server keeps it and the log names it (an older daemon's log still carries it inline).
 const mediaSrc = (im) => (im.ref ? `/media?t=${TOKEN}&ref=${im.ref}&type=${encodeURIComponent(im.media_type)}${serverId ? '&target=' + encodeURIComponent(serverId) : ''}`
   : `data:${im.media_type};base64,${im.data}`);
-// A chip for an attachment named in a text (the input's, a sent request's): `label` (p1, q1) and a quote or an image's src.
-function chipOf(label, { quote, src }) {
-  const c = h('span', 'ref ' + (quote != null ? 'ref-q' : 'ref-p'));
-  c.append(h('span', 'ref-label', label));
-  if (quote != null) { c.append(h('span', 'ref-sum', `“${excerpt(quote, 28)}”`)); c.title = quote.slice(0, 2000); }
-  else { const img = h('img'); img.src = src; img.alt = ''; img.loading = 'lazy'; c.append(img); }
-  return c;
-}
 // A request with quotes, drawn from what was typed (`shown`: { text, quotes }): each quote and image the text names
 // as its chip where it was named. Returns the quotes it doesn't name (they go first, with the images).
 function requestTyped(el, shown, images = []) {
@@ -2845,7 +2683,6 @@ function endTurn(line, ok) {
 }
 
 // What an engine's own events are drawn with (ui/feed.js), in the open conversation.
-const isEv = (e, type) => e.kind === 'ev' && e.ev.type === type;
 function feedOf(s) {
   const sid = current;
   return createFeed({
@@ -3170,11 +3007,6 @@ function placeApproval(rid, box, tool, title) {
   }
 }
 
-// A textarea as tall as its text.
-function fitArea(ta) {
-  ta.style.height = 'auto';
-  ta.style.height = ta.scrollHeight + ta.offsetHeight - ta.clientHeight + 'px';
-}
 
 // An answered question stays as you left it: the picked options stay selected, your own text stays
 // (read-only). The selection is rebuilt from the answers, so a replayed history shows it too.
@@ -3453,109 +3285,10 @@ $('settingsBtn').onclick = async () => {
 
 // ---------------------------------------------------------------- modal + file viewer
 
-// Image thumbnails (in a sent message, or attached in the composer): hovering shows a larger
-// preview next to it, clicking opens it full size.
-const isThumb = (el) => el?.tagName === 'IMG' && el.closest('.thumbs, .thumb, .ref');
-let peek = null;
-function hidePeek() { peek?.remove(); peek = null; }
-document.addEventListener('mouseover', (ev) => {
-  const img = isThumb(ev.target) ? ev.target : null;
-  if (!img) return hidePeek();
-  if (peek?.dataset.src === img.src) return;
-  hidePeek();
-  peek = h('div', 'img-peek');
-  peek.dataset.src = img.src;
-  const big = h('img');
-  big.src = img.src;
-  peek.append(big);
-  document.body.append(peek);
-  const place = () => { if (peek) placeNear(peek, img.getBoundingClientRect(), { gap: 8 }); }; // below the thumbnail, or above it when there is no room
-  if (big.complete) place(); else big.onload = place;
-});
-document.addEventListener('scroll', hidePeek, true);
-document.addEventListener('click', (ev) => {
-  if (!isThumb(ev.target)) return;
-  ev.stopPropagation();
-  hidePeek();
-  const body = openModal('Image');
-  body.parentElement.classList.add('media-modal');
-  body.classList.add('img-full');
-  const img = h('img');
-  img.src = ev.target.src;
-  body.append(img);
-}, true);
 
 
-let onModalClose = null; // what closing the open dialog also does (e.g. stop a login it started)
-let onModalLeave = null; // the open dialog's own way out (a fade), played before ✕, Esc or a click outside closes it: a promise
-let leaving = null; // the dialog on its way out
-let modalFrom = null; // where the keys were before the dialog: they go back there when it closes
-function openModal(title) {
-  closeModal();
-  hideLayer();
-  modalFrom = document.activeElement;
-  const back = h('div', 'modal-back');
-  back.id = 'modal';
-  const m = h('div', 'modal');
-  m.tabIndex = -1;
-  // The keys go to the dialog (typed behind it, they went to the input: ↑ recalled history, Enter sent), unless
-  // whoever opened it puts them in a field of its own. Its lists of rows (Past sessions, /model) take ↑ ↓ and Enter.
-  queueMicrotask(() => { if (back.isConnected && !back.contains(document.activeElement)) m.focus({ preventScroll: true }); });
-  back.addEventListener('keydown', (ev) => {
-    if (imeKey(ev) || ev.defaultPrevented) return;
-    const rows = [...m.querySelectorAll('.hrow')].filter((r) => r.offsetParent);
-    if (!rows.length) return;
-    const at = rows.indexOf(document.activeElement);
-    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
-      ev.preventDefault();
-      const next = rows[Math.max(0, Math.min(rows.length - 1, at < 0 ? (ev.key === 'ArrowDown' ? 0 : rows.length - 1) : at + (ev.key === 'ArrowDown' ? 1 : -1)))];
-      next.tabIndex = -1;
-      next.focus();
-      next.scrollIntoView({ block: 'nearest' });
-    } else if (ev.key === 'Enter' && at >= 0) { ev.preventDefault(); rows[at].click(); }
-  });
-  const head = h('div', 'modal-head');
-  const x = h('button', null, '✕');
-  x.onclick = leaveModal;
-  const t = h('span', 'modal-title', title);
-  t.title = title; // (a long path is cut short)
-  head.append(t, x);
-  const body = h('div', 'modal-body');
-  m.append(head, body);
-  back.append(m);
-  // A click on the backdrop closes it, if the press started there too: not text selected in the dialog
-  // and let go over the backdrop.
-  let pressed = false;
-  back.onmousedown = (ev) => { pressed = ev.target === back; };
-  back.onclick = (ev) => { if (ev.target === back && pressed) leaveModal(); };
-  document.body.append(back);
-  return body;
-}
-function closeModal() {
-  if (!$('modal')) return;
-  const then = onModalClose;
-  onModalClose = null;
-  onModalLeave = null;
-  leaving = null;
-  then?.();
-  $('modal').remove();
-  const from = modalFrom;
-  modalFrom = null;
-  // (a field the keys were in: btw's follow-up, a page's editor; a link or button in the conversation gives them to the input, as before)
-  const field = from?.isConnected && !from.disabled && from.offsetParent && (from.matches('input, textarea, [contenteditable]:not([contenteditable="false"])') || from.closest('#btw'));
-  if (field) from.focus({ preventScroll: true }); else $('input').focus();
-}
-// Closes the dialog the way its user does: after its way out, if it has one (closed at once otherwise).
-function leaveModal() {
-  const back = $('modal');
-  if (!back || leaving === back) return;
-  const go = onModalLeave;
-  if (!go) return closeModal();
-  leaving = back;
-  Promise.resolve().then(go).catch(() => {}).then(() => { if ($('modal') === back) closeModal(); });
-}
 initDiagrams(openModal); // mermaid diagrams: pan, zoom, source, a larger view
-const widgets = createWidgets({ post, openModal, leaveModal, onClose: (fn) => { onModalClose = fn; }, onLeave: (fn) => { onModalLeave = fn; }, connected: () => connected }); // the plugins' tiles above the Usage card
+const widgets = createWidgets({ post, openModal, leaveModal, onClose: onModalClose, onLeave: onModalLeave, connected: () => connected }); // the plugins' tiles above the Usage card
 
 // Paths Claude references: click copies the absolute path on the server (relative paths are taken
 // from the session directory); ⌘/Ctrl/Shift-click opens it: text in the file viewer (at the lines the
@@ -3939,7 +3672,7 @@ function showAccount(id = sessions[current]?.engine) {
     op: (op, args, failed) => call('engine', { engine: id, op, args }, failed ? { failed } : {}),
     where: () => (serverName === 'local' ? 'this machine' : serverName || 'the server'),
     onChange: () => engines.load(), // (its models and permissions may be other now)
-    onClose: (fn) => { onModalClose = () => { if (accountView === me) accountView = null; fn(); }; } }) };
+    onClose: (fn) => { onModalClose(() => { if (accountView === me) accountView = null; fn(); }); } }) };
 }
 // What an engine reports of itself, not of a session: its account changed.
 function engineSaid(d) {
@@ -4321,38 +4054,10 @@ async function clearSession() {
 // ({ quote: the text, code: true for a piece of code }). Each has its number (n), which names it in the text
 // (<p1>, <q1>: a chip there, ui/richinput.js) and in the row above the box.
 let attachments = [];
-const isQuote = (a) => a.quote != null;
-const refLabel = (a) => (isQuote(a) ? 'q' : 'p') + a.n;
-const imagesIn = (list) => list.filter((a) => !isQuote(a));
-function numberAttachments(list) {
-  for (const a of list) if (!a.n) a.n = 1 + Math.max(0, ...list.filter((b) => b.n && isQuote(b) === isQuote(a)).map((b) => b.n));
-  return list;
-}
-// At most 5 images per message (what Claude takes); quotes don't count.
-function capImages(list) { let k = 0; return list.filter((a) => isQuote(a) || ++k <= 5); }
-// Two inputs' attachments as one list, the first's then the second's: the second's are numbered on from the
-// first's, and its text (`text`) names them by their new numbers.
-function mergeRefs(first, second, text = '') {
-  const out = numberAttachments([...first]), map = new Map();
-  for (const a of second) {
-    const was = a.n ? refLabel(a) : null;
-    const b = { ...a, n: 0 };
-    out.push(b);
-    numberAttachments(out);
-    if (was) map.set(was, refLabel(b));
-  }
-  return { list: capImages(out), text: text.replace(REF, (m, l) => (map.has(l) ? `<${map.get(l)}>` : m)) };
-}
-const excerpt = (t, n) => { t = t.replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
 // A reference in the text: its number, and a taste of what it names (the picture, the quote's first words).
 const refChip = (a) => chipOf(refLabel(a), isQuote(a) ? { quote: a.quote } : { src: a.url });
 const input = richInput($('input'), { chip: (label) => { const a = attachments.find((x) => refLabel(x) === label); return a ? refChip(a) : null; } });
 let selectedSkills = []; // an engine's $skills: { name, path } on the execution host
-const mergeSkills = (a = [], b = []) => [...new Map([...a, ...b].map(s => [s.path, s])).values()];
-function mentionedSkills(text, skills) {
-  const names = new Set([...text.matchAll(/(?:^|[^\p{L}\p{N}_$])\$([\p{L}\p{N}_:.-]+)/gu)].map(m => m[1]));
-  return skills.filter(s => names.has(s.name));
-}
 
 // ---- input history (↑/↓, like the terminal) and inline suggestions (→ to accept)
 
@@ -4448,37 +4153,7 @@ function historyKey(ev) {
   return false;
 }
 
-const IMAGE_ONLY = 'See the attached image.'; // what an image sent with no text goes with
 
-// The message as it goes out: each reference in the text replaced by what it names, and the attachments the
-// text doesn't name before it. A quote on a line of its own becomes a quote block (> lines; code in a fence),
-// one inside a sentence a quotation (“…”, or `code`). An image named in the text goes where it is named
-// (OBJ marks the place, which the server cuts the text at: server/daemon.mjs, sendText).
-const quoteBlock = (a) => (a.code ? '```\n' + a.quote + '\n```' : a.quote.split('\n').map((l) => (l.trim() ? '> ' + l : '>')).join('\n'));
-const quoteInline = (a) => { const one = a.quote.replace(/\s+/g, ' ').trim(); return a.code ? '`' + one + '`' : `“${one}”`; };
-function composeMessage(text, list) {
-  numberAttachments(list);
-  const byLabel = new Map(list.map((a) => [refLabel(a), a]));
-  const used = new Set(), placed = [];
-  let out = text.replace(REF, (m, label, at) => {
-    const a = byLabel.get(label);
-    if (!a) return m;
-    used.add(a);
-    if (!isQuote(a)) { placed.push({ media_type: a.media_type, data: a.data, placed: true, label }); return OBJ; }
-    const from = text.lastIndexOf('\n', at - 1) + 1, to = text.indexOf('\n', at);
-    return text.slice(from, to < 0 ? text.length : to).trim() === m ? quoteBlock(a) : quoteInline(a);
-  });
-  const rest = list.filter((a) => !used.has(a));
-  const blocks = rest.filter(isQuote).map(quoteBlock).join('\n\n');
-  if (blocks) {
-    const cmd = isCommand(out) && /^[^\n]*/.exec(out)[0]; // (a command stays first: the quotes go under its line)
-    out = cmd ? `${cmd}\n\n${blocks}${out.slice(cmd.length)}` : out.trim() ? `${blocks}\n\n${out}` : blocks;
-  }
-  const images = [...rest.filter((a) => !isQuote(a)).map((a) => ({ media_type: a.media_type, data: a.data, label: refLabel(a) })), ...placed];
-  // (with quotes, the request is drawn from what was typed: q1 where Claude got the quote's text)
-  const quotes = list.filter(isQuote).map((a) => ({ label: refLabel(a), quote: a.quote, ...(a.code ? { code: true } : {}) }));
-  return { text: out, images, shown: quotes.length ? { text, quotes } : undefined };
-}
 
 let sending = false; // a send waiting for the server: Enter again must not send it twice
 async function send() {
@@ -4633,48 +4308,6 @@ function addImages(files) {
 function putBack(text = '', images = [], parts, skills = []) {
   const was = parts?.length ? fromParts(parts) : fromSent(text, images);
   putBackAt(current, { text: was.text, attachments: was.list, skills }, { after: true });
-}
-// A message's text and images as they went out, as the input's again: the images back as attachments (those
-// placed in the text named there again). Quotes went out as text and come back as text. Attachments of an input
-// (they have their url) are taken as they are.
-function fromSent(text = '', images = []) {
-  const list = [], placed = [];
-  for (const im of images || []) {
-    if (im.url || isQuote(im)) { list.push({ ...im }); continue; }
-    const a = { media_type: im.media_type, data: im.data, url: `data:${im.media_type};base64,${im.data}`, n: Number(/^p(\d+)$/.exec(im.label || '')?.[1]) || 0 };
-    list.push(a);
-    if (im.placed) placed.push(a);
-  }
-  // (numbers kept where they are free: two images can't share one)
-  const seen = new Set();
-  for (const a of list) { if (a.n && !isQuote(a) && seen.has(a.n)) a.n = 0; if (a.n && !isQuote(a)) seen.add(a.n); }
-  numberAttachments(list);
-  let k = 0;
-  text = text.replace(new RegExp(OBJ, 'g'), () => (placed[k] ? `<${refLabel(placed[k++])}>` : ''));
-  return { text, list };
-}
-// Messages handed back by the server ({ text, images, shown }), as one input: each as it was typed when it
-// came with that (`shown`: its text with <q1>, its quotes; its images by their numbers), else as fromSent
-// makes it; one after another, a blank line between, numbered on (mergeRefs).
-function fromParts(parts) {
-  let acc = { text: '', list: [] };
-  for (const p of parts) {
-    const one = p.shown ? fromTyped(p.shown, p.images) : fromSent(p.text, p.images);
-    if (p.shown == null && p.images?.length && p.text === IMAGE_ONLY) one.text = '';
-    const m = mergeRefs(acc.list, one.list, one.text);
-    acc = { text: joinText(acc.text, m.text), list: m.list };
-  }
-  return acc;
-}
-function fromTyped(shown, images = []) {
-  const n = (label) => Number(label.slice(1)) || 0;
-  const list = [
-    ...shown.quotes.map((q) => ({ quote: q.quote, ...(q.code ? { code: true } : {}), n: n(q.label) })),
-    ...(images || []).filter((im) => im.data).map((im) => ({ media_type: im.media_type, data: im.data, url: `data:${im.media_type};base64,${im.data}`, n: n(im.label || '') })),
-  ];
-  const seen = new Set(list.map(refLabel));
-  // (a picture that didn't come back, e.g. the rewound message's, which stays in the log: its name goes too)
-  return { text: shown.text.replace(REF, (m, l) => (seen.has(l) ? m : '')), list: numberAttachments(list) };
 }
 // The row above the box: each attachment with its number. Dragged into the text, it is named there (the
 // browser drops its <p1> as text, and the box makes the chip).
