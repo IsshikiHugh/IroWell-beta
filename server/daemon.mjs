@@ -267,6 +267,18 @@ function ownerIn(env) {
   const vars = envMap(env), o = core.ownerOf(vars);
   return o ? { cid: o.id, engine: o.engine, env: vars, ...(o.runtime ? { runtime: o.runtime } : {}) } : null;
 }
+// The variables by which a process says whose conversation it is, every engine's (engine.env): `hello` tells a skill's
+// script, which sends back those it has (skills/daemon.mjs).
+const SESSION_VARS = [...new Set(ALL_ENGINES.flatMap((e) => e.env || []))];
+// The conversation a skill's script runs for (skills/progress, skills/workplace): the one its environment names (`env`:
+// its SESSION_VARS), as each engine reads it (ownerOf). (`session`: scripts from before 2026-12-16 name it themselves.)
+function scriptSession({ session, env }) {
+  if (typeof session === 'string' && session) return session;
+  const vars = Object.fromEntries(Object.entries(env && typeof env === 'object' ? env : {}).filter(([k, v]) => SESSION_VARS.includes(k) && typeof v === 'string'));
+  const o = core.ownerOf(vars);
+  if (!o) throw new Error('No session of this IroWell here: run this from the session it is about (with its own command tool, not from a terminal).');
+  return o.id;
+}
 // The id a session's processes are known by: its engine's id for its conversation.
 const cidOf = nativeOf;
 // The conversation that started this daemon (from a terminal session, say) is none of ours: its processes are left
@@ -2124,7 +2136,8 @@ Object.assign(handlers, {
   progress(c, { nativeSessionId, claudeSessionId }) { return progressView(readJson(progressFile(nativeSessionId || claudeSessionId), null)); },
   progressEdit(c, { nativeSessionId, claudeSessionId, ...cmd }) { return progressView(changeProgress(nativeSessionId || claudeSessionId, 'user', cmd)); },
   // The session's own script. `show` and `log` change nothing; an `add` starts the list.
-  progressCli(c, { session, ...cmd }) {
+  progressCli(c, { session: named, env, ...cmd }) {
+    const session = scriptSession({ session: named, env });
     const file = progressFile(session);
     if (cmd.op === 'show' || cmd.op === 'log') {
       const list = readJson(file, null);
@@ -2243,7 +2256,8 @@ function workplaceNote(s, e) {
 const workplaceText = (w) => (w ? `The title shows: ${w.root}${w.branch ? ` · branch ${w.branch}` : ''}${w.set ? '' : ' (the folder this session started in)'}` : 'Not in a git working tree: the title shows no worktree or branch.');
 Object.assign(handlers, {
   // The session's own script: `show`, `set` (a directory in the worktree it works in now), `reset`.
-  workplaceCli(c, { session, op, dir }) {
+  workplaceCli(c, { session: named, env, op, dir }) {
+    const session = scriptSession({ session: named, env });
     const file = workplaceFile(session);
     // (the live copy first: a detached one stays listed, before the copy its reattach made)
     const same = (x) => nativeOf(x) === session;
@@ -2306,6 +2320,7 @@ function serve(c) {
     usageSync: true, // (a client from before 2026-10-18 carries usage only to a daemon that says this)
     usageEngines: [...usages.keys()], // (whose usage it can be asked for: an older daemon answers with Claude's, whoever is asked about)
     sessionTools: 1, // (IroWell's tools reach its sessions from the other servers' sessions: sessionToolFor)
+    sessionVars: SESSION_VARS, // (for a skill's script: scriptSession)
     commands: Object.keys(handlers).filter((n) => !INTERNAL.has(n)) });
   c.on('data', lines((l) => {
     let cmd;

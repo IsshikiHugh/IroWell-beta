@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { REPO, PORT, onFakes, check, until, startSuite, addFolder, workDir, outDir, endSuite, eventStream } from '../lib.mjs';
+import { REPO, PORT, onFakes, check, until, startSuite, addFolder, workDir, outDir, endSuite, eventStream, cleanEnv } from '../lib.mjs';
 import { rpcOf, blankSession } from './_qc.mjs';
 
 onFakes();
@@ -48,13 +48,18 @@ check(box.right && box.mid <= 3, `it sits right of the title, on its line (${JSO
 
 // the session's script: only the session uses it, and only on a git working tree
 check((await rpc({ type: 'workplaceCli', session: 'x', op: 'reset' })).status === 400, 'the page can\'t set it as the session');
-// (CLAUDE_PID: a CLI that runs, as a live session's Bash tool has it)
+// (FAKE_SESSION: as the fake engine names its conversation to the commands it runs; the script sends it to the daemon)
 const cli = (...args) => {
-  try { return execFileSync(process.execPath, [path.join(REPO, 'skills', 'workplace', 'workplace.mjs'), ...args], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: '00000000-0000-4000-8000-0000000000bb', CLAUDE_PID: String(process.pid) }, stdio: 'pipe' }).toString(); }
+  try { return execFileSync(process.execPath, [path.join(REPO, 'skills', 'workplace', 'workplace.mjs'), ...args], { env: cleanEnv({ FAKE_SESSION: '00000000-0000-4000-8000-0000000000bb' }), stdio: 'pipe' }).toString(); }
   catch (e) { return String(e.stdout) + String(e.stderr); }
 };
 check(/^Not in a git working tree: /.test(cli('set', PLAIN)) && /^No such directory: /.test(cli('set', path.join(PLAIN, 'nowhere'))) && /^Unknown command: go\nusage:/.test(cli('go')),
   'a directory outside git, one that isn\'t there, a command it doesn\'t have: said so');
+{
+  let out = '';
+  try { execFileSync(process.execPath, [path.join(REPO, 'skills', 'workplace', 'workplace.mjs')], { env: cleanEnv(), stdio: 'pipe' }); } catch (e) { out = String(e.stderr); }
+  check(/^No session of this IroWell here/.test(out), `run where no engine's session names itself: said so (${out.trim()})`);
+}
 // not in git: nothing beside the title
 const plain = await rpc({ type: 'new', cwd: PLAIN, blank: true });
 let st;

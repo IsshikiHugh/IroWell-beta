@@ -1,10 +1,10 @@
 // The progress list (irowell:progress): a session starts one with the skill's script; from then on it sits at the
 // rail's foot, the user edits it there, and the script reports what they changed. On the fake engine. The script runs
-// here as a session's command runs it: the session's id in its environment (in CLAUDE_CODE_SESSION_ID, one of the two
-// names the script reads it from), with a live CLI's pid.
+// here as a session's command runs it: the session's id in its environment, as the fake engine names it (FAKE_SESSION),
+// which the script sends the daemon (the variables its hello names).
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { REPO, PORT, check, until, wait, expectSoon, startSuite, addFolder, workDir, logNow, reloadPage, endSuite, onFakes } from '../lib.mjs';
+import { REPO, PORT, check, until, wait, expectSoon, startSuite, addFolder, workDir, logNow, reloadPage, endSuite, onFakes, cleanEnv } from '../lib.mjs';
 import { rpcOf, stageFeed, sidePage, blankSession } from './_qc.mjs';
 
 onFakes();
@@ -26,10 +26,8 @@ await rpc({ type: 'send', sid, text: 'hello' });
 const ID = await expectSoon(async () => (await logNow(PORT, token)).find((e) => e.sid === sid && e.kind === 'init')?.nativeSessionId, 'the session has its id');
 await asked;
 
-// (CLAUDE_PID: a CLI that runs, as a live Claude session's Bash tool has it; without one, any daemon here that runs Claude
-// (another suite's, the user's own) lists the script as left running)
 const cli = (...args) => {
-  try { return execFileSync(process.execPath, [path.join(REPO, 'skills', 'progress', 'progress.mjs'), ...args], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: ID, CLAUDE_PID: String(process.pid) }, stdio: 'pipe' }).toString(); }
+  try { return execFileSync(process.execPath, [path.join(REPO, 'skills', 'progress', 'progress.mjs'), ...args], { env: cleanEnv({ FAKE_SESSION: ID }), stdio: 'pipe' }).toString(); }
   catch (e) { return String(e.stdout) + String(e.stderr); }
 };
 const items = () => page.evaluate(() => [...document.querySelectorAll('#progress .pg-item')].map((r) => `${r.className.replace('pg-item ', '')}:${r.querySelector('.pg-text').textContent}`).join(' | '));

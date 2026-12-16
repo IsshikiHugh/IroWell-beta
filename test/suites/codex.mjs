@@ -4,7 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { addFolder, check, eventStream, finish, isGuess, newDraft, onFail, openFolderHistory, outDir, PORT, REPO, reloadPage, startSuite, until } from '../lib.mjs';
+import { execFileSync } from 'node:child_process';
+import { addFolder, check, cleanEnv, eventStream, finish, isGuess, newDraft, onFail, openFolderHistory, outDir, PORT, REPO, reloadPage, startSuite, until } from '../lib.mjs';
 import { relay } from '../../server/core/legacy.mjs';
 import { eventProblem } from '../../server/engines/contract.mjs';
 
@@ -178,6 +179,13 @@ await until(() => calls('thread/resume').some((x) => x.params.threadId === 'old-
 check(dialogs.length === before, 'one IroWell ran is not asked about');
 await answered();
 check(calls('thread/resume').find((x) => x.params.threadId === 'old-thread').params.model === 'fixture-mini', 'and goes on with the model it had');
+// A skill's script that one of its commands runs: the daemon knows the session by the thread its environment names.
+{
+  let out = '', status = 0;
+  try { out = execFileSync(process.execPath, [path.join(REPO, 'skills', 'workplace', 'workplace.mjs')], { env: { ...cleanEnv(), CODEX_THREAD_ID: 'old-thread' }, stdio: 'pipe' }).toString(); }
+  catch (e) { status = e.status; out = String(e.stderr); }
+  check(status === 0 && !/No session|not one of this IroWell/.test(out), `a script run with its thread's CODEX_THREAD_ID is the session's (${out.trim().split('\n')[0]})`);
+}
 
 // ---- runtime and account ----
 await page.fill('#input', '/login');

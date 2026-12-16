@@ -652,7 +652,9 @@ async function prepare(c) {
   c.tried = { code, runtimes: whatsOut(c) };
   if (c.local) {
     await checkParses(SERVER_DIR); // (a release from another host checks its own: install)
-    await run(process.execPath, [path.join(SERVER_DIR, 'daemon.mjs'), '--prepare-engines']); // (the engines that install their own runtime: this checkout's version)
+    // (the engines that install their own runtime: this checkout's version. One that can't is no failure of the update, as on
+    // a host (install.sh): the others are ready all the same)
+    await run(process.execPath, [path.join(SERVER_DIR, 'daemon.mjs'), '--prepare-engines']).catch((e) => console.error(e.message));
     if (runtimeBehind(c)) await fetchLocalPackages(c);
     c.ready = { code, rel: null }; c.failures = 0; c.deployError = '';
     return;

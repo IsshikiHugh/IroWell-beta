@@ -18,10 +18,9 @@ else if (verb === 'set') {
   cmd = { op: 'set', dir: path.resolve(args[0]) };
 } else if (['-h', '--help', 'help'].includes(verb)) { console.log(USAGE); process.exit(0); } else usage(`Unknown command: ${verb}`);
 
-// It belongs to the session this runs in: Claude Code names it to what it starts, Codex to its commands.
-const session = process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_THREAD_ID;
-if (!session) fail('No Claude or Codex session here (neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID is set): run this from the session it is about.');
-await ask([{ type: 'workplaceCli', session, ...cmd }], {
+// It belongs to the session this runs in: the daemon tells which from this process's environment, as its engine names
+// it to the commands it runs (ask's `session`).
+await ask([{ type: 'workplaceCli', ...cmd }], { session: true,
   unreachable: (why) => `Cannot reach the IroWell daemon of this host (${why}): this session was not started from the IroWell UI, so there is nowhere to show it.`,
   onReply: (m) => { if (m.error != null) fail(m.error); process.stdout.write(m.data.text + '\n'); },
 });

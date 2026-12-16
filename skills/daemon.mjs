@@ -9,9 +9,11 @@ const SOCK = path.join(process.env.IRO_DIR || process.env.IRO_ROOT || path.join(
 export const fail = (text) => { console.error(text); process.exit(1); };
 
 // Sends each of `cmds` (with the ids 1, 2, …) once the daemon has said hello, and calls `onReply(reply, cmd)`
-// with each answer as it comes. Resolves once every one has its answer. With no daemon to ask it fails with
+// with each answer as it comes. (`session`: the command is about the session this runs in: it goes with the variables
+// of this process's environment by which an engine names its conversation to the commands it runs, as the daemon's
+// hello lists them (sessionVars), and the daemon finds the session from those.) Resolves once every one has its answer. With no daemon to ask it fails with
 // `unreachable(why)`; it fails too when the daemon closes the connection, or hasn't answered within `ms`.
-export function ask(cmds, { unreachable, onReply, ms = 20000 }) {
+export function ask(cmds, { unreachable, onReply, ms = 20000, session = false }) {
   return new Promise((resolve) => {
     const sock = net.connect(SOCK);
     sock.setEncoding('utf8');
@@ -27,7 +29,10 @@ export function ask(cmds, { unreachable, onReply, ms = 20000 }) {
         let m;
         try { m = JSON.parse(buf.slice(0, i)); } catch {}
         buf = buf.slice(i + 1);
-        if (m?.type === 'hello') cmds.forEach((cmd, n) => sock.write(JSON.stringify({ ...cmd, id: n + 1 }) + '\n'));
+        if (m?.type === 'hello') {
+          const env = session ? Object.fromEntries((m.sessionVars || []).filter((k) => process.env[k]).map((k) => [k, process.env[k]])) : null;
+          cmds.forEach((cmd, n) => sock.write(JSON.stringify({ ...cmd, ...(env ? { env } : {}), id: n + 1 }) + '\n'));
+        }
         else if (m?.type === 'reply' && cmds[m.id - 1]) {
           onReply(m, cmds[m.id - 1]);
           if (--left > 0) continue;
