@@ -1,9 +1,9 @@
 // The status line under the composer and the header above the feed: what they show (mode, model and effort,
 // folder and branch, tokens, cost, context, plan limits, session id, title), the model/effort panel (button and
-// ⌥M), the mode picker and ⇧Tab, menus closing on a click outside, and copying the session id. On the fake engine
+// ⌥M), the mode picker, ⇧Tab and /permissions, menus closing on a click outside, and copying the session id. On the fake engine
 // (its models Large and Small, its modes Ask, Auto and Everything); Claude's own: test/suites/claude-feed.mjs.
 import { execSync } from 'node:child_process';
-import { PORT, startSuite, startSession, check, until, expectSoon, waitResults, eventStream, workDir, endSuite, MODE, onFakes } from '../lib.mjs';
+import { PORT, startSuite, startSession, check, until, expectSoon, waitResults, eventStream, workDir, endSuite, MODE, onFakes, command } from '../lib.mjs';
 
 onFakes();
 
@@ -100,6 +100,12 @@ await page.locator('#statusbar .dd-modepick').click();
 await page.locator('.dd-menu').waitFor({ timeout: 3000 });
 await page.mouse.click(1300, 400);
 check(await page.locator('.dd-menu').count() === 0, 'clicking outside closes the menu');
+// /permissions opens that menu: the keys pick in it, then go back to the input
+await command(page, '/permissions');
+check(await page.locator('.dd-menu.dd-modepick').waitFor({ timeout: 3000 }).then(() => true, () => false), '/permissions opens the mode menu');
+await modeSet('ask', async () => { await page.keyboard.press('ArrowUp'); await page.keyboard.press('Enter'); });
+check(await page.inputValue(MODE) === 'ask' && await page.locator('.dd-menu').count() === 0, 'in it, ↑ and Enter pick Ask');
+check(await page.evaluate(() => document.activeElement.id) === 'input', 'the focus is back in the input');
 
 // ---- copying the session id ----
 await page.locator('.toast').first().waitFor({ state: 'detached', timeout: 10000 }).catch(() => {}); // (⇧Tab's)

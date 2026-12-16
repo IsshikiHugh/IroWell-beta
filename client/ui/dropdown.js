@@ -20,6 +20,7 @@ export function enhanceSelect(select, view) {
   select.after(btn);
 
   const current = () => select.selectedOptions[0] || select.options[0];
+  let back = null; // where the focus goes when the menu closes, when it was opened from elsewhere (show)
   function refresh() {
     btn.disabled = select.disabled;
     btn.title = select.title;
@@ -53,7 +54,11 @@ export function enhanceSelect(select, view) {
       }
       menu.append(it);
     }
-    showLayer(menu, { anchor: btn, onClose: () => { menu.remove(); btn.classList.remove('open'); if (openMenu?.menu === menu) openMenu = null; } });
+    showLayer(menu, { anchor: btn, onClose: () => {
+      menu.remove(); btn.classList.remove('open'); if (openMenu?.menu === menu) openMenu = null;
+      if (back && document.activeElement === btn) back.focus();
+      back = null;
+    } });
     document.body.append(menu);
     // Above the button when it fits (the status line sits at the bottom of the window), unless `up` is false.
     placeNear(menu, btn.getBoundingClientRect(), { gap: 6, above: view.up !== false });
@@ -86,6 +91,16 @@ export function enhanceSelect(select, view) {
   });
   new MutationObserver(refresh).observe(select, { childList: true, subtree: true, attributes: true });
   select.addEventListener('change', refresh);
+  // Opened from elsewhere (/permissions), as a click on the button opens it: the keys go to the menu while it is open,
+  // and back to where they were when it closes (`back`). Whether it is open.
+  function show() {
+    const was = document.activeElement;
+    if (openMenu?.btn !== btn) open();
+    if (openMenu?.btn !== btn) return false;
+    back = was;
+    btn.focus();
+    return true;
+  }
   refresh();
-  return { refresh, button: btn };
+  return { refresh, open: show, button: btn };
 }

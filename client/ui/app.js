@@ -3820,6 +3820,7 @@ const LOCAL_COMMANDS = {
   login: { desc: 'Sign in on this server (or switch accounts)', run: () => showAccount(), needs: 'account' },
   mcp: { desc: 'MCP servers and their state', run: () => showStatus('mcp'), needs: 'mcp.status' },
   model: { desc: 'Pick the model and effort for this session', run: showModelDialog, when: (args) => !args, needs: (s) => engines.label(s).why },
+  permissions: { desc: 'Pick what this session may do without asking', run: async () => { const why = await engines.openAccess(); if (why) tell(`/permissions: ${why}`); }, needs: 'access' },
   resume: { desc: 'Reopen a past session of this folder', run: () => openHistory(sessions[current]?.cwd), needs: 'history' },
   // (archives the session, which stops its background work)
   clear: { desc: 'Start a fresh session in the same directory', run: clearSession, queue: true, stopsWork: true },

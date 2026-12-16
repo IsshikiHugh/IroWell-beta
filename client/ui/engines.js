@@ -128,6 +128,16 @@ export function createEngines({ call, open, defaults, mount, changed, ask, toast
     changed();
     if (r) toast(o.label + (r.from === 'next' ? ' · from your next message' : ''), menus.find((m) => m.g.id === group.id)?.menu.button || box);
   }
+  // /permissions: its dropdown opens, the one ⇧Tab goes through when there are several. Returns why it can't ('' when it did).
+  async function openAccess() {
+    const { s } = open();
+    if (!await told(s, 'access')) return `${of(s).label} gives no permissions here`;
+    if (open().s !== s) return ''; // (another session was opened meanwhile)
+    render();
+    const m = menus.find((x) => x.g.options.some((o) => o.cycle)) || menus[0];
+    if (!m?.g.id) return `${of(s).label} gives no permissions here`;
+    return m.menu.open() ? '' : s.pending ? 'The session is still starting' : 'The session has stopped: reattach it to change its permissions';
+  }
   // ⇧Tab: the next of the options that take part.
   function cycle() {
     const { s } = open(), m = menus.find((x) => x.g.options.some((o) => o.cycle));
@@ -137,7 +147,7 @@ export function createEngines({ call, open, defaults, mount, changed, ask, toast
   }
 
   return {
-    of, missing, load, label, picker, picked, render, cycle, get list() { return list; },
+    of, missing, load, label, picker, picked, render, cycle, openAccess, get list() { return list; },
     reset() { list = []; asked.clear(); known.clear(); render(); },
     // Its commands and skills for the composer: { name, description, argumentHint, path } (path: a skill to name with $).
     // Whether it has skills to name with $ (as the commands it listed say: asked for once, false until then).
