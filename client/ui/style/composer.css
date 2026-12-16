@@ -1,0 +1,169 @@
+/* Under the conversation: the activity line, then the composer: the messages waiting for the turn to end, the
+   input pill (an editable div, richinput.js) and send, the status line under it (model, effort, context, Stop,
+   Detach), the attachments, the completion popup. */
+
+/* ---------- activity line (above the composer) ---------- */
+#busy { margin: 0 var(--gut); padding: 6px 4px; font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; position: relative; }
+#busy[hidden] { display: none; }
+/* The spinner and the label are one item, so a long label wraps beside the spinner, not under it. */
+.act-main { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.act-main > .act-spin { margin-top: calc((1lh - 12px) / 2); }
+#act-label { color: var(--fg); font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+#busy.waiting #act-label { color: var(--warn); }
+#busy.waiting .act-main { cursor: pointer; } /* (it shows what waits) */
+#busy.waiting .act-main:hover #act-label { text-decoration: underline; text-underline-offset: 2px; }
+#act-meta { font-variant-numeric: tabular-nums; }
+#act-meta.bad { color: var(--bad); }
+.act-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
+.act-spin.small { width: 9px; height: 9px; border-width: 1.5px; }
+#busy.waiting .act-main > .act-spin { animation: pulse 1.2s ease-in-out infinite; border-color: var(--warn); }
+/* Less motion asked for: what pulses, spins or blinks holds still (its colour still says what it is), and the title
+   doesn't spread on hover. */
+@media (prefers-reduced-motion: reduce) {
+  .act-spin, #busy.waiting .act-main > .act-spin, .tool.running .tool-status, .md.live::after, .folder.flash > .folder-head { animation: none; }
+  header .title, header .uline { transition: none; }
+  header .titlewrap.renamable:hover .title { letter-spacing: -.01em; }
+}
+#busy.idle .act-main > .act-spin { display: none; }
+#act-tasks { margin-left: auto; font-size: 12px; padding: 1px 10px; }
+#act-tasklist { flex-basis: 100%; display: flex; flex-direction: column; gap: 3px; padding: 4px 0 2px; }
+#act-tasklist[hidden] { display: none; }
+.act-task { display: flex; gap: 8px; align-items: center; font-size: 12px; }
+.act-task-d { color: var(--fg); }
+
+/* ---------- composer: a pill on the page; a fade above it lets the conversation dissolve ---------- */
+footer#composer { position: relative; padding: 4px var(--gut) 14px; background: var(--bg); }
+/* z-index 4: over the sticky request card (.turn-q, 3), so the card dissolves too; under the header (5). */
+footer#composer::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 36px; pointer-events: none; z-index: 4;
+                          background: linear-gradient(color-mix(in srgb, var(--bg) 0%, transparent), var(--bg)); }
+/* With the activity line showing, the fade moves up to sit above it. */
+#busy:not([hidden]) + footer#composer::before { display: none; }
+#busy::before { content: ""; position: absolute; left: calc((100% - 100cqw) / 2); right: calc((100% - 100cqw) / 2); /* (#content's edges, as the composer's fade) */ bottom: 100%; height: 36px; pointer-events: none; z-index: 4;
+                background: linear-gradient(color-mix(in srgb, var(--bg) 0%, transparent), var(--bg)); }
+footer .row { display: flex; max-width: 860px; }
+/* messages waiting for the current turn to end */
+#queue { max-width: 860px; display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+#queue[hidden] { display: none; }
+.q-item { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 12px; border: 1px dashed var(--line3); border-radius: 12px; background: var(--raise); font-size: 13px; }
+.q-tag { flex: none; font-size: 11px; color: var(--muted); }
+.q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-now { flex: none; font-size: 12px; padding: 1px 10px; border-color: var(--accent); color: var(--accent-text); }
+.q-x { flex: none; font-size: 11px; padding: 5px 8px; margin: -4px -1px; border: none; background: transparent; color: var(--muted); }
+.q-x:hover { color: var(--fg); }
+.input-wrap { position: relative; flex: 1; display: flex; align-items: flex-end; gap: 10px; padding: 6px 6px 6px 20px; border-radius: 24px;
+              background: var(--card); border: 1px solid var(--line2); box-shadow: 0 6px 20px var(--shadow); transition: border-color .15s; }
+.input-wrap:focus-within { border-color: color-mix(in srgb, var(--accent) 35%, var(--line2)); }
+.input-box { position: relative; display: flex; flex: 1; min-width: 0; font-family: var(--serif); font-size: 16px; } /* the serif your request is shown in */
+/* The box is an editable div (ui/richinput.js): the text as typed, with a chip for each attachment it names. */
+#input { flex: 1; width: 100%; border: 0; border-radius: 0; padding: 7px 0; background: transparent; position: relative; z-index: 1;
+         line-height: 1.5; min-height: 0; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; cursor: text; }
+#input:focus-visible { outline: none; }
+#input.disabled { color: var(--muted); cursor: default; }
+/* Empty: the hint, on one line; what doesn't fit ends in "…" (in a narrower window it took a second line, and the box grew for it) */
+#input.blank::before { content: attr(aria-placeholder); position: absolute; left: 0; right: 0; color: var(--faint); white-space: nowrap; overflow: hidden;
+                       text-overflow: ellipsis; pointer-events: none; }
+#ghost { position: absolute; inset: 0; padding: 7px 0; font: inherit; line-height: 1.5; white-space: pre-wrap; word-wrap: break-word; overflow: hidden;
+         color: transparent; pointer-events: none; }
+#ghost .g { color: var(--muted); opacity: .8; }
+/* An attachment named in a text (the input's, a sent request's): its number and a taste of it, as tall as a line
+   of the text is high (less 2px) and in its middle. A picture's in a blue grey; a quote's in the accent. */
+.ref { display: inline-flex; align-items: center; gap: 5px; height: 22px; box-sizing: border-box; margin: 1px 1px 0; vertical-align: top; border-radius: 6px;
+       max-width: 22em; user-select: none; -webkit-user-select: none; }
+.ref-p { padding: 0 2px 0 6px; background: var(--ref-p-bg); }
+.ref-q { padding: 0 8px 0 6px; background: var(--q-bg); }
+.ref .ref-label { flex: none; font: 500 11px/1 var(--mono); }
+.ref-p .ref-label { color: var(--ref-p-fg); }
+.ref-q .ref-label { color: var(--accent-text); }
+/* in the selection (ui/richinput.js): the tint selected text gets, over its own colour */
+.ref.picked { background-image: linear-gradient(color-mix(in srgb, var(--accent) 22%, transparent), color-mix(in srgb, var(--accent) 22%, transparent)); }
+.ref img { display: block; width: 27px; height: 18px; object-fit: cover; border-radius: 4px; cursor: zoom-in; }
+.ref-sum { min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* (2px up: the one-line input is 40px tall (fitInput), so it sits in its middle; with more lines, on the last) */
+#send { flex: none; width: 36px; height: 36px; margin-bottom: 2px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 0; }
+/* forward mode: Slack's mark in place of the arrow (held again, forwarding ends); grey while Slack can't be reached */
+#send .ic-slack, #send.fwd .ic-send { display: none; }
+#send.fwd .ic-slack { display: block; }
+#send.fwd.off { background: var(--muted); border-color: var(--muted); }
+/* the corner button of a box with more text than it shows: the input's, and a long request's (.turn-expand).
+   Its arrows point outwards; once the box is open they point inwards (the two paths of its icon). */
+#expandInput, .turn-expand { position: absolute; top: 8px; right: 12px; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 8px; z-index: 2;
+               background: var(--panel); color: var(--muted); display: none; align-items: center; justify-content: center; }
+#expandInput.show, .turn-q.long .turn-expand { display: inline-flex; }
+#expandInput:hover, .turn-expand:hover { color: var(--fg); }
+#expandInput .ic-in, .turn-expand .ic-in, #expandInput.expanded .ic-out, .turn-q.open .turn-expand .ic-out { display: none; }
+#expandInput.expanded .ic-in, .turn-q.open .turn-expand .ic-in { display: inline; }
+#composer.tall .input-box { cursor: text; }
+/* From the third line on, the box is tall enough for the expand button above the send button, in one column on the right */
+#composer.roomy .input-box { padding-right: 36px; min-height: 70px; }
+/* the settings line under the pill: quiet text, graphics for effort and context */
+#statusbar { max-width: 860px; margin-top: 8px; padding: 0 12px 0 20px; font-size: 12px; color: var(--muted); container-type: inline-size; }
+#statusbar[hidden] { display: none; }
+/* one line: the quiet numbers give way (ellipsis) before Stop / Detach move */
+.sb-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px 14px; min-width: 0; }
+#statusbar .sb-item { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
+#statusbar .dd-btn, #statusbar .sb-act, #statusbar .sb-meter { flex: none; }
+.sb-row [hidden] { display: none !important; }
+/* Narrow: drop the words before the graphics (effort label, "Context", mode name, the bar), then let the model name ellipsize. */
+@container (max-width: 660px) { #statusbar .dd-effort .dd-label, #statusbar .sb-lab { display: none; } }
+@container (max-width: 520px) { #statusbar .dd-modepick .dd-label, #statusbar .mini { display: none; } }
+@container (max-width: 420px) { #statusbar .mb-btn { flex: 0 1 auto; min-width: 0; } #statusbar .mb-name { min-width: 0; } #statusbar .mb-btn .dd-effort { flex: none; } }
+@container (max-width: 360px) { #statusbar .mb-name { display: none; } #statusbar .mb-btn { flex: none; } .sb-row { gap: 4px 8px; } }
+.sb-item { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sb-spacer { flex: 1; }
+.sb-meter { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+#sb-ctx { cursor: pointer; border-radius: 6px; padding: 1px 4px; margin: 0 -4px; transition: background .15s; }
+#sb-ctx.off { opacity: .5; cursor: default; }
+#sb-ctx:not(.off):hover { background: var(--panel); }
+#sb-ctx:not(.off):hover .sb-lab, #sb-ctx:not(.off):hover .sb-dim { color: var(--fg); }
+.sb-lab { color: var(--muted); }
+.mini { width: 56px; height: 4px; border-radius: 2px; background: var(--code); overflow: hidden; display: inline-block; }
+.mini-fill { display: block; height: 100%; border-radius: 2px; background: var(--muted); }
+.sb-dim { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.sb-meter.warm .mini-fill { background: var(--meter-warm); } .sb-meter.hot .mini-fill { background: var(--meter-hot); }
+.sb-meter.hot .sb-lab, .sb-meter.hot .sb-dim { color: var(--meter-hot); }
+/* (a bigger box to hit, at the same place: the padding is taken back by the margin, as ⏻ does) */
+.sb-act { padding: 4px 6px; margin: -4px -6px; border: 0; background: none; color: var(--muted); font-size: 12px; border-radius: 4px; }
+.sb-act:hover:not(:disabled) { color: var(--fg); }
+#stop:not(:disabled) { color: var(--bad); }
+/* The slot keeps a fixed width (the label flips between Detach and Reattach, and the line must not shift);
+   the button is its word plus a little room on each side, so the hold fill covers about the word. */
+.sess-slot { width: 62px; display: flex; justify-content: flex-end; }
+#closeSess { padding: 0 6px; }
+select { font: inherit; font-size: 12px; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; max-width: 200px; }
+
+/* attachments and the completion popup */
+#attach { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+#attach[hidden] { display: none; }
+.thumb { position: relative; cursor: grab; }
+.thumb.dragging { opacity: .45; }
+/* each attachment's number, at its top left corner (inside it) */
+.sent-thumb { position: relative; display: block; }
+.thumb > .ref-label, .sent-thumb > .ref-label { position: absolute; left: 6px; top: 6px; padding: 0 5px; border-radius: 4px; background: var(--ref-p-bg); color: var(--ref-p-fg);
+                      font: 500 11px/16px var(--mono); pointer-events: none; }
+/* a quote: its first two lines at most, the number before them (as tall as they are) */
+.thumb.quote { width: 250px; box-sizing: border-box; padding: 6px 10px 6px 6px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+.quote-sum { font: 13px/1.45 var(--serif); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.quote-sum.code { font: 12px/1.5 var(--mono); }
+.quote-sum .ref-label { display: inline-block; margin-right: 4px; padding: 0 5px; border-radius: 4px; background: var(--q-bg); color: var(--accent-text);
+                        font: 500 11px/16px var(--mono); vertical-align: 1px; }
+.thumb img, .thumbs img { height: 56px; max-width: 120px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block; }
+.thumb img, .thumbs img { cursor: zoom-in; }
+/* hovering a thumbnail: a larger preview beside it; clicking opens it full size in a modal */
+.img-peek { position: fixed; z-index: 60; padding: 4px; background: var(--card); border: 1px solid var(--line3); border-radius: 10px;
+            box-shadow: 0 6px 20px var(--shadow); pointer-events: none; }
+.img-peek img { display: block; max-width: min(480px, 60vw); max-height: min(360px, 50vh); border-radius: 6px; }
+.modal-body.img-full { display: flex; justify-content: center; }
+.modal-body.img-full img { flex: 1; min-width: 0; min-height: 0; object-fit: scale-down; }
+.thumb button { position: absolute; top: -6px; right: -6px; padding: 0 5px; font-size: 11px; border-radius: 50%; }
+.thumb button::before { content: ""; position: absolute; inset: -5px; } /* (a larger target than the little ×) */
+.thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+#popup { position: absolute; left: var(--gut); right: var(--gut); max-width: 860px; bottom: calc(100% - 2px); max-height: 280px; overflow-y: auto; background: var(--card);
+         border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, .15); z-index: 6; padding: 4px; }
+#popup[hidden] { display: none; }
+.pop-item { display: flex; gap: 12px; padding: 5px 12px; cursor: pointer; align-items: baseline; min-width: 0; border-radius: 8px; }
+.pop-item.sel { background: var(--panel); }
+.pop-item.off { opacity: .5; }
+.pop-main { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; } /* (a deep path: cut, not a sideways scrollbar) */
+.pop-desc { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop-skill .pop-main { max-width: 55%; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+.pop-note { padding: 7px 12px; color: var(--muted); font-size: 12px; }

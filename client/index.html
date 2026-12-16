@@ -10,7 +10,20 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/vendor/hljs/styles/github.min.css">
-<link rel="stylesheet" href="/ui/style.css">
+<!-- the page's styles: one stylesheet in parts (ui/style/), in this order, the cascade's (of two rules alike, the later wins) -->
+<link rel="stylesheet" href="/ui/style/base.css">
+<link rel="stylesheet" href="/ui/style/layout.css">
+<link rel="stylesheet" href="/ui/style/sidebar.css">
+<link rel="stylesheet" href="/ui/style/header.css">
+<link rel="stylesheet" href="/ui/style/feed.css">
+<link rel="stylesheet" href="/ui/style/markdown.css">
+<link rel="stylesheet" href="/ui/style/cards.css">
+<link rel="stylesheet" href="/ui/style/rail.css">
+<link rel="stylesheet" href="/ui/style/composer.css">
+<link rel="stylesheet" href="/ui/style/dialogs.css">
+<link rel="stylesheet" href="/ui/style/pages.css">
+<link rel="stylesheet" href="/ui/style/usage.css">
+<link rel="stylesheet" href="/ui/style/controls.css">
 <script type="module" src="/ui/app.js"></script>
 </head>
 <body>
@@ -45,7 +58,7 @@
         </div>
         <div class="head-sub"><span class="sb-item" id="sb-dir"></span><span class="sb-item sb-stat" id="sb-tokens"></span><span class="sb-item sb-stat" id="sb-cost"></span><span class="sb-item sb-stat" id="sb-time"></span><span class="sb-sid" id="sb-sid" title="Session ID (click to copy)"></span></div>
       </div>
-      <!-- the rail, in a narrow window: opened over the page (style.css: #railBtn) -->
+      <!-- the rail, in a narrow window: opened over the page (style/rail.css: #railBtn) -->
       <button id="railBtn" type="button" title="Anchors, tasks, btw, to-dos" aria-label="Show the rail" aria-expanded="false"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M10 2.5v11"/></svg></button>
     </header>
     <div id="middle">

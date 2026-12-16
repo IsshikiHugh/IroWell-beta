@@ -1,0 +1,18 @@
+/* The page's frame: the sidebar's column (<aside>), and in <main> the conversation column (#content: the header,
+   the feed, the activity line, the composer). The rail beside it is rail.css's. */
+
+/* ---------- layout ---------- */
+aside { width: 268px; flex: none; background: var(--panel); border-right: 1px solid var(--line);
+        display: flex; flex-direction: column; min-height: 0; }
+/* main: the conversation column, then the rail running the full height beside it */
+main { flex: 1; display: flex; min-width: 0; position: relative; }
+/* The conversation column (header, feed, activity line, composer) is 860px wide and centred in the space left of the rail;
+   --gut is the side padding that centres it (percentages resolve against #content's width in every child). */
+#content { --fade: 26px; --gut: max(48px, calc((100% - 860px) / 2)); flex: 1; display: flex; flex-direction: column; min-width: 0;
+           container-type: inline-size; } /* 100cqw (markdown.css, composer.css) is #content's width: a wide table spreads up to it */
+#middle { flex: 1; display: flex; min-height: 0; position: relative; }
+/* The top padding is the header's fade: a sticky card holds below the padding (just under the fade), and the first
+   question's card starts there too, so sticking never pushes it down over its own reply. */
+#feed { flex: 1; overflow-y: auto; overflow-x: hidden; padding: var(--fade) var(--gut) 28px; display: flex; flex-direction: column; gap: 12px; min-width: 0; position: relative; }
+#feed > * { max-width: 860px; width: 100%; }
+@media (max-width: 1100px) { #content { --gut: max(24px, calc((100% - 860px) / 2)); } } /* (the rail: rail.css, after its own rules) */

@@ -1,0 +1,124 @@
+/* The conversation (#feed): a turn's request card, which sticks, or the bubble of a turn something else started;
+   the steps groups the tool calls fold into; the turn's foot (the files it changed); the plain messages (notes,
+   errors, thinking). */
+
+/* ---------- turns: your request is a raised card that sticks; Claude's reply is the page's text ---------- */
+.preamble { display: flex; flex-direction: column; gap: 6px; padding-top: 12px; }
+.preamble:empty { display: none; }
+.feed-earlier { display: block; margin: 12px auto 0; }
+.turn { display: flex; flex-direction: column; gap: 12px; padding-bottom: 20px; margin-top: 10px; }
+/* The logo turning under the latest message while Claude works (app.js, syncThinking): centred in the column,
+   close under the turn. Its points reach past its box as it turns. Done, it hides but keeps its place. */
+.feed-thinking { flex: none; margin-top: 4px; display: flex; justify-content: center; color: var(--accent); }
+.feed-thinking svg { display: block; width: 48px; height: 48px; overflow: visible; }
+.feed-thinking.idle { visibility: hidden; }
+/* The input pill's twin: the same box and type, as tall as the pill with one line or with two. Four lines are the most
+   it shows (--q-lines: fewer in a short window, where four would cover the conversation); a longer request is cut there
+   and gets the input's corner button, which opens it (.long and .open; all three are set by app.js). It pins just below
+   the header's fade (#feed's top padding), not under it. */
+.turn-q { position: sticky; top: 0; z-index: 3; margin: 0 -8px 2px; padding: 14px 20px; background: var(--card);
+          border: 1px solid var(--line2); border-radius: 24px;
+          box-shadow: 0 4px 16px color-mix(in srgb, var(--shadow) 60%, transparent); } /* the input pill's border and a lighter take on its shadow */
+.turn-q-text { position: relative; padding-left: 34px; white-space: pre-wrap; word-break: break-word; font-family: var(--serif); font-size: 16px;
+               line-height: 1.5; min-height: 24px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--q-lines, 4); overflow: hidden; }
+/* opened: the whole request, up to half the window like the input's editor (and never more than the conversation
+   has room for, nor less than it showed closed; app.js sets --feed-h), then it scrolls inside */
+.turn-q.open .turn-q-scroll { max-height: max(calc(var(--q-lines, 4) * 24px), min(50vh, calc(var(--feed-h, 75vh) - 80px))); overflow-y: auto; }
+.turn-q.open .turn-q-text { display: block; overflow: visible; }
+/* your initial (from the host's git user.name, else the login name; see the daemon's hello) */
+.turn-q-text::before { content: var(--me, "Y"); position: absolute; left: 0; top: 1px; width: 22px; height: 22px; border-radius: 50%; background: var(--accent);
+                       color: #fff; font: 600 11px/22px var(--sans); text-align: center; }
+.turn-q .thumbs { padding-left: 34px; margin: 0 0 8px; align-items: center; } /* (before the text: they went to Claude first) */
+.turn-q-quote { margin: 2px 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.fwd-logo { -webkit-mask: var(--logo-mask) center / contain no-repeat; mask: var(--logo-mask) center / contain no-repeat; }
+/* A message sent from Slack (forward mode): Slack's mark in place of your initial. */
+.turn-q.slack .turn-q-text::before { content: none; }
+.turn-q-slack { position: absolute; left: 2px; top: 3px; width: 18px; height: 18px; background: var(--accent);
+  -webkit-mask: var(--slack-mask) center / contain no-repeat; mask: var(--slack-mask) center / contain no-repeat; }
+/* A forwarded session's row: the logo in place of its dot. */
+.fwd-logo { flex: none; width: 13px; height: 13px; margin-right: 6px; background: var(--accent); }
+.sess.active .fwd-logo { background: #fff; } /* (on the open row's accent) */
+.turn-main { display: flex; flex-direction: column; gap: 12px; }
+/* when the message was sent: tucked under the card's right end (the card itself has 2px + the 12px gap below) */
+.turn-time { align-self: flex-end; margin: -10px 14px -6px 0; font-size: 11.5px; line-height: 1.3; color: var(--faint); font-variant-numeric: tabular-nums; }
+.turn-body { display: flex; flex-direction: column; gap: 12px; padding-left: 34px; }
+.turn-foot:empty { display: none; }
+.turn-foot { display: flex; flex-direction: column; gap: 2px; font-size: 12px; padding-left: 34px; }
+.changed { display: flex; flex-direction: column; gap: 1px; margin-bottom: 4px; }
+.chg { display: flex; gap: 6px; min-width: 0; white-space: nowrap; }
+.chg[hidden] { display: none; }
+/* A path too long for the line keeps its end (justify-content: flex-end overflows at the start) and gets a
+   "…" pinned to its left edge, flush with the uncut paths above and below (.cut is set by fitChanged). */
+.chg-path { position: relative; flex: 0 1 auto; min-width: 0; display: flex; justify-content: flex-end; overflow: hidden; }
+.chg-path > bdi, .chg-n { flex: none; }
+.chg-path.cut::before { content: "…"; position: absolute; left: 0; top: 0; bottom: 0; width: 1.6em;
+                         background: linear-gradient(to right, var(--bg) 60%, color-mix(in srgb, var(--bg) 0%, transparent)); }
+.chg-more { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--accent-text); font-size: 12px; cursor: pointer; }
+.chg-more:hover { text-decoration: underline; }
+.turn-foot .plus { color: var(--add-fg); } .turn-foot .minus { color: var(--del-fg); }
+.turn-q-cmd { font-weight: 500; font-family: var(--mono); font-size: 13.5px; } /* a slash command's name stays code; its arguments stay serif */
+/* a turn Claude started for something other than your message: a bubble per source (--c) instead of the card,
+   in the card's place but not sticky; it opens to what the source said. .small: one read in the middle of a turn. */
+.src-agent { --c: var(--src-agent); } .src-task { --c: var(--src-task); } .src-session { --c: var(--src-session); }
+.src-wakeup { --c: var(--src-wakeup); } .src-other { --c: var(--src-other); }
+.trig-head { display: flex; flex-direction: column; gap: 6px; }
+.trig-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -8px; min-width: 0; }
+.trig.small .trig-row { margin: 0; justify-content: flex-start; }
+.trig-btn { display: inline-flex; align-items: center; gap: 9px; min-width: 0; max-width: 100%; min-height: 34px; padding: 5px 14px 5px 5px;
+            background: color-mix(in srgb, var(--c) 9%, var(--bg)); border-color: color-mix(in srgb, var(--c) 26%, var(--bg)); text-align: left; }
+.trig-btn:disabled { opacity: 1; cursor: default; }
+.trig-btn:not(:disabled):hover { border-color: color-mix(in srgb, var(--c) 45%, var(--bg)); }
+.trig-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 22%, transparent); }
+.trig-av { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--c); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
+.trig-av svg { width: 14px; height: 14px; }
+.trig-kind { flex: none; font-size: 12.5px; font-weight: 600; color: color-mix(in srgb, var(--c), var(--fg) 30%); }
+.trig-title { min-width: 0; font-family: var(--serif); font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trig-title:empty { display: none; }
+.trig-facts { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.trig-facts .bad { color: var(--bad); }
+.trig-time { flex: none; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.trig:not(.open) .trig-pane { display: none; }
+.trig-pane { margin: 8px 0 0 26px; padding: 12px 16px; background: var(--raise); border: 1px solid var(--line2); border-radius: 14px; max-height: 50vh; overflow: auto; }
+.trig.small .trig-pane { margin-left: 22px; }
+.trig-out { margin: 0; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
+.trig.small .trig-btn { min-height: 28px; padding: 3px 12px 3px 3px; gap: 7px; }
+.trig.small .trig-av { width: 20px; height: 20px; } .trig.small .trig-av svg { width: 11px; height: 11px; }
+.trig.small .trig-kind { font-size: 12px; } .trig.small .trig-title { font-size: 14px; }
+
+/* steps: a quiet one-line summary of tool calls, click to open */
+.steps { border-left: 2px solid var(--line); padding-left: 10px; }
+.steps-head { display: flex; gap: 10px; align-items: baseline; cursor: pointer; font-size: 12.5px; color: var(--muted); padding: 2px 0; }
+.steps-head:hover { color: var(--fg); }
+.steps-head > * { white-space: nowrap; }
+.steps-head .chev, .steps-count, .steps-err, .steps-ask { flex: none; }
+.steps-count { color: var(--fg); }
+.steps-kinds { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* the live hint is last: it takes only the leftover width and is the one that gets truncated */
+.steps-now { flex: 1 1 0; color: var(--accent); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.steps.busy .steps-count::after { content: " …"; }
+.steps-err { color: var(--bad); } .steps-ask { color: var(--warn); font-weight: 600; }
+.steps-list { display: none; flex-direction: column; gap: 6px; margin: 6px 0 2px; }
+.steps.open .steps-list { display: flex; }
+/* A finished group steps back: smaller and fainter than the one running (or asking), which stays as it is. */
+.steps:not(.busy) { border-left-color: var(--line2); }
+.steps:not(.busy) > .steps-head { font-size: 11.5px; color: var(--faint); padding: 0; }
+.steps:not(.busy) > .steps-head .steps-count { color: inherit; }
+.steps:not(.busy) > .steps-head:hover { color: var(--fg); }
+.steps:not(.busy) > .steps-head .chev::before { width: 6px; height: 6px; border-width: 0 1.5px 1.5px 0; border-color: currentColor; margin-right: 6px; }
+
+/* ---------- messages ---------- */
+.you { align-self: flex-end; width: auto !important; max-width: 80% !important; background: var(--code); padding: 8px 12px; border-radius: 10px;
+       white-space: pre-wrap; word-break: break-word; }
+.meta { color: var(--muted); font-size: 12px; }
+.meta.warn { color: var(--warn); } .meta.ok { color: var(--ok); }
+.meta.note { font-style: italic; }
+.meta.divider { text-align: center; border-top: 1px dashed var(--line); padding-top: 6px; }
+.meta button { font-size: 12px; padding: 0 10px; margin-left: 6px; }
+.err { color: var(--bad); }
+.thinking { color: var(--muted); font-size: 13px; }
+.thinking > summary { cursor: pointer; }
+.thinking .md { border-left: 2px solid var(--line); padding-left: 12px; margin-top: 4px; font-family: var(--sans); font-size: 13px; }
+.live.thinking > summary::after { content: "…"; }
+.md.live::after { content: "▍"; color: var(--accent); animation: pulse 1s steps(2) infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+@keyframes spin { to { transform: rotate(360deg); } }

@@ -1,0 +1,65 @@
+/* Last: quiet scrollbars, ⋯ on a request's card, the fold arrows of every collapsible, press and hold (hold.js),
+   the in-page confirmations and notices (dialog.js), another engine's permissions (engines.js). */
+
+/* ---------- quiet scrollbars ---------- */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent; }
+
+/* ⋯ on a question: Branch from here / Rewind to here */
+.turn-q .turn-more { position: absolute; top: 8px; right: 8px; width: 24px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--faint); font-size: 15px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity .15s; }
+.turn-q:hover .turn-more, .turn-q .turn-more:focus-visible { opacity: 1; }
+.turn-q .turn-more:hover { color: var(--fg); background: var(--bar); }
+.ctx-item:disabled { opacity: .45; cursor: default; }
+.turn-q:has(.turn-more) { padding-right: 36px; }
+/* a long request has the corner button there: the text keeps clear of it, and ⋯ sits under it */
+.turn-q.long { padding-right: 46px; }
+.turn-q.long .turn-more { top: 38px; right: 13px; }
+/* cut to a single line (a very short window), the card has no room under the button: ⋯ sits beside it */
+#feed.q-one .turn-q.long:has(.turn-more) { padding-right: 72px; }
+#feed.q-one .turn-q.long .turn-more { top: 10px; right: 42px; }
+/* Hook runs */
+
+/* ---------- fold arrows: one bold chevron for every collapsible (down = open, right = closed) ---------- */
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+.folder-chev::before, .pg-chev::before, .steps-head .chev::before, .trig-btn .chev::before, .ask-done::after, details > summary::before {
+  content: ""; display: inline-block; box-sizing: border-box; width: 8px; height: 8px; flex: none;
+  border-right: 2.5px solid var(--fg); border-bottom: 2.5px solid var(--fg); border-radius: 1px;
+  transform: rotate(-45deg); transition: transform .12s; vertical-align: middle; position: relative; top: -1px; margin-right: 8px; }
+.ask-done::after { margin: 0 0 0 8px; }
+details[open] > summary::before, .steps.open .steps-head .chev::before, .trig.open .trig-btn .chev::before, .folder:not(.collapsed) .folder-chev::before, #progress:not(.folded) .pg-chev::before, .tool.answered:not(.folded) .ask-done::after { transform: rotate(45deg); top: -2px; }
+.steps-head .chev, .trig-btn .chev, .folder-chev, .pg-chev { display: inline-flex; align-items: center; }
+.trig-btn .chev::before { margin-right: 0; border-color: var(--muted); }
+
+/* In-page confirmations and notices (dialog.js) */
+/* press and hold (hold.js): a fill grows across the control while it is held, and runs back if let go */
+.hold { position: relative; overflow: hidden; user-select: none; -webkit-user-select: none; touch-action: none; }
+.hold::after { content: ''; position: absolute; inset: 0; background: currentColor; opacity: .22; pointer-events: none;
+               transform: scaleX(0); transform-origin: left; transition: transform .18s ease-out; }
+.hold.holding::after { transform: scaleX(1); transition: transform var(--hold-ms, .5s) linear; }
+/* a round control's hold (send: forward mode): a ring round it fills clockwise, and runs back and fades if let go */
+.hold-ring { position: relative; overflow: visible; user-select: none; -webkit-user-select: none; touch-action: none; }
+/* (send sits in the input's round end: the ring keeps clear of both, 1.5px each side) */
+.hold-ring-svg { position: absolute; inset: -4px; width: calc(100% + 8px); height: calc(100% + 8px); transform: rotate(-90deg); pointer-events: none; overflow: visible; }
+.hold-ring-svg circle { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; opacity: 0;
+                        transition: stroke-dashoffset .2s ease-out, opacity .2s ease-out; }
+.hold-ring.holding .hold-ring-svg circle { stroke-dashoffset: 0; opacity: 1; transition: stroke-dashoffset var(--hold-ms, 1s) linear, opacity .1s; }
+/* the ⏻ icon is tiny: a little more room for its fill, without moving anything */
+.conn-icon.hold { padding: 4px 5px; margin: -4px -2px; border-radius: 5px; }
+/* a confirmation is a small popover at the pointer (the right-click menu's card), it grows out of it */
+.dlg-back { position: fixed; inset: 0; z-index: 80; }
+.ctx-menu.dlg { z-index: 81; min-width: 0; max-width: min(440px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; gap: 6px;
+                animation: dlg-in .12s cubic-bezier(.2, .8, .3, 1); }
+/* its button is the menu's item, already picked (it has the focus: Enter takes it), so no focus ring round it */
+.ctx-menu.dlg .dlg-ok, .ctx-menu.dlg .dlg-ok:focus-visible { outline: none; background: var(--panel); color: var(--accent-text); }
+/* (of two, the one Enter takes is the picked one) */
+.ctx-menu.dlg:has(.dlg-ok ~ .dlg-ok) .dlg-ok:not(:focus, :hover) { background: transparent; color: inherit; }
+.dlg-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 13px; padding: 0 6px 4px; }
+.dlg-text:first-child { padding-top: 4px; }
+@keyframes dlg-in { from { opacity: 0; transform: scale(.85); } }
+@media (prefers-reduced-motion: reduce) { .ctx-menu.dlg { animation: none; } }
+/* a notice (dialog.js tell): a toast that stays a little longer and can hold a few lines */
+.toast.note { max-width: min(360px, calc(100vw - 16px)); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; padding: 6px 10px; pointer-events: auto; z-index: 82; }
+/* Another engine's permissions (engines.js): a dropdown for each of its groups. */
+.engine-access { display: contents; }
+.engine-access .dd-btn { max-width: 150px; }
+.engine-access .dd-btn .dd-mode { min-width: 0; }

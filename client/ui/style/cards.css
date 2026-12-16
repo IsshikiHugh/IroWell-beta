@@ -1,0 +1,104 @@
+/* The tool cards of a turn: the head and the body, a command and its output, a diff, and what asks you: approvals
+   and questions (AskUserQuestion's card). */
+
+/* ---------- tool cards ---------- */
+.tool { border: 1px solid var(--line2); border-radius: 10px; background: var(--card); font-size: 13px; box-shadow: 0 1px 2px var(--shadow); }
+.tool-head { display: flex; align-items: baseline; gap: 8px; padding: 7px 12px; cursor: pointer; min-width: 0; overflow: hidden; }
+.tool-status { width: 7px; height: 7px; border-radius: 50%; flex: none; align-self: center; background: var(--muted); }
+.tool.running .tool-status { background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+.tool.done .tool-status { background: var(--ok); } .tool.error .tool-status { background: var(--bad); }
+.tool.stopped .tool-status { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); } /* (no result: hollow, as a detached session's dot) */
+.tool.asking { border-color: color-mix(in srgb, var(--ask) 60%, var(--line)); }
+.tool.asking .tool-status { background: var(--ask); animation: none; }
+.tool-icon { flex: none; width: 1.3em; text-align: center; color: var(--muted); font-family: var(--mono); }
+.tool-name { font-weight: 600; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* (a long MCP name gives way first) */
+.tool-sum { font-family: var(--mono); font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-extra { margin-left: auto; flex: none; color: var(--muted); font-size: 12px; padding-left: 8px; }
+.tool-extra .plus { color: var(--add-fg); } .tool-extra .minus { color: var(--del-fg); }
+.tool-body, .tool-result { padding: 0 12px 10px; }
+.tool:not(.open) .tool-body, .tool:not(.open) .tool-result, .tool-body:empty, .tool-result:empty, .tool-approval:empty { display: none; }
+.tool-body > * + *, .tool-result > * + * { margin-top: 6px; }
+.tool pre { margin: 0; }
+/* (a command wraps: one you are asked to allow shows whole, not half of it past a scrollbar) */
+pre.cmd { background: var(--code); padding: 6px 10px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
+pre.cmd code { font-family: var(--mono); background: none; }
+pre.out { font: 12px/1.45 var(--mono); background: var(--code); padding: 6px 10px; border-radius: 8px; white-space: pre-wrap; word-break: break-word; }
+pre.out.err { color: var(--bad); }
+.clamp { max-height: 16.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+button.more { font-size: 12px; padding: 0 10px; margin-top: 4px; }
+.sub-prompt > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.children { display: flex; flex-direction: column; gap: 8px; border-left: 2px solid var(--line); padding-left: 10px; margin-top: 6px; }
+.children:empty { display: none; }
+.pg-item.doing .pg-text { font-weight: 600; }
+.pg-item.done .pg-text { color: var(--muted); text-decoration: line-through; }
+#feed .tool, #feed .children, #feed .steps, #feed .turn-body > * { min-width: 0; max-width: 100%; }
+
+/* ---------- diff ---------- */
+.diffwrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+table.diff { border-collapse: collapse; width: 100%; font: 12px/1.45 var(--mono); }
+table.diff td { padding: 0 8px; white-space: pre; vertical-align: top; }
+table.diff td.ln { color: var(--muted); text-align: right; user-select: none; width: 1%; padding: 0 4px; opacity: .7; }
+table.diff td.code { width: 100%; }
+table.diff tr.add { background: var(--add-bg); } table.diff tr.del { background: var(--del-bg); }
+table.diff tr.add .sign { color: var(--add-fg); } table.diff tr.del .sign { color: var(--del-fg); }
+table.diff .sign { display: inline-block; width: 1.2em; user-select: none; }
+table.diff tr.sep td { text-align: center; color: var(--muted); background: var(--code); }
+
+/* ---------- approvals and questions (AskUserQuestion shows as a card in the reply) ---------- */
+.approval { padding: 10px 12px; border-top: 1px solid var(--line); }
+.approval.settled { padding: 6px 12px; }
+.approval .ask { font-weight: 600; }
+.approval .btns { display: flex; gap: 8px; margin-top: 10px; }
+.approval .btns button { padding: 6px 16px; }
+.approval > .other { margin-top: 10px; }
+.approval .form-field { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 10px; }
+.tool:has(.q) { border-radius: 16px; background: var(--raise); box-shadow: 0 1px 2px var(--shadow); }
+/* A question card is a plain card: no status dot or icon, a neutral border, no divider, buttons on the right. */
+.tool:has(.q) .tool-status, .tool:has(.q) .tool-icon { display: none; }
+.tool.asking:has(.q) { border-color: var(--line2); }
+.approval:has(.q) { border-top: 0; padding-top: 2px; }
+.approval:has(.q) .btns { justify-content: flex-end; }
+.approval:has(.q) .btns button { background: transparent; }
+.approval:has(.q) .btns button.primary { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+.q + .q { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+/* Each question's header is its title; the question and the options stay regular weight. */
+.q .chip { display: block; font-size: 13px; font-weight: 700; letter-spacing: .02em; color: var(--accent-text); margin-bottom: 2px; }
+.q .qtext, .q .opt-label { font-weight: 400; }
+/* (a long path or URL in a question or an option breaks, inside its box) */
+.q, .approval .ask { overflow-wrap: anywhere; }
+.q .opt-text { min-width: 0; }
+.q .opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 10px; margin: 10px 0 8px; }
+.q .opt { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px;
+          background: var(--card); cursor: pointer; transition: border-color .12s, background-color .12s, box-shadow .12s; }
+.q .opt:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+/* Picked: the border keeps its width (the extra weight is an inset shadow), so the content never shifts. */
+.q .opt:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 .5px var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--card)); }
+.q .opt:has(input:disabled) { cursor: default; }
+.q .opt:has(input:disabled):not(:has(input:checked)) { opacity: .55; }
+.q .opt input { appearance: none; -webkit-appearance: none; flex: none; width: 16px; height: 16px; margin: 2px 0 0; padding: 0; outline: none;
+                border: 1.5px solid var(--muted); border-radius: 50%; background: transparent; display: grid; place-content: center; cursor: inherit; }
+.q .opt input[type=checkbox] { border-radius: 4px; }
+.q .opt input:checked { border-color: var(--accent); background: var(--accent); }
+.q .opt input[type=radio]:checked::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
+.q .opt input[type=checkbox]:checked::after { content: ""; width: 8px; height: 4px; margin-top: -2px; border: solid #fff; border-width: 0 0 2px 2px; transform: rotate(-45deg); }
+.q .opt:has(input:focus-visible) { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.q .opt:has(input:checked):has(input:focus-visible) { box-shadow: inset 0 0 0 .5px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.q .opt-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.q .desc { color: var(--muted); font-size: 12.5px; }
+.q .other, .approval > .other { display: block; width: 100%; padding: 10px 14px; border-radius: 12px;
+            line-height: 1.45; resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.q .other:not(:placeholder-shown), .approval > .other:not(:placeholder-shown) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--card)); }
+/* Answered: your own text stays, greyed and read-only; an unused box goes away. */
+.q .other:disabled { color: var(--muted); border-color: var(--line); background: var(--panel); cursor: default; }
+.q .other:disabled:placeholder-shown { display: none; }
+.approval.settled:has(.q) { padding-bottom: 12px; }
+/* An open question can't be folded; once answered, its head folds it to one line and back. */
+.tool:has(.q):not(.answered) .tool-head { cursor: default; }
+.tool.answered.folded .approval { display: none; }
+/* A request of a card in an earlier turn, answered at the end in a copy of that card (named by its subagent). */
+.tool.ask-copy:not(.answered) .tool-head { cursor: default; }
+.tool.ask-copy.answered.folded .tool-body, .tool.ask-copy .approval:empty { display: none; }
+.ask-from { flex: none; color: var(--muted); }
+.tool-head .ask-done { margin-left: auto; flex: none; padding-left: 8px; font-size: 12px; color: var(--ok); }
+.tool-head .ask-done.skipped { color: var(--warn); }
+.tool:has(.approval.unanswered) .tool-result { display: none; } /* ("The user denied this action.": the head's ✗ says it) */

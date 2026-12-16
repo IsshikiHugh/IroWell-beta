@@ -1,0 +1,52 @@
+/* The header over the conversation: the session's name (renamed in place), its worktree's pill, the line under it
+   (where it runs, its totals, its id), and the rail's button for a narrow window. */
+
+/* ---------- header: the session's name, where it runs, its id ---------- */
+header { position: relative; z-index: 5; padding: 18px var(--gut) 12px; display: flex; gap: 16px; align-items: flex-end; background: var(--bg); }
+/* A translucent gradient under the header: the conversation slides in from under it instead of being cut off. */
+header::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: var(--fade); pointer-events: none;
+                background: linear-gradient(color-mix(in srgb, var(--bg) 95%, transparent), transparent); box-shadow: inset 0 1px 0 var(--shadow); }
+.head-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+header .titlewrap { position: relative; display: block; min-width: 0; align-self: flex-start; max-width: 100%; }
+header .title { display: block; font-family: var(--serif); font-size: 26px; font-weight: 500; letter-spacing: -.01em; line-height: 1.25;
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none; caret-color: var(--accent);
+                transition: letter-spacing .35s ease, color .35s ease; }
+/* Renaming in place: on hover the name spreads a little and warms, an accent line starts under it;
+   while editing the line runs the full width. */
+header .titlewrap.renamable .title { cursor: text; }
+header .titlewrap.renamable:hover .title { letter-spacing: .035em; color: color-mix(in srgb, var(--fg) 65%, var(--accent)); }
+/* (with the worktree's pill beside it, the spreading name pushed the pill along: the colour alone then) */
+.head-title:has(.head-work:not([hidden])) .titlewrap.renamable:hover .title { letter-spacing: -.01em; }
+header .titlewrap.renamable .title:focus { letter-spacing: .01em; color: var(--fg); text-overflow: clip; }
+header .uline { position: absolute; left: 0; bottom: -1px; height: 2px; width: 100%; background: var(--accent); border-radius: 2px; pointer-events: none;
+                transform: scaleX(0); transform-origin: left; opacity: .5; transition: transform .32s cubic-bezier(.2,.7,.2,1), opacity .3s; }
+header .titlewrap.renamable:hover .uline { transform: scaleX(.45); opacity: .4; }
+header .titlewrap.renamable .title:focus ~ .uline { transform: scaleX(1); opacity: 1; }
+.head-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.head-title .titlewrap { flex: 0 1 auto; }
+/* (its pill: .sk-tag) */
+header .head-work { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 45%; font-family: var(--mono); font-size: 12px; padding: 1px 8px; }
+header .head-work[hidden] { display: none; }
+header .head-work svg { flex: none; }
+header .head-work span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+header .head-work .wt { color: var(--fg); }
+.head-sub { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px; color: var(--muted); min-width: 0; }
+.head-sub[hidden], .head-sub [hidden] { display: none; }
+.head-sub .sb-item { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* The separator sits outside the id's box, so the hover background covers only the id. */
+.head-sub > :not([hidden]) ~ .sb-sid { margin-left: calc(1ch + 4px); }
+.head-sub > :not([hidden]) ~ .sb-sid::before { content: "·"; position: absolute; right: 100%; margin-right: 4px; color: var(--faint); }
+/* the session's running totals, at the end of the line under the title */
+.head-sub .sb-stat { flex: none; }
+.head-sub .sb-stat:not([hidden])::before { content: "·"; margin-right: 8px; color: var(--faint); }
+.head-sub #sb-dir { flex: 0 1 auto; direction: rtl; text-align: left; } /* (its ellipsis at the start; the <bdi> keeps the path's own order) */
+
+/* The rail's button (a narrow window: see #rail), a bare icon like the status line's controls, in the header's top-right corner. */
+#railBtn { position: absolute; right: 6px; top: 14px; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
+           padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+#railBtn:hover, #railBtn[aria-expanded="true"] { color: var(--fg); background: var(--panel); }
+.sb-sid { position: relative; display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12px; cursor: pointer; border-radius: 6px; padding: 1px 4px; margin-left: -4px; white-space: nowrap; flex: none; }
+.sb-sid:hover { color: var(--fg); background: var(--panel); }
+.sid-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+.sid-copy { display: inline-flex; opacity: .7; }
+.empty { margin: auto; color: var(--muted); text-align: center; }

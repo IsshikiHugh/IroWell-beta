@@ -1,0 +1,148 @@
+/* The rail right of the conversation, a drawer in a narrow window: its tabs (Anchors, Tasks, btw, Todo) and their
+   lists, the progress list docked at its foot, the btw window. Between the anchors and the tasks, a file's dialog
+   (resources.js). */
+
+/* ---------- right rail: Anchors / Tasks / btw / Todo, and the progress list at its foot ---------- */
+#rail { width: 280px; flex: none; overflow-y: auto; border-left: 1px solid var(--line); padding: 0 14px 14px; font-size: 13px; display: flex; flex-direction: column; background: var(--bg); }
+/* A narrow window (up to 1100px) gives the conversation the room: the rail goes, and the button in the header opens it
+   over the page, from the right, as a drawer. (Here, after #rail's own display: before it, it lost to it, and the rail
+   never went.) */
+#railBtn { display: none; }
+@media (max-width: 1100px) {
+  #rail, #railResize { display: none; }
+  #railBtn { display: inline-flex; }
+  body.rail-open #rail { display: flex; position: fixed; top: 0; right: 0; bottom: 0; width: min(300px, 85vw) !important; z-index: 20;
+                         box-shadow: -12px 0 32px rgba(40, 30, 20, .18); }
+}
+.rail-pane .side-empty { text-align: left; padding: 4px 2px; }
+/* Tabs in a pill, the one showing raised: the rail's (Anchors / Tasks / btw) and Daily peek's Week / Month (.seg). */
+#railtabs, .seg { display: flex; gap: 0; padding: 3px; border-radius: 999px; background: var(--panel); box-shadow: 0 2px 8px rgba(0, 0, 0, .08), 0 1px 2px rgba(0, 0, 0, .05); }
+#railtabs { margin: 18px 0 14px; position: sticky; top: 18px; z-index: 1; }
+/* (the strip above it, stuck: what scrolled up showed through there) */
+#railtabs::before { content: ""; position: absolute; left: -14px; right: -14px; bottom: 100%; height: 18px; background: var(--bg); }
+/* A tab's width comes from its label alone: a badge (Tasks: what runs besides main) sits on its corner and never resizes it. */
+#railtabs button, .seg button { position: relative; flex: 1 1 auto; min-width: 0; font-size: 12px; padding: 5px 7px; border: 0; background: none; color: var(--muted); border-radius: 999px;
+                   display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
+#railtabs button:hover, .seg button:hover { color: var(--fg); }
+#railtabs button.active, .seg button.active { background: var(--card); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
+.tab-count { position: absolute; top: -3px; right: 0; font-size: 9px; line-height: 13px; min-width: 13px; padding: 0 3px; border-radius: 999px;
+             background: var(--bar); color: var(--muted); font-weight: 600; text-align: center; pointer-events: none; }
+.tab-count[hidden], .rail-pane[hidden] { display: none; }
+#railResize { width: 6px; margin-right: -6px; flex: none; cursor: col-resize; position: relative; z-index: 2; touch-action: none; }
+#railResize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background .15s; }
+#railResize:hover::after, body.resizing #railResize::after { background: var(--q-border); }
+body.resizing { cursor: col-resize; user-select: none; }
+/* anchors */
+#outline { display: flex; flex-direction: column; gap: 2px; }
+#outline:empty::after { content: "—"; padding: 0 10px; color: var(--muted); }
+.ol-item { padding: 7px 10px; color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 8px; }
+.ol-item:hover { color: var(--fg); }
+.ol-item.active { color: var(--fg); background: var(--panel); }
+/* a file opened from the conversation, in its dialog (ui/resources.js): how far along it is, then the file */
+.res-wait { display: flex; flex-direction: column; gap: 8px; }
+.res-bar { height: 3px; background: var(--code); border-radius: 999px; }
+.res-bar .uc-fill { border-radius: 0; background: var(--accent); transition: width .2s; }
+.res-bar.converting .uc-fill { background: var(--src-agent); }
+/* an image or a video (and an attached image) opens in a dialog of 90% of the page, the file filling what is left of it */
+.modal.media-modal { width: 90vw; height: 90vh; max-width: 100%; }
+.media-modal .modal-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.media-modal .diagram-block { flex: 1; min-height: 0; }
+.media-modal .diagram-block.expanded .diagram { height: 100%; }
+.res-media { display: block; max-width: 100%; margin: 0 auto; border-radius: 8px; }
+video.res-media { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+/* an image, in the frame the diagrams have, without its card: the image lies on the dialog itself */
+.res-image .diagram { border: 0; border-radius: 0; background: none; padding: 0; }
+.res-image .res-media { width: 100%; height: 100%; max-height: none; object-fit: scale-down; border-radius: 0; }
+.res-image .res-media.pixels { image-rendering: pixelated; }
+/* a video's frame bar: ‹ frame / last › */
+.res-frames { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 10px; font: 12px var(--mono); color: var(--muted); }
+.res-frame { padding: 3px 6px; text-align: center; font: inherit; color: var(--fg); }
+.res-frame-of { margin-right: 4px; white-space: nowrap; }
+/* tasks */
+#runlist { display: flex; flex-direction: column; gap: 8px; }
+.run-item { padding: 10px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line2); }
+.run-top { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.run-kind { flex: none; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; padding: 1px 6px; border-radius: 4px;
+            background: var(--panel); color: var(--muted); }
+.run-kind.k-main, .run-kind.k-process { background: color-mix(in srgb, var(--st-busy) 16%, var(--card)); color: #2f6f47; }
+.run-item.main-idle .run-kind.k-main { background: color-mix(in srgb, var(--st-idle) 18%, var(--card)); color: #8a6a12; }
+.run-item.main-detached .run-kind.k-main { background: var(--panel); color: var(--muted); }
+.run-kind.k-subagent { background: color-mix(in srgb, var(--src-agent) 16%, var(--card)); color: #5b45a0; }
+/* (two lines before it is cut: one held about fourteen characters beside its Stop) */
+.run-title { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-size: 13px; }
+.run-title.mono { font-family: var(--mono); font-size: 12.5px; }
+.run-item.run-done { background: transparent; border-style: dashed; opacity: .7; }
+.run-item.run-done .run-kind { background: var(--panel); color: var(--muted); }
+.run-stop { flex: none; font-size: 11px; padding: 1px 8px; color: var(--muted); background: none; }
+.run-stop:hover { color: var(--bad); border-color: var(--bad); }
+.run-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+/* btw: entries only; the conversation opens in its own window */
+#btwlist { display: flex; flex-direction: column; gap: 8px; }
+.btw-item { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line2);
+            box-shadow: 0 1px 3px var(--shadow); cursor: pointer; min-width: 0; }
+.btw-item:hover, .btw-item.active { border-color: color-mix(in srgb, var(--accent) 40%, var(--line2)); }
+.bi-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.btw-item .t { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bi-sum { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bi-sum:empty { display: none; }
+.btw-item .m { font-size: 11.5px; color: var(--faint); }
+.btw-tag { flex: none; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; padding: 1px 6px; border-radius: 4px; background: var(--accent); color: #fff; }
+/* progress list (ui/progress.js): docked at the rail's foot whichever tab is open, over what scrolls under it; at
+   most half the rail's height (its items then scroll). Folded, the body closes downwards and the bar stays.
+   (The negative margins and `bottom` take it over the rail's padding, to its edges.) */
+#progress { position: sticky; bottom: -14px; z-index: 1; flex: none; display: flex; flex-direction: column; max-height: 50vh;
+            margin: auto -14px -14px; padding: 0 8px; background: var(--bg); border-top: 1px solid var(--line); }
+#progress[hidden] { display: none; }
+.pg-bar { flex: none; display: flex; align-items: center; width: 100%; padding: 10px 8px; border: 0; border-radius: 0; background: none; font-size: 12px; color: var(--muted); text-align: left; }
+.pg-bar:hover { color: var(--fg); }
+.pg-title { flex: 1; font-weight: 600; }
+.pg-count { font-variant-numeric: tabular-nums; }
+.pg-fold { display: grid; grid-template-rows: 1fr; min-height: 0; transition: grid-template-rows .18s ease; }
+#progress.folded .pg-fold { grid-template-rows: 0fr; }
+@media (prefers-reduced-motion: reduce) { .pg-fold { transition: none; } }
+.pg-body { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.pg-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+.pg-item { display: flex; align-items: center; gap: 2px; padding: 3px 2px 3px 6px; border-radius: 8px; }
+.pg-item:hover { background: var(--panel); }
+/* (the Plugins page's list is dragged the same way) */
+.pg-item.dragging, .sk-item.dragging { opacity: .45; }
+.pg-item.drop-above, .sk-item.drop-above { box-shadow: inset 0 2px 0 var(--accent); }
+.pg-item.drop-below, .sk-item.drop-below { box-shadow: inset 0 -2px 0 var(--accent); }
+/* an item's box: the page's own (input.box), a little larger */
+input.box.pg-state { width: 16px; height: 16px; margin-right: 8px; }
+input.box.pg-state:checked::after { left: 4.5px; top: 1px; width: 4px; height: 8.5px; }
+.pg-text { flex: 1; min-width: 0; overflow-wrap: anywhere; border-radius: 4px; cursor: text; }
+/* an item being reworded is a text field like the others: the accent on its edge, never the browser's ring */
+.pg-text[contenteditable]:focus { outline: none; background: var(--card); box-shadow: 0 0 0 3px var(--card), 0 0 0 4px var(--accent); font-weight: inherit; color: var(--fg); text-decoration: none; }
+/* a row's ✕ that shows on hover: progress items, picker rows */
+.pg-x, .pr-x { flex: none; align-self: center; opacity: 0; font-size: 11px; padding: 0 4px; border: 0; background: none; color: var(--faint); }
+.pg-x { font-size: 15px; padding: 3px 7px; }
+.pg-x:hover, .pr-x:hover { color: var(--bad); }
+.pg-item:hover .pg-x, .pg-x:focus-visible, .picker-row:hover .pr-x, .pr-x:focus-visible { opacity: 1; }
+.pg-foot { flex: none; display: flex; align-items: center; gap: 4px; margin: 8px 6px 14px; }
+.pg-add { flex: 1; min-width: 0; font-size: 13px; }
+.pg-add:disabled { opacity: .5; }
+/* the Todo tab (ui/todo.js): the same items and field as the progress list, in the tab's page */
+#todo .pg-foot { margin: 8px 0 0; }
+.pg-end { flex: none; padding: 2px 8px; border: 0; border-radius: 6px; background: none; font-size: 12px; color: var(--muted); }
+.pg-end:hover { color: var(--fg); }
+/* the btw window floats over the conversation, next to the rail; the session keeps running underneath */
+/* (under the menus, 30, and the dialogs, 50: it floats over the session, not over what is opened above it) */
+.btw { position: fixed; top: 72px; right: 300px; width: min(460px, calc(100vw - 40px)); height: min(720px, calc(100vh - 150px)); z-index: 25;
+       display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line2); border-radius: 16px; overflow: hidden;
+       box-shadow: 0 24px 60px rgba(40, 30, 20, .18), 0 2px 6px var(--shadow); }
+@media (max-width: 1100px) { .btw { right: 20px; } }
+.btw-head { display: flex; gap: 10px; align-items: center; padding: 12px 14px 12px 16px; border-bottom: 1px solid var(--line); background: var(--raise);
+            cursor: grab; touch-action: none; user-select: none; }
+body.moving, body.moving .btw-head { cursor: grabbing; user-select: none; }
+.btw-q { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btw-head button { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: var(--panel); color: var(--muted); }
+.btw-body { flex: 1; min-height: 0; padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.btw-user { padding: 10px 12px; border-radius: 10px; background: var(--raise); border: 1px solid var(--line2); font-family: var(--serif); font-size: 15.5px; line-height: 1.55; white-space: pre-wrap; }
+.btw-answer { font-family: var(--serif) !important; font-size: 15.5px !important; line-height: 1.65 !important; padding: 0 4px; }
+.btw-answer.live { opacity: .85; }
+.btw-foot { padding: 10px 14px 14px; border-top: 1px solid var(--line); }
+.btw-pill { display: flex; align-items: flex-end; gap: 8px; padding: 5px 5px 5px 16px; border-radius: 22px; background: var(--raise); border: 1px solid var(--line2); }
+.btw-pill:focus-within { border-color: color-mix(in srgb, var(--accent) 50%, var(--line2)); }
+.btw-input { display: block; flex: 1; min-width: 0; resize: none; border: 0; border-radius: 0; padding: 6px 0; background: transparent; font-size: 13.5px; max-height: 8lh; overflow-y: auto; }
+.btw-send { flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; }

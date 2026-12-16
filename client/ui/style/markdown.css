@@ -1,0 +1,109 @@
+/* Claude's replies as Markdown (render.js): the serif text, tables, a reply's parts (log, question, reply) and
+   their marks, maths, code blocks and their colours, mermaid diagrams (diagram.js). */
+
+/* ---------- markdown: Claude's replies read as serif text ---------- */
+.md { word-wrap: break-word; overflow-wrap: anywhere; }
+.md.assistant { font-family: var(--serif); font-size: 16.5px; line-height: 1.65; }
+.md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md .table-wrap, .md .codeblock, .md .math-block { margin: 0 0 12px; }
+.md h1, .md h2, .md h3, .md h4 { margin: 18px 0 8px; line-height: 1.3; font-family: var(--serif); font-weight: 500; }
+.md h1 { font-size: 1.45em; } .md h2 { font-size: 1.25em; } .md h3 { font-size: 1.1em; } .md h4 { font-size: 1em; }
+.md ul, .md ol { padding-left: 22px; }
+.md li + li { margin-top: 3px; }
+.md li > p { margin: 0; }
+.md input[type=checkbox] { margin: 0 6px 0 -18px; vertical-align: middle; }
+.md blockquote { border-left: 3px solid var(--line); margin-left: 0; padding: 0 0 0 12px; color: var(--muted); }
+.md code { font-family: var(--mono); font-size: .8em; background: var(--code); padding: 1px 5px; border-radius: 4px; }
+.md pre code { background: none; padding: 0; font-size: 12.5px; }
+.md table { border-collapse: collapse; display: block; overflow-x: auto; font-family: var(--sans); font-size: 13.5px; }
+/* A table keeps its own width and starts at the text's left edge (the auto margin takes spare room).
+   In a reply, the wrapper reaches back over .turn-body's 34px indent to span the whole column: a wider table
+   first grows left into the indent (the ::before spacer shrinks), then spreads into both gutters equally
+   (justify-content: center once it overflows), centred on the column, which is centred in what you see.
+   It stops 20px from #content's edges (less half a scrollbar on each side); wider still, it scrolls. */
+.table-wrap { display: flex; justify-content: center; }
+.table-wrap > table { flex: none; max-width: 100%; margin-right: auto; }
+.turn-body > .md.assistant .table-wrap { margin-left: -34px; }
+.turn-body > .md.assistant .table-wrap::before { content: ""; flex: 0 1 34px; }
+.turn-body > .md.assistant .table-wrap > table { max-width: max(100% - 34px, 100cqw - 40px); }
+.md th, .md td { border-bottom: 1px solid var(--line); padding: 6px 12px; text-align: left; overflow-wrap: normal; } /* cells break between words, not letters */
+.md th { border-bottom-color: var(--line3); font-weight: 600; }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
+.md img { max-width: 100%; }
+/* A reply's parts by what they are for (render.js roleParts): a log reads small and grey, a question for the
+   user stands out in the session's colour, a reply reads like the text around it. */
+.md .md-role { margin: 0 0 12px; }
+.md-role-body > :last-child { margin-bottom: 0; }
+.md-log { font-family: var(--sans); font-size: min(13.5px, 1em); line-height: 1.55; color: var(--muted); }
+.md-log h1, .md-log h2, .md-log h3, .md-log h4 { font-family: inherit; }
+.md-ask { padding: 10px 14px; border-radius: 8px; background: var(--q-bg); }
+.turn-body > .md.assistant .md-ask .table-wrap { margin-left: 0; } /* a table stays inside the box */
+.turn-body > .md.assistant .md-ask .table-wrap::before { content: none; }
+.turn-body > .md.assistant .md-ask .table-wrap > table { max-width: 100%; }
+/* In a reply each part has a mark in the indent to its left, to find it at a glance: ! a reply, ? a question
+   (its number instead when it has one, :::ask[n]), a dot a log. A log shows its first line until its dot is clicked (app.js); .more: it has more than that
+   (render.js). The dot is filled while there is more to open, a ring once open or when there is nothing more. */
+.turn-body > .md > .md-role { position: relative; }
+.turn-body > .md > .md-role::before { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box;
+                                      border-radius: 50%; font: 600 12px/1 var(--sans); }
+.md-log-dot { display: none; }
+.turn-body > .md > .md-log > .md-log-dot { display: block; position: absolute; left: -20px; top: 6px; width: 9px; height: 9px; padding: 0; box-sizing: border-box;
+                                           border: 1.5px solid var(--faint); border-radius: 50%; background: none; cursor: default; }
+.turn-body > .md > .md-log > .md-log-dot::after { content: ""; position: absolute; inset: -6px; } /* a larger place to click */
+.turn-body > .md > .md-log.more:not(.open) > .md-log-dot { background: var(--faint); }
+.turn-body > .md > .md-log.more > .md-log-dot, .turn-body > .md > .md-log.open > .md-log-dot { cursor: pointer; }
+.turn-body > .md > .md-log.more > .md-log-dot:hover, .turn-body > .md > .md-log.open > .md-log-dot:hover { border-color: var(--muted); }
+.turn-body > .md > .md-log.more:not(.open) > .md-log-dot:hover { background: var(--muted); }
+.turn-body > .md > .md-reply::before { content: "!"; left: -27px; top: 4px; width: 20px; height: 20px; background: color-mix(in srgb, var(--accent) 20%, var(--bg)); color: var(--accent); }
+.turn-body > .md > .md-ask::before { content: "?"; left: -27px; top: 14px; width: 20px; height: 20px; background: var(--accent); color: #fff; }
+.turn-body > .md > .md-ask[data-n]::before { content: attr(data-n); }
+.turn-body > .md > .md-log:not(.open) > .md-role-body { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+
+.math-block { overflow-x: auto; overflow-y: hidden; }
+.katex { font-size: 1.08em; }
+.tool .md, .btw .md { font-family: var(--sans); font-size: 13.5px; line-height: 1.55; }
+
+/* code blocks: soft dark with a header strip (file, language, copy) */
+.codeblock { border-radius: 14px; overflow: hidden; background: var(--code-bg); box-shadow: 0 4px 14px var(--shadow); font-family: var(--sans); }
+.codehead { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 14px; font-size: 11.5px; color: var(--code-dim); border-bottom: 1px solid var(--code-line); }
+.code-file { font-family: var(--mono); color: #cfc8bc; }
+.code-lang { color: #7d766b; flex: 1; }
+/* Copy, and Diagram on a diagram's source */
+.codehead .copy, .codehead .diagram-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 2px 8px; border: 0; border-radius: 6px; background: none; color: var(--code-dim); }
+.codehead .copy:hover, .codehead .diagram-toggle:hover { color: var(--code-fg); background: rgba(255, 255, 255, .06); }
+.codeblock pre { margin: 0; padding: 14px 18px 16px; overflow-x: auto; }
+/* A mermaid diagram (render.js, diagram.js), as on GitHub: a frame to drag and zoom in, with buttons on
+   hover; the source shows as a code block instead. */
+.md .diagram-block { margin: 0 0 12px; }
+.md .diagram-source { margin: 0; }
+.diagram { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--card); padding: 16px;
+           cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; color: var(--faint); font-size: 12px; text-align: center; }
+.diagram.dragging { cursor: grabbing; }
+.diagram-view { transform-origin: 0 0; }
+.diagram-view svg { display: block; height: auto; margin: 0 auto; }
+.diagram-tools { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; }
+.diagram-pad { position: absolute; right: 8px; bottom: 8px; display: grid; grid-template-columns: repeat(3, 28px); gap: 4px; }
+.diagram-tools, .diagram-pad { opacity: 0; transition: opacity .15s; }
+.diagram:hover .diagram-tools, .diagram:hover .diagram-pad, .diagram:focus-within .diagram-tools, .diagram:focus-within .diagram-pad { opacity: 1; }
+.diagram button { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+                  border: 1px solid var(--line); border-radius: 6px; background: var(--raise); color: var(--muted); font-size: 13px; }
+.diagram button:hover { color: var(--fg); background: var(--panel); }
+.diagram button[data-done] svg { display: none; }
+.diagram button[data-done]::after { content: attr(data-done); }
+.diagram-source, .diagram-block.show-source .diagram, .diagram-block.failed .diagram, .diagram-block.failed .diagram-toggle { display: none; }
+.diagram-block.show-source .diagram-source, .diagram-block.failed .diagram-source { display: block; }
+.modal.diagram-modal { width: min(1600px, 100%); }
+.diagram-block.expanded .diagram { height: calc(100vh - 150px); display: flex; align-items: center; }
+.diagram-block.expanded .diagram-view { width: 100%; height: 100%; }
+/* the larger view fits the diagram to the dialog (mermaid caps its width at its own size) */
+.diagram-block.expanded .diagram-view svg { width: 100%; height: 100%; max-width: none !important; }
+.diagram-block.expanded [data-act="expand"] { display: none; }
+.codeblock .hljs { background: none; color: var(--code-fg); font-family: var(--mono); font-size: 13px; line-height: 1.7; }
+.codeblock .hljs-keyword, .codeblock .hljs-selector-tag, .codeblock .hljs-built_in, .codeblock .hljs-meta .hljs-keyword { color: #e89a76; }
+.codeblock .hljs-title, .codeblock .hljs-title.function_, .codeblock .hljs-title.class_, .codeblock .hljs-attr, .codeblock .hljs-property { color: #9cc3e6; }
+.codeblock .hljs-string, .codeblock .hljs-regexp, .codeblock .hljs-template-tag { color: #d9c089; }
+.codeblock .hljs-number, .codeblock .hljs-literal, .codeblock .hljs-symbol, .codeblock .hljs-bullet { color: #c6d08a; }
+.codeblock .hljs-comment, .codeblock .hljs-quote { color: #8a8378; font-style: italic; }
+.codeblock .hljs-type, .codeblock .hljs-params, .codeblock .hljs-variable { color: #e6e0d6; }
+.codeblock .hljs-meta, .codeblock .hljs-doctag, .codeblock .hljs-section, .codeblock .hljs-name, .codeblock .hljs-tag { color: #c9a7e0; }
+.codeblock .hljs-addition { color: #8fd1a2; } .codeblock .hljs-deletion { color: #f0a39b; }

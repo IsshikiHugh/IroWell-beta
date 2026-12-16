@@ -1,0 +1,275 @@
+/* The sidebar, top to foot: the logo and the connection line, the folders and their sessions with their state dots,
+   the plugins' widgets, the usage card, Settings. With what opens from it: an engine's sign-in steps, the Ports and
+   Left running dialogs, the server picker, the Settings panel. Last, the usage card's meters (.uc-*), which the
+   Usage Analysis page, Reconnect's steps, a file's progress and the /usage panel use too. */
+
+/* ---------- sidebar ---------- */
+.brand { display: flex; flex-direction: column; gap: 4px; padding: 16px 16px 8px 18px; }
+/* the logo and the name: a click on either turns the logo (app.js), so neither is text to select, and the box
+   ends with the name (the empty width after it is no place to click) */
+.brand-name { font-family: var(--serif); font-size: 22px; font-weight: 500; letter-spacing: -.01em; display: flex; align-items: baseline; gap: 8px; user-select: none; -webkit-user-select: none; align-self: flex-start; }
+/* The logo before the name, in the sidebar's accent (ui/logo-motion.js, which turns it; set up by app.js). Moved down
+   so its drawn centre is level with the middle of the name's capitals (measured: cap top to baseline). While it
+   turns its points reach past its box, so nothing clips it. */
+.brand-logo { flex: none; width: 22px; height: 22px; color: var(--accent); position: relative; top: 3.375px; }
+.brand-logo svg, .usage-wait svg { display: block; width: 100%; height: 100%; overflow: visible; }
+#conn { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* The connection line never wraps: the server's name gives way (an ellipsis), the buttons keep their place at the right. */
+.conn-line { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+/* The server: the dot and its name, a button like Model and Effort in the status line (.dd-btn), lit on hover
+   in the sidebar's hover colour. It reaches to the first button after it: all of that is the place to click. */
+.conn-server { display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px; flex: 1 1 0; min-width: 0; text-align: left; }
+.conn-server .dot { margin-right: 0; }
+.dd-btn.conn-server { max-width: none; margin-left: -4px; padding: 2px 6px 2px 4px; cursor: pointer; }
+#conn .dd-btn.conn-server:hover { background: var(--bar); } /* (.dd-btn's own hover is the sidebar's colour) */
+.conn-err { color: var(--bad); font-size: 11.5px; word-break: break-word; }
+.conn-update { order: 3; padding: 5px 10px; font-size: 12px; border-color: var(--accent); color: var(--accent); background: var(--card); }
+.conn-update:disabled { opacity: .6; }
+/* Reconnect under way: one bar per step (the usage meters' bar), the current one breathing. */
+.conn-progress { order: 3; font-size: 11.5px; }
+.conn-steps { display: flex; gap: 3px; } .conn-steps .uc-bar { flex: 1; }
+.conn-steps .uc-fill, #usageSync .uc-fill { background: var(--accent); } .conn-steps .uc-fill.now { animation: pulse 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .conn-steps .uc-fill.now { animation: none; opacity: .6; } }
+.conn-login { order: 4; padding: 8px 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--card); font-size: 12px; line-height: 1.45; color: var(--fg); }
+.conn-login b { color: var(--bad); font-weight: 600; }
+.conn-login code { display: block; margin-top: 6px; padding: 4px 6px; border-radius: 4px; background: var(--panel); font-size: 11px; word-break: break-all; cursor: copy; }
+.conn-login #loginBtn { display: block; margin: 6px 0 8px; padding: 4px 14px; font-size: 12px; }
+.conn-login .muted { display: block; }
+/* the sign-in steps of an engine's account (account.js) */
+.login-steps { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--line); }
+.login-open { display: inline-block; padding: 7px 14px; border-radius: 8px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 600; }
+.login-open:hover { filter: brightness(1.08); }
+.login-row { display: flex; gap: 8px; align-self: stretch; }
+.login-code { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13px; padding: 7px 10px; }
+.login-err { color: var(--bad); white-space: pre-wrap; }
+.login-err:empty { display: none; }
+.login-method { align-items: baseline; }
+.login-code-shown { margin: 0; font-family: var(--mono); font-size: 15px; letter-spacing: 1px; }
+.conn-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.conn-icon { flex: none; padding: 4px 4px; margin: -4px -1px; border: 0; background: none; color: var(--muted); font-size: 13px; line-height: 1; cursor: pointer; }
+.conn-icon:hover { color: var(--fg); }
+.conn-stop:hover { color: var(--bad); }
+.conn-ports { display: inline-flex; align-items: center; gap: 2px; }
+.conn-ports[hidden] { display: none; } /* (Left running hides itself with nothing left: inline-flex above would keep a "0" on show) */
+.conn-count { font-size: 10.5px; font-variant-numeric: tabular-nums; }
+/* the Ports dialog (ui/ports.js) */
+.modal:has(.modal-body.ports) { width: min(600px, 100%); }
+.modal-body.ports { display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; }
+.modal-body.ports > * { flex: none; } /* in a short window only the list gives way (it scrolls) */
+.modal-body.ports > .pt-list { flex: 0 1 auto; min-height: 64px; }
+/* the lines under the boxes take room only while they say something */
+.pt-probe:empty, .pt-msg:empty { display: none; }
+.pt-note { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.pt-list { border: 1px solid var(--line); border-radius: 8px; padding: 3px; background: var(--card); max-height: 50vh; overflow-y: auto; }
+.pt-row { display: flex; align-items: center; gap: 10px; padding: 5px 10px; font-family: var(--mono); font-size: 13px; }
+.pt-row + .pt-row { border-top: 1px solid var(--line2); }
+.pt-to { color: var(--muted); white-space: nowrap; }
+.pt-end { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+/* a port's dot (the sidebar's .dot): filled when something has the port, hollow when it is free, grey while unknown */
+.pt-dot { margin-right: 0; }
+.pt-to .pt-dot { margin: 0 6px 1px 2px; vertical-align: middle; }
+.pt-dot.on { background: var(--st-idle); } /* busy: the sidebar's yellow */
+.pt-dot.off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.pt-dot.unknown { background: var(--line3); }
+.pt-probe { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+.pt-by .pt-bad { color: var(--bad); }
+.pt-by { flex: 1; min-width: 0; text-align: right; font-family: var(--sans); font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pt-by.pt-bad { color: var(--bad); white-space: normal; word-break: break-word; }
+.pt-x { font-family: var(--sans); align-self: center; }
+.pt-empty { padding: 8px 10px; color: var(--muted); font-size: 13px; }
+/* the Left running dialog (ui/leftrunning.js): the Ports dialog's list, a heading per session */
+.lr-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 7px 10px 3px; font-size: 13px; }
+.lr-row + .lr-head { border-top: 1px solid var(--line); margin-top: 3px; }
+.lr-title { flex: none; max-width: 60%; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lr-where { flex: 1; min-width: 0; color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lr-cmd { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lr-row .pt-by { flex: 0 1 auto; }
+.pt-add { display: flex; align-items: center; gap: 8px; }
+.pt-input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13.5px; padding: 8px 10px; }
+.pt-input.pt-want { flex: none; width: 124px; }
+.pt-at { font-family: var(--mono); font-size: 13px; color: var(--muted); white-space: nowrap; margin-right: -4px; }
+.pt-add button { padding: 3px 16px; }
+.pt-msg { font-size: 12px; color: var(--bad); word-break: break-word; }
+
+/* ---------- server picker ---------- */
+.picker-back { position: fixed; inset: 0; background: var(--bg); display: flex; align-items: flex-start; justify-content: center; z-index: 60; padding: 12vh 24px 24px; overflow: auto; }
+.picker-back:not([data-required="1"]) { background: rgba(30, 25, 20, .35); }
+.picker { position: relative; width: min(560px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 28px 28px 18px; box-shadow: 0 12px 40px var(--shadow); }
+.picker-close { position: absolute; top: 14px; right: 14px; border: 0; background: none; color: var(--muted); }
+.picker-brand { font-family: var(--serif); font-size: 26px; font-weight: 500; letter-spacing: -.01em; }
+.picker-title { margin: 14px 0 4px; font-size: 16px; font-weight: 600; }
+.picker-sub { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+.picker-filter { width: 100%; margin-bottom: 8px; }
+.picker-list { display: flex; flex-direction: column; gap: 2px; max-height: 50vh; overflow: auto; }
+.picker-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 10px; cursor: pointer; }
+.picker-row.on { background: var(--q-bg); }
+.picker-row.local { border-bottom: 1px solid var(--line2); border-radius: 10px 10px 0 0; margin-bottom: 4px; }
+.pr-icon { width: 26px; height: 26px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 8px; background: var(--code); color: var(--muted); font: 12px var(--mono); }
+.pr-text { flex: 1; min-width: 0; }
+.pr-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-sub { color: var(--muted); font-size: 12px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-side { color: var(--faint); font-size: 12px; flex: none; }
+.pr-side.current { color: var(--ok); }
+.picker-empty { color: var(--muted); padding: 8px 10px; }
+.picker-err { color: var(--bad); font-size: 12.5px; margin-top: 6px; }
+.picker-err:empty { display: none; }
+.picker-hint { color: var(--faint); font-size: 11.5px; margin-top: 10px; }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--muted); flex: none; }
+.dot.up { background: var(--ok); } .dot.down { background: var(--bad); }
+.side-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px 6px 18px; font-size: 12px; color: var(--muted); }
+.side-icon { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border: 1px solid var(--line); background: var(--bg);
+             color: var(--fg); font-size: 12px; }
+.side-icon:hover { border-color: var(--faint); }
+/* A forwarded session (forward mode): its conversation dimmed, read only, the logo turning over it; what waits on
+   the user is answered on Slack, not here. */
+.fwd-back { display: none; }
+body.fwd-open .fwd-back { display: grid; place-items: center; position: absolute; inset: 0; z-index: 6; background: rgba(30, 25, 20, .35); color: var(--accent); pointer-events: none; }
+.fwd-back svg { display: block; width: 120px; height: 120px; overflow: visible; opacity: .5; }
+body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-events: none; }
+#list { flex: 1; overflow-y: auto; min-height: 0; }
+/* A translucent gradient at the list's foot (as above the composer): the sessions dissolve into the cards below
+   instead of being cut off. It sticks to the bottom while there is more to scroll; at the end it sits after the last row. */
+#list::after { content: ""; display: block; position: sticky; bottom: 0; z-index: 1; height: 32px; pointer-events: none;
+               background: linear-gradient(color-mix(in srgb, var(--panel) 0%, transparent), var(--panel)); }
+.side-empty { padding: 12px 16px; font-size: 12px; color: var(--muted); }
+.side-hint { padding: 4px 6px; font-size: 12px; color: var(--faint); }
+
+/* Folders: a plain square bar; their sessions sit indented below it as tabs with a leading bar in the
+   session's own colour (--sc). The open session is the same colour inverted: its content is filled,
+   its leading bar a step darker. */
+.folder-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 16px; cursor: pointer; font-size: 13px; min-width: 0;
+               background: var(--bar); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-top: -1px; }
+.folder.collapsed .sess, .folder.collapsed .folder-empty { display: none; }
+/* A long name ends in "…" (the path shrinks away first), so the counts and buttons stay on the bar. */
+.folder-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.folder-chev, .folder-n { flex: none; }
+.folder-path { color: var(--muted); font-size: 12px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.folder-n { font-size: 11px; color: var(--muted); }
+.folder-acts { display: inline-flex; gap: 2px; flex: none; opacity: .7; transition: opacity .12s; }
+.folder-head:hover .folder-acts, .folder-acts:focus-within { opacity: 1; }
+.folder-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid transparent;
+              background: transparent; color: var(--muted); border-radius: 6px; }
+.folder-btn:hover { color: var(--fg); background: var(--bg); border-color: var(--line); }
+.folder-empty { margin: 6px 10px 8px 20px; font-size: 12px; color: var(--muted); }
+.folder { padding-bottom: 6px; }
+.folder > .folder-head + .sess, .folder > .folder-head + .folder-empty { margin-top: 8px; }
+.sess { --sc: var(--base-fill); margin: 0 10px 4px 20px; padding: 4px 8px 4px 10px; cursor: pointer; border-left: 4px solid var(--sc);
+        border-radius: 0 8px 8px 0; background: var(--bg); box-shadow: 0 1px 3px var(--shadow); transition: background-color .12s; }
+.sess:hover { background: color-mix(in srgb, var(--sc) 6%, var(--bg)); }
+.sess .t { display: flex; align-items: center; min-width: 0; }
+.sess-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.45; }
+.sess .m { display: flex; gap: 8px; font-size: 10px; line-height: 1.35; color: var(--muted); padding-left: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess-bg { margin-left: auto; font-variant-numeric: tabular-nums; }
+.sess-provider { display: flex; flex: none; margin-left: 6px; color: var(--muted); opacity: .7; }
+.sess-vendor { font-size: 9px; font-weight: 700; line-height: 10px; }
+.sess.active .sess-provider { color: #fff; opacity: .85; }
+.sess.active { background: var(--sc); border-left-color: color-mix(in srgb, var(--sc) 82%, #000); }
+.sess.active, .sess.active .t, .sess.active .waits { color: #fff; }
+.sess.active .sess-title { font-weight: 500; }
+.sess.active .m { color: rgba(255, 255, 255, .85); }
+/* A ring inside the dot: one outside it was clipped by the row's overflow. */
+.sess.active .dot { box-shadow: inset 0 0 0 1.5px #fff; }
+.sess.detached:not(.active) { --sc: #b8b1a5; }
+.sess.detached:not(.active) .t { color: var(--muted); }
+/* bottom left: time since Claude answered you (person) / since it last finished anything (robot) */
+.waits { flex: none; display: inline-flex; gap: 3px; font-variant-numeric: tabular-nums; }
+.waits > span { display: inline-flex; align-items: center; gap: 2px; }
+.waits svg { flex: none; width: 9px; height: 9px; opacity: .75; }
+/* the time sits in a fixed-width box, so the two icons keep their place in every row whatever the times read ("…", "now", "45m", "12h") */
+.wait-t { width: 22px; text-align: left; overflow: hidden; }
+/* a folded folder: its row that wants you, as that row's dot on the bar */
+.folder-call { margin: 0 2px 0 0; }
+.folder:not(.collapsed) .folder-call { display: none; }
+.folder.flash > .folder-head { animation: folder-flash 1.4s ease-out; }
+@keyframes folder-flash { from { background: color-mix(in srgb, var(--accent) 30%, var(--bar)); } }
+
+/* session states: busy (green) / idle (yellow) / detached (grey) / waiting for you (breathing yellow) */
+.dot.st-busy { background: var(--st-busy); --ring: var(--st-busy); } .dot.st-idle { background: var(--st-idle); --ring: var(--st-idle); } .dot.st-detached { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+/* The dot is plain while Claude works: rings are for a turn that is over, in the dot's colour.
+   Looked at, something still running in the background: a ring goes out from the dot's edge and fades, then
+   the dot rests until the next one. In a 2.58s period: the ring takes 1.08s, then 1.5s of rest. */
+.dot.background { --period: 2.58s; position: relative; }
+.dot.background::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid var(--ring); opacity: 0;
+  animation: dot-wave var(--period) linear infinite; }
+@keyframes dot-wave { 0% { transform: scale(1); opacity: .6; animation-timing-function: ease-out; } 41.86%, 100% { transform: scale(2.2); opacity: 0; } }
+/* Not looked at yet: quicker and wider, two rings half a period apart, to be noticed. Waiting for you: the dot breathes too. */
+.dot.unseen, .dot.st-ask { --period: 1.8s; position: relative; }
+.dot.st-ask { --ring: var(--ask); width: 8px; height: 8px; background: var(--ask); animation: dot-breathe var(--period) ease-in-out infinite; }
+.dot.unseen::before, .dot.unseen::after, .dot.st-ask::before, .dot.st-ask::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid var(--ring); opacity: 0; animation: dot-ring var(--period) ease-out infinite; }
+.dot.unseen::after, .dot.st-ask::after { animation-delay: calc(var(--period) / 2); }
+@keyframes dot-breathe { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.8); opacity: .75; } }
+@keyframes dot-ring { 0% { transform: scale(1); opacity: .9; } 100% { transform: scale(3.2); opacity: 0; } }
+.sess.active .dot.st-busy, .sess.active .dot.st-ask { --ring: #fff; } /* on the open row's colour a coloured ring vanishes */
+@media (prefers-reduced-motion: reduce) { .dot.background::after, .dot.unseen::before, .dot.unseen::after, .dot.st-ask, .dot.st-ask::before, .dot.st-ask::after { animation: none; } }
+.detached-note { display: flex; align-items: center; gap: 6px; padding: 10px 0; }
+
+/* The cards at the sidebar's foot: the usage card (the way into Usage Analysis) and the plugins' widgets above it. */
+.usage-card, .widget { border-radius: 10px; background: var(--bg); border: 1px solid var(--line); box-shadow: 0 1px 3px var(--shadow); font-size: 12px; color: var(--fg); }
+.usage-card:hover, button.widget:hover { border-color: var(--card-edge); }
+/* Open: marked by colour only. Same border width and the same shadow, so the card doesn't seem to lift or move. */
+.usage-card.on, .widget.on { border-color: var(--card-edge); background: var(--card); box-shadow: inset 0 0 0 .5px var(--card-edge), 0 1px 3px var(--shadow); }
+.usage-card { display: flex; flex-direction: column; gap: 6px; margin: 10px 12px 12px; padding: 10px 12px; text-align: left; }
+/* the widgets (ui/widgets.js): up to four in a row, sharing its width (--cols: how many, up to four) */
+#widgets { display: grid; grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr)); gap: 6px; margin: 10px 12px 0; }
+#widgets[hidden] { display: none; }
+.widget { height: 40px; padding: 0 6px; display: flex; align-items: center; justify-content: center; overflow: hidden; white-space: nowrap; }
+.widget.bad { color: var(--muted); }
+.modal:has(.modal-body.widget-page) { width: auto; min-width: min(360px, 100%); }
+.side-link { display: flex; align-items: center; gap: 7px; margin: -4px 12px 12px; padding: 5px 12px; border: none; background: transparent; border-radius: 8px;
+             font-size: 12px; color: var(--muted); text-align: left; }
+.side-link:hover { background: var(--bar); color: var(--fg); }
+/* the sidebar's foot: Settings, and Away to its right (while connected) */
+.side-foot { display: flex; align-items: center; gap: 8px; margin: -4px 12px 12px; }
+.side-foot .side-link { margin: 0; flex: 1; min-width: 0; }
+/* the Settings panel */
+.settings .set-note { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+.set-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.set-tab { color: var(--muted); background: transparent; border: 0; border-radius: 0; border-bottom: 2px solid transparent; padding: 8px 0; }
+.set-tab[aria-selected=true] { color: var(--fg); border-bottom-color: var(--accent); }
+.set-content .set-note, .set-hint, .set-path { overflow-wrap: anywhere; }
+.set-label, .set-hint { display: block; }
+.set-hint .bars { margin-left: 6px; }
+.set-details { margin: 10px 0; }
+.set-details summary { cursor: pointer; margin-bottom: 8px; }
+.set-path { display: block; font-size: 12px; margin-bottom: 8px; }
+@media (max-width: 480px) {
+  .settings .set-row { flex-wrap: wrap; }
+  .settings .set-text { flex-basis: 100%; }
+  .settings .set-select { width: 100%; max-width: 100%; }
+  .settings .set-saved:empty { display: none; }
+}
+.settings h4 .set-hint { display: inline; margin-left: 6px; font-weight: 400; }
+.set-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line2); }
+.set-text { flex: 1; min-width: 0; }
+.set-label { font-size: 13px; font-weight: 500; }
+.set-hint { font-size: 12px; color: var(--muted); }
+.set-saved { font-size: 11px; color: var(--ok); min-width: 34px; text-align: right; }
+.set-token { width: 280px; font-family: var(--mono); font-size: 12.5px; padding: 4px 8px; }
+.set-token:disabled { opacity: .5; cursor: default; } /* (greyed as a button is) */
+/* the row that adds an MCP server: its two fields share the row, the name the narrower; what it said goes below them */
+.set-add .set-text { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.set-add .set-token { flex: 1 1 0; width: auto; min-width: 0; }
+.set-add .set-token + .set-token { flex-grow: 2.5; }
+.set-add .set-hint { flex-basis: 100%; }
+.set-link { font-size: 12px; }
+.set-sub { font-weight: 600; }
+.set-field { border-top: 0; padding: 5px 0; }
+.set-foot { justify-content: flex-end; border-top: 0; }
+.set-select { width: 170px; max-width: 170px; padding: 5px 30px 5px 10px; font-size: 13px; cursor: pointer;
+              appearance: none; -webkit-appearance: none; /* the arrow is drawn here, so its distance from the edge is ours to set */
+              background: var(--card) no-repeat right 13px center / 10px 6px;
+              background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%23857f76' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E"); }
+.uc-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
+.uc-meter { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+.uc-meter[hidden] { display: none; }
+.uc-top { display: flex; justify-content: space-between; }
+.uc-pct { font-family: var(--mono); color: var(--fg); }
+.uc-bar { height: 4px; border-radius: 2px; background: var(--bar); overflow: hidden; }
+.uc-fill { display: block; height: 100%; border-radius: 2px; background: var(--muted); }
+.uc-meter.warm .uc-fill, .uc-fill.warm { background: var(--meter-warm); } .uc-meter.hot .uc-fill, .uc-fill.hot { background: var(--meter-hot); }
+.uc-meter.hot .uc-pct { color: var(--meter-hot); }
+/* Where the reset window is now: a small triangle under the bar, pointing up at it. */
+.uc-time { position: relative; height: 4px; margin-top: -3px; }
+.uc-tick { position: absolute; top: 0; width: 0; height: 0; transform: translateX(-50%);
+  border-left: 3px solid transparent; border-right: 3px solid transparent; border-bottom: 4px solid var(--muted); }

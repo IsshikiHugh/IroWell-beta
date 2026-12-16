@@ -1,0 +1,49 @@
+/* The base, loaded first: the theme's variables, which every other file here uses, and how the page's elements
+   and controls look by default (buttons, text fields, boxes, focus, links). */
+
+/* IroWell · "Paper": warm paper ground, serif for words (Claude's and yours), mono for code.
+   Tokens first; a session's /color replaces --accent (and the --q-* tints) everywhere, the sidebar included. */
+:root { color-scheme: light;
+  --bg: #f6f4ef; --panel: #efece5; --bar: #e6e2d9; --card: #ffffff; --raise: #fbfaf7; --fg: #2b2926; --muted: #857f76; --faint: #938c80; /* (3:1 on the page: the faintest small text still reads) */
+  --line: #e0dbd1; --line2: #e6e1d8; --line3: #d6cfc2; --code: #ece7de; --shadow: rgba(40, 30, 20, .08);
+  --accent: #b95b3a; --base-accent: #b95b3a; --base-fill: #b95b3a; --accent-text: var(--accent); --ok: #3f8f5a; --warn: #b7791f; --bad: #b3372f; --ask: #e8a820;
+  --add-bg: #e6f4ea; --add-fg: #1f6b3a; --del-bg: #fbe9e7; --del-fg: #a3342b;
+  --q-bg: #f6ebe4; --q-border: #e5c9b8; --ref-p-bg: #e8edf3; --ref-p-fg: #44607f; /* a picture named in a message (<p1>); a quote's is the accent's */ --meter-warm: #b7791f; --meter-hot: #9e2a22;
+  --mode-default: #8a857e; --mode-acceptEdits: #3f8f5a; --mode-bypassPermissions: #c24a3d;
+  --src-agent: #8b6cd9; --src-task: #2f7f86; --src-session: #3d78c2; --src-wakeup: #b7791f; --src-other: #857f76;
+  --st-busy: #3f9b5f; --st-idle: #d4a72c; --card-edge: #cdbfa9;
+  --code-bg: #37332f; --code-line: #45403a; --code-fg: #e6e0d6; --code-dim: #a39c90;
+  --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --serif: "Newsreader", Georgia, "Songti SC", serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+/* The design is light only: the page stays light even when the system is dark. */
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: flex; background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+       font: 14px/1.55 var(--sans); }
+button { font: inherit; border: 1px solid var(--line); background: var(--card); color: inherit; border-radius: 999px; padding: 3px 12px; cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { opacity: .5; cursor: default; }
+/* Hover colours fade in as the rows' and cards' do (.12s): these changed at once beside ones that faded.
+   The controls that show on hover come in as ⋯ does (.15s). */
+.folder-btn, .side-icon, .usage-card, .side-link, #railBtn, .sb-act, .ctx-item, .ol-item, .conn-icon, .q-x, .run-stop { transition: color .12s, background-color .12s, border-color .12s; }
+.pg-x, .pr-x { transition: opacity .15s; }
+textarea, input { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+/* Every text field looks and focuses the same, from these rules (the Add folder path box is the model): a field
+   only adds its own size and font. Never the browser's blue: focus puts the accent on the border, and selected
+   text gets an accent tint. */
+textarea:focus, input:where(:not([type="radio"], [type="checkbox"])):focus { outline: none; border-color: var(--accent); }
+textarea::placeholder, input::placeholder { color: var(--faint); }
+textarea::selection, input::selection, [contenteditable]::selection, .pg-text::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+input[type="radio"], input[type="checkbox"] { accent-color: var(--accent); }
+/* A box drawn here, not the browser's: a soft square, the accent with a white tick once ticked. */
+input.box { appearance: none; -webkit-appearance: none; flex: none; width: 14px; height: 14px; margin: 0; padding: 0; border: 1.5px solid var(--card-edge);
+            border-radius: 4px; background: var(--raise); position: relative; cursor: pointer; }
+input.box:checked { background: var(--accent); border-color: var(--accent); }
+input.box:checked::after { content: ""; position: absolute; left: 3.5px; top: .5px; width: 3.5px; height: 7px; border: solid #fff; border-width: 0 1.6px 1.6px 0; transform: rotate(45deg); }
+/* Keyboard focus on everything else (buttons, selects, radios, checkboxes, summaries, tabs, links): an accent ring,
+   never the browser's blue. Text fields keep their border only (their :focus rule above outranks this). */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+a { color: var(--accent-text); }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
