@@ -1,7 +1,6 @@
 import { h, imeKey } from './render.js';
 import { usagePanel, contextPanel } from './panels.js';
-import { portsButton } from './ports.js';
-import { leftRunningButton, gotLeftRunning } from './leftrunning.js';
+import { gotLeftRunning } from './leftrunning.js';
 import { createSkillsPage } from './skills.js';
 import { createProgress } from './progress.js';
 import { createTodo } from './todo.js';
@@ -16,9 +15,9 @@ import { initDiagrams } from './diagram.js';
 import { LogoMotion } from './logo-motion.js';
 import { createEngines } from './engines.js';
 import { keyOf, matches } from './keys.js';
-import { $, alive, inTurn, nonce, nativeId, identity, isEv, meta, covered, typingIn } from './shared.js';
-import { OBJ, IMAGE_ONLY } from './message.js';
-import { contextMenu, copyText, toast, createModal } from './modal.js';
+import { $, alive, nonce, nativeId, identity, isEv, covered, typingIn } from './shared.js';
+import { IMAGE_ONLY } from './message.js';
+import { toast, createModal } from './modal.js';
 import { createTheme } from './theme.js';
 import { createLink } from './link.js';
 import { sessionStatus, countWaits, recountWaits, createSidebar } from './sidebar.js';
@@ -34,6 +33,9 @@ import { createStatus } from './status.js';
 import { createPages } from './pages.js';
 import { createCommands } from './commands.js';
 import { createConversationMenu } from './conversation-menu.js';
+import { createServerBar } from './server-bar.js';
+import { createSessionControls } from './session-controls.js';
+import { createSessionActions } from './session-actions.js';
 
 // The dialog (one at a time), with what closing it also does.
 const { openModal, closeModal, leaveModal, onClose: onModalClose, onLeave: onModalLeave } = createModal();
@@ -176,7 +178,7 @@ function onStream(d) {
   } else if (d.type === 'partial') {
     if (d.op === 'tick' || d.op === 'tasks') onActivity(d);
     else if (d.op === 'folders') { setFolders(d.folders); renderList(); }
-    else if (d.op === 'leftRunning') { leftPushes++; gotLeftRunning(d.list); }
+    else if (d.op === 'leftRunning') serverBar.pushedLeftRunning(d.list);
     else if (d.op === 'limits') gotLimits(d.limits, d.engine, d.other);
     else if (d.op === 'usageSync') gotUsageSync(d.sync);
     else if (d.op === 'settings') gotSettings(d.settings);
@@ -195,129 +197,34 @@ function onStream(d) {
 showServer();
 openStream();
 
-// The browser tab: "IroWell at <server>", with a bell in front while any session waits on you
-// (a question or an approval), so a tab in the background shows it.
-function updateTabTitle() {
-  const asking = Object.values(sessions).some((s) => s.state === 'waiting' && !s.closed);
-  const t = (asking ? '\u{1F514} ' : '') + 'IroWell' + (serverName ? ' at ' + serverName : '');
-  if (document.title !== t) document.title = t;
-}
+const serverBar = createServerBar({
+  get sessions() { return sessions; },
+  get serverName() { return serverName; },
+  get current() { return current; },
+  get appSettings() { return appSettings; },
+  get engineList() { return engineList; },
+  showAccount,
+  get engines() { return engines; },
+  get connected() { return connected; },
+  get setConnected() { return setConnected; },
+  loadTranscript,
+  get status() { return status; },
+  showUsagePage,
+  get pickServer() { return pickServer; },
+  get openModal() { return openModal; },
+  get closeModal() { return closeModal; },
+  get post() { return post; },
+  get onModalClose() { return onModalClose; },
+  get tilde() { return tilde; },
+  get activity() { return activity; },
+  get call() { return call; },
+  meterTop,
+  renderControls
+});
+function setConn(...args) { return serverBar.setConn(...args); }
+function updateTabTitle(...args) { return serverBar.updateTabTitle(...args); }
+function loadLeftRunning(...args) { return serverBar.loadLeftRunning(...args); }
 
-// ⏻: the same one each time (a hold on it goes on through a status that draws the line again).
-let stopBtn = null;
-// An engine that isn't signed in on the server: every turn would end at once. Said up front for the engine of the session
-// shown (none: of a new one), with Log in (its account panel) and, where the engine has one, the command that signs in
-// from a terminal there. It goes by itself once the server sees the sign-in.
-let signinOf = { host: '', signins: {} };
-const signinFor = () => { const id = sessions[current]?.engine || appSettings?.defaultEngine || engineList()[0]?.id; return signinOf.signins[id]?.signedIn === false ? id : ''; };
-function renderSignin() {
-  document.getElementById('loginNotice')?.remove();
-  const id = signinFor(), x = signinOf.signins[id];
-  if (!id) return;
-  const box = h('div', 'conn-login');
-  box.id = 'loginNotice';
-  box.dataset.engine = id;
-  const btn = h('button', 'primary', 'Log in');
-  btn.id = 'loginBtn';
-  btn.onclick = () => showAccount(id);
-  box.append(h('b', null, `${engines.of(id)?.label || x.label || id} is not logged in`), h('span', null, ` on ${signinOf.host}.`), btn);
-  if (x.command) {
-    const cmd = h('code', null, x.command);
-    cmd.title = 'Click to copy';
-    cmd.onclick = () => copyText(x.command, cmd);
-    box.append(h('span', 'muted', 'Or run this there in a terminal; this notice goes away by itself:'), cmd);
-  }
-  $('conn').append(box);
-}
-function setConn(up, text, error, t = {}) {
-  const was = connected();
-  setConnected(up);
-  if (up && !was && current && sessions[current]?.dormant) loadTranscript(current); // asked for before the connection was up
-  if (up && !was && !$('usageView').hidden && !status.redrawUsagePage) showUsagePage({ quiet: true }); // (opened before it was)
-  const c = $('conn');
-  c.innerHTML = '';
-  // One line under the name: the dot and the server (cut short when it does not fit), then the buttons.
-  // The server is itself the button that picks another one (the look of Model and Effort in the status line).
-  const line = h('div', 'conn-line');
-  const label = h('span', 'conn-text', text);
-  const server = h(t.target ? 'button' : 'span', t.target ? 'dd-btn conn-server' : 'conn-server');
-  server.append(h('span', 'dot ' + (up ? 'up' : 'down')), label);
-  if (t.target) {
-    server.id = 'switchServer';
-    server.type = 'button';
-    server.title = `${text}\nConnect to another server (this machine, or a host from ~/.ssh/config)`;
-    server.onclick = () => pickServer();
-  } else label.title = text;
-  line.append(server);
-  c.append(line);
-  // A server reached over ssh: its ports at localhost on this computer (ui/ports.js).
-  const ports = portsButton(t, { openModal, closeModal, post, onClose: onModalClose });
-  if (ports) line.append(ports);
-  // What sessions that have ended left running (ui/leftrunning.js): there while there is any.
-  line.append(leftRunningButton({ openModal, closeModal, post, onClose: onModalClose, tilde: (p) => tilde(p), facts: (p) => activity.procFacts(p), title: activity.procTitle }));
-  if (up && !t.deploying) {
-    if (!stopBtn) {
-      stopBtn = h('button', 'conn-icon conn-stop', '⏻');
-      stopBtn.id = 'stopServer';
-      stopBtn.title = 'Stop the server (closes every session and stops what they run; they reattach when you send to them)';
-      stopBtn.setAttribute('aria-label', 'Stop the server');
-      holdToRun(stopBtn, () => call('shutdown'));
-    }
-    line.append(stopBtn);
-  }
-  if (t.stopped) {
-    const b = h('button', 'conn-update', 'Start server');
-    b.id = 'startServer';
-    b.onclick = () => call('start');
-    c.append(b);
-  }
-  // Install (a host without IroWell; the client tries once by itself), or Reconnect: an update (newer
-  // code in this client, or a newer Claude Code) is installed by the client on its own, and this one
-  // click (or reloading the page) switches to it.
-  // The switch under way: its steps as a bar (done, the one it is at, to come) and what that step is.
-  if (t.deploying && t.progress) {
-    const p = h('div', 'uc-meter conn-progress');
-    p.id = 'updateProgress';
-    const top = meterTop(t.progress.text + '…', `${t.progress.at}/${t.progress.of}`, 'div');
-    const bar = h('div', 'conn-steps');
-    for (let i = 1; i <= t.progress.of; i++) {
-      const seg = h('span', 'uc-bar');
-      if (i <= t.progress.at) seg.append(h('span', 'uc-fill' + (i === t.progress.at ? ' now' : '')));
-      bar.append(seg);
-    }
-    p.append(top, bar);
-    c.append(p);
-  } else if (t.canDeploy || t.ready || t.retry || t.deploying) {
-    const install = t.deploy === 'install';
-    const b = h('button', 'conn-update', t.deploying ? (install ? 'Installing…' : 'Reconnecting…') : install ? 'Install server' : t.retry ? 'Try again' : 'Reconnect to update');
-    b.id = 'updateServer';
-    b.disabled = !!t.deploying;
-    b.title = install ? 'Install IroWell (this client’s server code, with the agents it runs) on the host'
-      : t.retry ? 'Try the update again. Running sessions move over as they go idle.'
-      : `${t.stale || 'A new version is ready.'} Running sessions move over as they go idle.`;
-    b.onclick = () => call('deploy');
-    c.append(b);
-  } else if (t.target && !up && !t.stopped) {
-    // Being connected again (after a drop, or an attempt that hangs): now, instead of waiting for the next try.
-    const b = h('button', 'conn-update', 'Reconnect now');
-    b.id = 'reconnectNow';
-    b.title = 'Drop the attempt under way and connect again at once';
-    b.onclick = () => { b.disabled = true; call('reconnect').finally(() => { b.disabled = false; }); };
-    c.append(b);
-  }
-  if (error && !t.deploying) c.append(h('div', 'conn-err', error));
-  signinOf = { host: t.host === 'local' ? 'this machine' : t.host, signins: up ? t.signins || {} : {} };
-  renderSignin();
-  renderControls();
-}
-// (a server from before Left running answers with an error, and so does one whose process scan failed: what
-// shows stays, none on a fresh page. A list the server sent meanwhile is newer than this answer)
-let leftPushes = 0;
-async function loadLeftRunning() {
-  const n = leftPushes;
-  const list = await call('leftRunning', {}, { quiet: true });
-  if (list && leftPushes === n) gotLeftRunning(list);
-}
 // Another server was picked: its sessions, folders, models and limits replace this one's.
 function forgetServer() {
   engines.reset();
@@ -649,67 +556,25 @@ async function loadTranscript(sid) {
   if (current === sid) renderFeed();
 }
 
-function renderControls() {
-  const s = sessions[current];
-  const live = connected() && (s?.draft || alive(s));
-  // A detached session still takes input: sending reattaches it first.
-  const detached = !!s && !s.draft && !alive(s);
-  const canReattach = connected() && detached && !!nativeId(s);
-  $('send').disabled = !(live || canReattach);
-  // (typing goes on through a dropped connection: the keys pressed while it was down went nowhere)
-  $('input').disabled = !(s?.draft || alive(s) || (detached && nativeId(s)));
-  if (s?.pending) $('send').disabled = true; // typing is fine; it sends once the session has started
-  $('input').dataset.placeholder = canReattach ? 'Detached · sending a message reattaches it first' : s && engines.skills(s) ? INPUT_PLACEHOLDER.replace('@ files', '@ files · $ skills') : INPUT_PLACEHOLDER; // updateGhost() shows it
-  renderForward(s, live);
-  $('stop').disabled = !(live && inTurn(s));
-  // One button: Detach while live, Reattach once detached.
-  $('closeSess').textContent = detached ? 'Reattach' : 'Detach';
-  $('closeSess').title = detached ? 'Reattach: resume this session here' : 'Detach: stop this session here, with the tasks and processes it runs (reattach any time)';
-  $('closeSess').disabled = !s || s.draft || (detached ? !canReattach : !live);
-  renderActivity();
-  const title = $('title'), renamable = !!s && !s.draft;
-  if (document.activeElement !== title) title.textContent = s ? s.title : 'No session selected'; // never under the caret
-  title.contentEditable = renamable ? 'plaintext-only' : 'false';
-  title.parentElement.classList.toggle('renamable', renamable);
-  title.title = s ? (s.draft ? s.cwd : `${s.cwd}\n(click to rename)`) : '';
-  updateGhost();
-  if ((document.getElementById('loginNotice')?.dataset.engine || '') !== signinFor()) renderSignin(); // (the notice is of the engine shown)
-  engines.render();
-  renderStatus();
-  renderQueue();
-  applyTheme(s?.color);
-}
-
-// Messages sent while Claude is busy wait on the server (each becomes its own turn once the current
-// one ends), listed above the input. "Send now" interrupts the turn and sends that one next.
-const queueEl = h('div');
-queueEl.id = 'queue';
-queueEl.hidden = true;
-$('composer').prepend(queueEl);
-function renderQueue() {
-  const s = sessions[current];
-  const items = (alive(s) && s.queue) || [];
-  queueEl.replaceChildren(...items.map((q) => {
-    const row = h('div', 'q-item');
-    const text = h('span', 'q-text', (q.images ? `[${q.images} image${q.images > 1 ? 's' : ''}] ` : '') + q.text.replaceAll(OBJ, '').replace(/\s+/g, ' ').trim());
-    text.title = q.text.replaceAll(OBJ, '');
-    const now = h('button', 'q-now', 'Send now');
-    now.title = 'Stop the current response and send this message next';
-    now.onclick = () => call('queue', { sid: current, op: 'now', qid: q.qid });
-    const x = h('button', 'q-x', '✕');
-    x.title = 'Take it back into the input';
-    x.setAttribute('aria-label', 'Remove from the queue');
-    x.onclick = async () => {
-      const sid = current;
-      const r = await call('queue', { sid, op: 'remove', qid: q.qid });
-      // (taken out of the queue on the server: back into that session's input, after what is typed there, open or not)
-      if (r && current === sid) { putBack(r.text, r.images, r.parts, r.skills); composer.input.focus(); } else if (r) putBackInto(sid, r.text, r.images, [], r.parts, r.skills);
-    };
-    row.append(h('span', 'q-tag', 'Queued'), text, now, x);
-    return row;
-  }));
-  queueEl.hidden = !items.length;
-}
+const sessionControls = createSessionControls({
+  get sessions() { return sessions; },
+  get current() { return current; },
+  get connected() { return connected; },
+  get engines() { return engines; },
+  get INPUT_PLACEHOLDER() { return INPUT_PLACEHOLDER; },
+  get renderForward() { return renderForward; },
+  renderActivity,
+  updateGhost,
+  get serverBar() { return serverBar; },
+  renderStatus,
+  get applyTheme() { return applyTheme; },
+  get call() { return call; },
+  putBack,
+  get composer() { return composer; },
+  putBackInto
+});
+function renderControls(...args) { return sessionControls.renderControls(...args); }
+function renderQueue(...args) { return sessionControls.renderQueue(...args); }
 
 // The page's colours: a session's own (/color), else the server's.
 const { applyTheme, gotThemeColor, setThemeColor, setColor } = createTheme({ serverId, current: () => current, call, openModal, closeModal });
@@ -946,7 +811,7 @@ const conversationMenu = createConversationMenu({
   get closeModal() { return closeModal; },
   get token() { return token; },
   addQuote,
-  get turnItems() { return turnItems; },
+  get turnItems() { return sessionActions.turnItems; },
   get turns() { return turns; },
   get canBtw() { return canBtw; },
   get openBtwCard() { return openBtwCard; },
@@ -1000,101 +865,23 @@ const aside = createAside({
 });
 const { recheckBtw, btwPartial, closeBtw, refreshBtwList, canBtw, openBtwCard, askBtw } = aside;
 
-function showStatus(only) {
-  return panelModal(only === 'mcp' ? 'MCP servers' : 'Status', 'status', (st) => statusPanel(st, only));
-}
-function statusPanel(st, only) {
-  const out = document.createDocumentFragment();
-  if (only !== 'mcp') {
-    const t = h('table', 'help');
-    const acct = st.account || {};
-    const rows = [
-      ['Host', st.host], ['Directory', st.cwd], ['Model', st.model],
-      ['Session', nativeId(st)], ['State', st.state],
-      ['Account', [acct.email, acct.organization, acct.subscriptionType].filter(Boolean).join(' · ')],
-    ];
-    for (const [a, b] of rows) if (b) { const tr = h('tr'); tr.append(h('td', null, a), h('td', 'mono', String(b))); t.append(tr); }
-    out.append(t);
-  }
-  const mcp = st.mcp || [];
-  if (only !== 'mcp') out.append(h('h4', null, 'MCP servers'));
-  if (!mcp.length) out.append(meta('none'));
-  const t2 = h('table', 'help');
-  for (const s of mcp) {
-    const tr = h('tr');
-    tr.append(h('td', 'mono', s.name), h('td', 'mcp-' + s.status, s.status), h('td', 'muted', s.error || s.serverInfo?.name || ''));
-    t2.append(tr);
-  }
-  out.append(t2);
-  return out;
-}
-
-// The ⋯ menu of a turn. Branch copies the conversation up to the end of this turn (so it needs the
-// turn to have an answer); Rewind goes back to just before its message.
-function turnMenu(e, turn, at) {
-  contextMenu(turnItems(e, turn), at, { align: 'end', gap: 4 });
-}
-const turnItems = (e, turn) => [
-  { label: 'Branch from here', run: turn.lastUuid && !engines.missing(sessions[current], 'fork') && (() => branchSession(undefined, turn.lastUuid)),
-    title: engines.missing(sessions[current], 'fork') || (turn.lastUuid ? 'New session with the conversation up to the end of this turn; this one stays as it is' : 'Available once this turn has an answer') },
-  { label: 'Rewind to here', run: !engines.missing(sessions[current], 'rewind') && (() => rewindTo({ ...e, turnId: turn.id })), hold: alive(sessions[current]),
-    title: engines.missing(sessions[current], 'rewind') || 'Back to just before this message: drop this and later turns; files stay as they are (hold)' },
-];
-
-// Rewind (the terminal's Esc Esc): back to just before the message `e` (held: hold.js); the message
-// goes back into the input, as in the terminal.
-async function rewindTo(e) {
-  const sid = current, s = sessions[sid];
-  if (!alive(s)) return tell('Reattach this session first (send a message or click Reattach), then rewind.');
-  const images = await sentImages(e.images);
-  const r = await call('rewind', { sid, turn: e.turnId, qid: e.uuid });
-  if (r === undefined) return;
-  // (a message held behind it comes back too, after it)
-  const later = r?.unsent && r.unsent.qid !== e.uuid ? [{ text: r.unsent.text, images: r.unsent.images }] : [];
-  if (current === sid) { putBack('', [], [{ text: e.text, images, shown: e.shown }, ...later]); composer.input.focus(); }
-  toast('Rewound', $('input'));
-}
-
-// A sent message's images with their data again (the log names the copies the server keeps).
-async function sentImages(images = []) {
-  return Promise.all(images.map(async (im) => {
-    if (im.data) return im;
-    const blob = await (await fetch(mediaSrc(im))).blob();
-    const url = await new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsDataURL(blob); });
-    return { ...im, data: url.slice(url.indexOf(',') + 1) };
-  }));
-}
-
-// A new session that starts as a copy of this conversation: all of it, or up to the end of the turn `at` (a turn's
-// "Branch from here"), with the original's settings; the original is untouched. It opens at once with the
-// conversation as this page has it; the server's copy (read from the engine) replaces it when ready.
-async function branchSession(title, at) {
-  const src = current, s = sessions[src];
-  if (!s || s.draft) return;
-  let evs = s.events;
-  const cut = at ? evs.findLastIndex((e) => e.kind === 'ev' && e.ev.turn === at) : -1;
-  if (cut >= 0) evs = evs.slice(0, cut + 1);
-  // what the server's copy holds: the messages and what the engine did, not the turns' results, requests or notes (and no ⋯ menus: no sid)
-  const copied = evs.filter((e) => e.kind === 'user_text' || e.kind === 'notify' || (isEv(e, 'item') && e.ev.phase === 'end'))
-    .map(({ sid: _, seq: __, ...e }) => (e.kind === 'user_text' && !('sent' in e) ? { ...e, sent: e.ts } : e));
-  const stand = 'draft-' + nonce().slice(0, 8);
-  sessions[stand] = { engine: s.engine, draft: true, pending: { kind: 'branch', at: Date.now() }, cwd: s.cwd, state: 'draft', lastActive: Date.now(),
-    title: String(title || '').trim().slice(0, 120) || `${s.title || 'Session'} (branch)`, keepTitle: true, choice: s.choice,
-    events: [{ kind: 'created', resumed: true }, ...copied, { kind: 'sys', subtype: 'branched' }] };
-  recountWaits(sessions[stand]);
-  select(stand);
-  await startPending(stand, 'branch', { sid: src, cwd: s.cwd, title, at }, src);
-}
-
-// A fresh draft in the same folder, with the same title and settings; the session it clears is archived
-// (Past sessions can still reopen it). A busy one is only archived if you say so.
-async function clearSession() {
-  const sid = current, s = sessions[sid];
-  if (!s) return;
-  if (!s.draft && sessionStatus(s) === 'busy' && !await ask(null, { ok: 'Clear' })) return;
-  newDraft(s.cwd, s, s.draft ? undefined : s.title);
-  if (!s.draft) await call('archive', { sid });
-}
+const sessionActions = createSessionActions({
+  panelModal,
+  get engines() { return engines; },
+  get sessions() { return sessions; },
+  get current() { return current; },
+  get call() { return call; },
+  putBack,
+  get composer() { return composer; },
+  get mediaSrc() { return mediaSrc; },
+  select,
+  startPending,
+  newDraft
+});
+function turnMenu(...args) { return sessionActions.turnMenu(...args); }
+function showStatus(...args) { return sessionActions.showStatus(...args); }
+function clearSession(...args) { return sessionActions.clearSession(...args); }
+function branchSession(...args) { return sessionActions.branchSession(...args); }
 
 const composer = createComposer({
   get sessions() { return sessions; },
