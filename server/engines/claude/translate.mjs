@@ -2,6 +2,7 @@
 // The same functions read a live session (./index.mjs), a conversation read again (history), and what an older
 // daemon still running a Claude session relays (../../core/legacy.mjs): so the three can't come out different.
 // Nothing here starts anything or reads a file.
+import { taskNotification, taskNotifications } from '../../shared.mjs';
 const MAX = 8000; // (of a note's body)
 const clip = (t, n = MAX) => (typeof t === 'string' && t.length > n ? `${t.slice(0, n)}\n… (${t.length - n} more chars)` : t);
 // An object without the keys that say nothing (the contract's shapes have no room for an `undefined`).
@@ -14,22 +15,10 @@ export const firstLine = (t) => String(t || '').trim().split('\n')[0].slice(0, 2
 const exitOf = (summary) => { const x = /exit code (\d+)/.exec(summary || ''); return x ? Number(x[1]) : undefined; };
 const imagesOf = (content) => (Array.isArray(content) ? content.filter((b) => b.type === 'image' && b.source?.type === 'base64').map((b) => ({ type: b.source.media_type, data: b.source.data })) : []);
 
-// A background task or a subagent reporting back, from the message the CLI writes for it (one of IroWell's own
-// reports is written the same way). With `taskId`, which is not shown (see note()).
-export function parseNotification(content) {
-  const text = textOf(content);
-  if (!text.trimStart().startsWith('<task-notification>')) return null;
-  const tag = (t) => (new RegExp(`<${t}>([\\s\\S]*?)</${t}>`).exec(text)?.[1] ?? '').trim();
-  const num = (t) => { const v = tag(t); return v ? Number(v) : undefined; };
-  const summary = tag('summary');
-  const named = /^(Agent|Background command|Monitor|Workflow) "([\s\S]*)" \w+/.exec(summary); // Agent "Find X" finished
-  return some({
-    source: named?.[1] === 'Agent' ? 'agent' : 'task', taskId: tag('task-id'), status: tag('status'),
-    title: named?.[2] || summary, exit: exitOf(summary), body: clip(tag('result')), toolUses: num('tool_uses'), durationMs: num('duration_ms'),
-  });
-}
-// Every note of a message that holds several (IroWell's reports of jobs that ended together).
-export const parseNotifications = (content) => textOf(content).split(/(?<=<\/task-notification>)\s*/).map(parseNotification).filter(Boolean);
+// A background task or a subagent reporting back, from the message the CLI writes for it (IroWell's own reports are
+// written the same way: ../../shared.mjs reads them), and every note of a message that holds several.
+export const parseNotification = (content) => taskNotification(textOf(content));
+export const parseNotifications = (content) => taskNotifications(textOf(content));
 
 // The same, from the CLI's task_notification (`t`: the task as its task_* messages described it; `tail`: the end of
 // what a command printed, which the caller reads).
@@ -172,13 +161,13 @@ export const askedOnly = (name) => name === 'AskUserQuestion';
 // ---- a turn's end ----
 // The tokens of a result (or of the answers of a turn read again): all the input, the cache's share in it.
 export function tokensOf(u) {
-  const read = u?.cache_read_input_tokens || 0, written = u?.cache_creation_input_tokens || 0;
-  return { input: (u?.input_tokens || 0) + read + written, output: u?.output_tokens || 0, ...(read ? { cached: read } : {}), ...(written ? { written } : {}) };
+  const read = u?.cache_read_input_tokens || 0, written = u?.cache_creation_input_tokens || 0, thinking = u?.output_tokens_details?.thinking_tokens || 0;
+  return { input: (u?.input_tokens || 0) + read + written, output: u?.output_tokens || 0, ...(read ? { cached: read } : {}), ...(written ? { written } : {}), ...(thinking ? { thinking } : {}) };
 }
 // A turn's tokens: the sum of its answers' usage (each answer once).
 export function sumTokens(usages) {
-  const t = usages.map(tokensOf).reduce((a, x) => ({ input: a.input + x.input, output: a.output + x.output, cached: (a.cached || 0) + (x.cached || 0), written: (a.written || 0) + (x.written || 0) }), { input: 0, output: 0 });
-  for (const k of ['cached', 'written']) if (!t[k]) delete t[k];
+  const t = usages.map(tokensOf).reduce((a, x) => ({ input: a.input + x.input, output: a.output + x.output, cached: (a.cached || 0) + (x.cached || 0), written: (a.written || 0) + (x.written || 0), thinking: (a.thinking || 0) + (x.thinking || 0) }), { input: 0, output: 0 });
+  for (const k of ['cached', 'written', 'thinking']) if (!t[k]) delete t[k];
   return t;
 }
 // How a turn ended, from its result: { how, error? }. `stopped`: IroWell interrupted it.

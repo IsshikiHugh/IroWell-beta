@@ -81,7 +81,7 @@ export const FEATURES = {
   'context': may('live', 'How full the context is, and what fills it', 'grey'),
   'tasks': may('live', 'Background tasks: the list, stopping one, which session a process left running belongs to', 'absent'),
   'side': may('live', '/btw', 'grey'),
-  'suggest': may('live', 'A guess at your next message', 'absent'),
+  'suggest': may('live', 'A guess at your next message', 'fallback', 'IroWell asks the engine’s helper agent (helper.agent) for one, quick'),
 
   'helper.agent': may('helper', 'An agent of IroWell’s own: a temporary session in a folder, with limited tools or none', 'fallback', 'another engine on this host, or greyed out'),
 };
@@ -325,7 +325,7 @@ export const OPS = {
   // process is the conversation's, whoever runs it; once it is gone, it was left behind, of a conversation of IroWell's
   // or not. Answered at once, not by a promise: a scan asks it of every process.
   ownerOf: op('engine', ['tasks'], { env: map('str'), 'ancestors?': list({ cmd: 'str', own: 'bool' }) }, { 'id?': 'str', 'attached?': 'bool', 'runtime?': 'num' }),
-  agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', 'tools?': list('str'), 'approve?': 'any', 'system?': 'str', 'sessionTools?': TOOLS_SERVER, 'signal?': 'any' }, { text: 'str' }, { sessionTools: 'session.tools' }), // (approve: asked before each tool, ({ name, input }) → true, or why not; no tools: one question, one answer. sessionTools: IroWell's tools, as a session has them, never asked about)
+  agent: op('engine', ['helper.agent'], { prompt: 'str', cwd: 'str', 'tools?': list('str'), 'approve?': 'any', 'system?': 'str', 'sessionTools?': TOOLS_SERVER, 'quick?': 'bool', 'signal?': 'any' }, { text: 'str' }, { sessionTools: 'session.tools' }), // (approve: asked before each tool, ({ name, input }) → true, or why not; no tools: one question, one answer. sessionTools: IroWell's tools, as a session has them, never asked about. quick: a short answer, wanted soon and cheaply: the engine's smallest model, or its least reasoning)
   start: op('engine', ['session.start'], SESSION, HANDLE, { tools: 'session.tools' }),
   resume: op('engine', ['session.resume'], { ...SESSION, id: 'str' }, HANDLE, { tools: 'session.tools' }),
   fork: op('engine', ['fork'], { ...SESSION, id: 'str', 'at?': 'str' }, HANDLE, { tools: 'session.tools' }), // (at: the last turn it keeps, none: all of them; the turns keep their ids)

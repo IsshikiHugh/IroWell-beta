@@ -2,7 +2,7 @@
 // first, it waits until Codex has begun and ended that: one sent as soon as Codex had taken the request was lost.
 import fs from 'node:fs';
 import path from 'node:path';
-import { addFolder, check, finish, outDir, PORT, REPO, seen, expectSoon, until, startSuite } from '../lib.mjs';
+import { addFolder, check, finish, isGuess, outDir, PORT, REPO, seen, expectSoon, until, startSuite } from '../lib.mjs';
 
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'codex-cold-')), state = path.join(work, 'native');
 fs.mkdirSync(state);
@@ -11,8 +11,8 @@ process.env.IRO_TEST_CODEX_STATE = state;
 process.env.CODEX_HOME = path.join(work, 'codex-home');
 const { client, cmd, browser, page } = await startSuite(PORT, { dialog: () => new Promise(() => {}) });
 const asked = () => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-  .filter((r) => ['turn/start', 'thread/compact/start'].includes(r.method)).map((r) => r.params.input?.[0].text || 'COMPACT').join();
-const threadFile = () => path.join(state, fs.readdirSync(state).find((f) => /^[0-9a-f-]{36}\.json$/.test(f)));
+  .filter((r) => ['turn/start', 'thread/compact/start'].includes(r.method) && !isGuess(r)).map((r) => r.params.input?.[0].text || 'COMPACT').join();
+const threadFile = () => path.join(state, fs.readdirSync(state).find((f) => /^[0-9a-f-]{36}\.json$/.test(f) && !JSON.parse(fs.readFileSync(path.join(state, f), 'utf8')).ephemeral)); // (the session's: not a helper's)
 const turns = () => JSON.parse(fs.readFileSync(threadFile(), 'utf8')).turns;
 const done = (n) => until(() => { try { return turns().length === n && turns().every((t) => t.status === 'completed'); } catch { return false; } }, 10000);
 const dialog = page.locator('.dlg');

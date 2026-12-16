@@ -6,7 +6,7 @@ An engine is what runs a conversation: Claude Code, Codex. Everything that can d
 
 |  | Supported | Not finished | Not possible |
 | --- | --- | --- | --- |
-| Claude | 26 of 27 | 0 | 1 |
+| Claude | 25 of 27 | 0 | 2 |
 | Codex | 26 of 27 | 0 | 1 |
 
 **What the page does without a feature**
@@ -25,12 +25,13 @@ The engine can't do it.
 | Feature | On the page | Why | Without it |
 | --- | --- | --- | --- |
 | `runtime.install` | Install button in Settings | Claude Code comes with IroWell: updating the server updates it | note: how to install it by hand |
+| `suggest` | A guess at your next message | Claude Code doesn’t guess the next message itself | fallback: IroWell asks the engine’s helper agent (helper.agent) for one, quick |
 
 ### Codex
 
 | Feature | On the page | Why | Without it |
 | --- | --- | --- | --- |
-| `suggest` | A guess at your next message | Codex 0.173 and 0.174 answer `thread/prediction/request` with “not implemented yet” | absent |
+| `suggest` | A guess at your next message | Codex 0.173 and 0.174 answer `thread/prediction/request` with “not implemented yet” | fallback: IroWell asks the engine’s helper agent (helper.agent) for one, quick |
 
 ## Not finished
 
@@ -121,7 +122,7 @@ None.
 | `context` | How full the context is, and what fills it | ✓ | ✓ | grey |
 | `tasks` | Background tasks: the list, stopping one, which session a process left running belongs to | ✓ | ✓ | absent |
 | `side` | /btw | ✓ | ✓ | grey |
-| `suggest` | A guess at your next message | ✓ | — | absent |
+| `suggest` | A guess at your next message | — | — | fallback: IroWell asks the engine’s helper agent (helper.agent) for one, quick |
 
 ### Background helpers
 

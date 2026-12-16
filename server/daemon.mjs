@@ -5,21 +5,16 @@ import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import { randomUUID, createHash } from 'node:crypto';
 import { execFileSync, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createCore } from './core/index.mjs';
+import { openEngine } from './engines/registry.mjs';
 import { claudeEngine } from './engines/claude/index.mjs';
-import { AUTH_BIN, CLAUDE_BIN, CLAUDE_DIR, checkCli, defaultMode, listSessions, setting, settingFiles } from './engines/claude/cli.mjs';
-import { readRange } from './engines/claude/transcripts.mjs';
-import { transcriptFiles } from './engines/claude/usage.mjs';
-import { parseNotifications } from './engines/claude/translate.mjs';
 import codexEngine, { installationIn } from './engines/codex/index.mjs';
-import { CodexRpc } from './engines/codex/rpc.mjs';
 import { handoverOf, migrate, relay } from './core/legacy.mjs';
-import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, SEND_WAIT_MS, sessionMessage, sessionNotes, isSessionMessage } from './shared.mjs';
+import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, SEND_WAIT_MS, sessionMessage, sessionNotes, isSessionMessage, taskNotifications, readRange } from './shared.mjs';
 import { ago, grep, outline, show, stamp, turnsOf } from './history.mjs';
 import { KEEP_DAYS, engineUsage } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
@@ -53,7 +48,7 @@ const UI_PROMPT_FILE = SKILLS_DIR && path.join(SKILLS_DIR, 'system-prompt.md');
 const TOOLS_FILE = fileURLToPath(new URL('./tools.mjs', import.meta.url));
 // The notes a message IroWell sent stands for ([]: the user wrote it): background jobs that ended, other sessions' messages.
 const notesIn = (text) => (/^<(task-notification|session-message)>/.test(text.trimStart())
-  ? text.trimStart().split(/(?<=<\/(?:task-notification|session-message)>)\s*/).flatMap((b) => (isSessionMessage(b) ? sessionNotes(b) : parseNotifications(b))) : []);
+  ? text.trimStart().split(/(?<=<\/(?:task-notification|session-message)>)\s*/).flatMap((b) => (isSessionMessage(b) ? sessionNotes(b) : taskNotifications(b))) : []);
 const readPrompt = (file) => { try { return fs.readFileSync(file, 'utf8').trim(); } catch { return ''; } };
 // (remotePrompt: what a session is told besides while the user is on another computer; see "where the user is")
 // The user's style (Settings → System prompt → Your style): kept by the client on the user's computer and given to
@@ -74,10 +69,24 @@ function code(fresh = false) {
   codeTaken = { at: Date.now(), code: fingerprint(SOURCE, SKILLS_DIR || null) };
   return codeTaken.code;
 }
-// `node daemon.mjs --check-cli` (install.sh): exits 0 when this release's Claude Code runs, else 1 with what
-// is wrong. Nothing else of the daemon runs.
-if (process.argv[2] === '--check-cli') {
-  const { why } = await checkCli();
+// The engines of this server, as the core runs them (none but the tests' with IRO_TEST_ENGINES_ONLY).
+const ENGINES = process.env.IRO_TEST_ENGINES_ONLY ? [] : [claudeEngine(), codexEngine];
+// Whether the engines installed here run, and those of `ids` (comma-separated) whether installed or not, as each one's
+// runtime says (its contract's `runtime`; installed: it says where): '' if they do, else why the first that doesn't.
+// Each is opened for the question alone, in its own folder; nothing is written.
+async function runtimesWhy(ids = '') {
+  const named = ids.split(',');
+  for (const engine of ENGINES) {
+    const r = await openEngine(engine, { home: path.join(DIR, 'engines', engine.id), event: () => {}, narrow: () => {}, log: () => {} }).runtime();
+    if (!r.ok && (r.path || named.includes(engine.id))) return r.why || `${engine.label} does not run`;
+  }
+  return '';
+}
+// `node daemon.mjs --check-engines [ids]` (install.sh, and a retiring daemon before it starts this release): exits 0
+// when the engines installed here and those named run, else 1 with why. Nothing else of the daemon runs.
+// (--check-cli: Claude's, as daemons from before 2026-12-15 ask.)
+if (process.argv[2] === '--check-engines' || process.argv[2] === '--check-cli') {
+  const why = await runtimesWhy(process.argv[2] === '--check-cli' ? 'claude' : process.argv[3]);
   if (why) console.error(why);
   process.exit(why ? 1 : 0);
 }
@@ -89,14 +98,6 @@ if (process.argv[2] === '--prepare-codex') {
       if (runtime.status().source !== 'pinned') await runtime.install(); // (an earlier pinned one: the new version too)
       await runtime.check();
     }
-    process.exit(0);
-  } catch (e) { console.error(e.message); process.exit(1); }
-}
-if (process.argv[2] === '--check-engines') {
-  try {
-    const engines = (process.argv[3] || '').split(',');
-    if (engines.includes('claude')) { const { why } = await checkCli(); if (why) throw new Error(why); }
-    if (engines.includes('codex')) { const rpc = new CodexRpc(installationIn(path.join(DIR, 'engines', 'codex'))); await rpc.start(); await rpc.stop(); }
     process.exit(0);
   } catch (e) { console.error(e.message); process.exit(1); }
 }
@@ -197,7 +198,7 @@ let usages = new Map(); // engine id -> its usage (engineUsage: below, once the 
 const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: () => remote, emit, partial, log, holdMs: HOLD_MS,
   signinMs: Number(process.env.IRO_AUTH_POLL_MS) || 15000, // (shorter in the tests)
   onAccount: (engine, a, key) => usages.get(engine)?.know(key), resolveDir, addFolder: (d) => addFolder(d), saveMedia, shownOf, defaultsOf: (engine) => settings.engineDefaults?.[engine] || null,
-  engines: [...(process.env.IRO_TEST_ENGINES_ONLY ? [] : [claudeEngine({ suggests: () => settings.suggest && subscribers.size > 0 }), codexEngine]),
+  engines: [...ENGINES,
     ...(process.env.IRO_TEST_ENGINES ? (await import(pathToFileURL(process.env.IRO_TEST_ENGINES).href)).default : [])],
   resetEvents: (sid, seqs) => forgetEvents(seqs), workOf: (s) => workplace(s),
   instructions: () => uiPrompt(), skills: () => skillList(),
@@ -592,39 +593,26 @@ function bashOf(u) {
   const one = (set) => (set.size === 1 ? [...set][0] : null);
   return said.size ? one(said) : named.size ? one(named) : /^run-/.test(u.unit) ? one(any) : null;
 }
-// For units no Bash call here started: the session of the systemd-run command that names each in a transcript,
-// written within five minutes before it started, or hours before when its output says it started it (those first). Read once per unit,
-// in the transcripts written to since the first of them started.
+// For units no Bash call here started: the conversation, of any engine, whose systemd-run command names each, run
+// within five minutes before it started, or hours before when its output says it started it (those first). Looked
+// for once per unit, in the conversations written to since the first of them started (their history: the engine's `read`).
 async function searchTranscripts(list) {
-  const since = Math.min(...list.map((u) => u.started)) - 60e3;
-  const recent = [];
-  for (const f of transcriptFiles(path.join(CLAUDE_DIR, 'projects'), { subagents: true })) {
-    try { if ((await fs.promises.stat(f)).mtimeMs >= since) recent.push(f); } catch {}
+  const since = Math.min(...list.map((u) => u.started)) - 60e3, names = list.map((u) => unitName(u.unit));
+  const recent = (await core.conversations()).filter((x) => x.at >= since);
+  const calls = new Map(); // engine and item id -> { cid, t, cmd }
+  const said = new Map(); // the same -> the units its output says it started
+  for (const x of recent) {
+    let events;
+    try { events = await core.read(x); } catch { continue; }
+    let at = 0; // (an item that doesn't say when: the time of what came before it)
+    for (const e of events) {
+      if (e.at) at = e.at;
+      if (e.type !== 'item' || e.tool !== 'command' || !/\bsystemd-run\b/.test(e.command) || !names.some((n) => e.command.includes(n)) || !at) continue;
+      calls.set(`${x.engine} ${e.id}`, { cid: x.id, t: at, cmd: e.command });
+      said.set(`${x.engine} ${e.id}`, startedUnits(e.output || ''));
+    }
   }
-  const files = [];
-  for (let i = 0; i < recent.length; i += 200) {
-    const args = ['-lF', ...list.flatMap((u) => ['-e', unitName(u.unit)]), '--', ...recent.slice(i, i + 200)];
-    try { files.push(...(await runSd('grep', args, 300e3)).split('\n').filter(Boolean)); } catch (e) { files.push(...String(e.stdout || '').split('\n').filter(Boolean)); } // (1: none; 2: some unreadable)
-  }
-  const calls = new Map(); // tool_use id -> { cid, t, cmd }
-  const said = new Map(); // tool_use id -> the units its output says it started
-  for (const f of files) {
-    try {
-      const rl = readline.createInterface({ input: fs.createReadStream(f, 'utf8'), crlfDelay: Infinity });
-      for await (const l of rl) {
-        const use = l.includes('systemd-run') && l.includes('"tool_use"'), result = l.includes('Running as unit');
-        if (!use && !result) continue;
-        let m;
-        try { m = JSON.parse(l); } catch { continue; }
-        for (const b of Array.isArray(m.message?.content) ? m.message.content : []) {
-          // (the same call can come again in an entry with no time: the one with its time counts)
-          if (b.type === 'tool_use' && typeof b.input?.command === 'string' && /\bsystemd-run\b/.test(b.input.command) && Date.parse(m.timestamp)) calls.set(b.id, { cid: m.sessionId, t: Date.parse(m.timestamp), cmd: b.input.command });
-          else if (b.type === 'tool_result') said.set(b.tool_use_id, startedUnits(typeof b.content === 'string' ? b.content : JSON.stringify(b.content)));
-        }
-      }
-    } catch {}
-  }
-  log(`units: ${list.map((u) => u.unit).join(' ')} looked for in ${recent.length} transcript(s): named in ${files.length}, ${calls.size} systemd-run call(s)`);
+  log(`units: ${list.map((u) => u.unit).join(' ')} looked for in ${recent.length} conversation(s): ${calls.size} systemd-run call(s) name them`);
   for (const u of list) {
     let best = null;
     for (const [id, c] of calls) {
@@ -635,7 +623,7 @@ async function searchTranscripts(list) {
     }
     if (best && unitRuns.has(u.inv) && !bound[u.inv]) {
       saveUnit(u.inv, { unit: u.unit, cid: best.cid, cmd: u.cmd, started: u.started, cwd: u.cwd, how: 'transcript' });
-      log(`unit ${u.unit} bound to session ${best.cid} (its transcript)`);
+      log(`unit ${u.unit} bound to session ${best.cid} (its history)`);
     }
   }
 }
@@ -926,6 +914,9 @@ function resolveDir(input) {
 // Every engine's is kept the same way (./usage.mjs): its own limits op answers; it is asked at most once per USAGE_GAP,
 // whoever asks (the sampler, a client coming back to the page), except that the sampler's first ask in a slot goes.
 const USAGE_GAP = (Number(process.env.IRO_USAGE_GAP_MIN) || 5) * 60 * 1000;
+// An update has begun (set by retire, below): this daemon hands its sessions over and stops writing shared files.
+// Declared up here: the usage set up below asks it while the module is still loading.
+let retiring = null; // { sock, target: the new daemon's connection, ready }
 // (IRO_NO_USAGE_RECORD: a test that brings its own usage history: nothing is sampled.)
 const USAGE_FILES = { write: writeFileAtomic, off: () => !!retiring, idle: !!process.env.IRO_NO_USAGE_RECORD, log };
 // One sample per interval (Settings: 30 minutes by default), taken on the local clock (:00 and :30), looked at every minute.
@@ -956,7 +947,7 @@ const addFolder = (dir) => changeFolders((all) => !all.includes(dir) && [...all,
 // Directories of recent sessions on this host, newest first (for the folder picker, and the first start).
 async function recentDirs(limit = 20) {
   const seen = new Set();
-  for (const x of await listSessions({ limit: 300 })) {
+  for (const x of await core.conversations({ limit: 300 })) { // (every engine's, the newest first)
     const d = x.cwd;
     if (!d || seen.has(d) || !resolveDir(d)) continue;
     seen.add(d);
@@ -1375,17 +1366,6 @@ const handlers = {
     return { path: dir, dirs };
   },
   recentDirs() { return recentDirs(20); },
-  // What a new session starts with in `cwd` when Settings names no default: the mode and effort Claude's own settings give.
-  claudeDefaults(c, { cwd }) {
-    const dir = resolveDir(cwd) || os.homedir();
-    // modelSettings: an effort per model, which beats the plain effortLevel.
-    const modelEfforts = {};
-    for (const f of settingFiles(dir).reverse()) {
-      const ms = readJson(f, {})?.modelSettings;
-      for (const [m, v] of Object.entries(ms && typeof ms === 'object' ? ms : {})) if (typeof v?.effortLevel === 'string') modelEfforts[m] = v.effortLevel;
-    }
-    return { mode: defaultMode(dir), effort: setting(dir, (j) => j?.effortLevel), modelEfforts };
-  },
   getSettings() { return shownSettings(); },
   // The user's style as the client keeps it (see STYLE_FILE): `at` says which is newer, so a client that has an older one
   // (or none) never writes over what another computer's client gave.
@@ -1451,7 +1431,6 @@ const SENT = Symbol('reply already sent');
 const clients = new Set(); // every connection (the UI's pipes, and a new daemon adopting our sessions)
 const moving = new Map(); // sid -> promise, settled once the new daemon has been told
 const movedAway = (sid) => moving.has(sid);
-let retiring = null; // { sock, target: the new daemon's connection, ready }
 
 const liveOwn = () => [...sessions.values()].filter((s) => alive(s) && !moving.has(s.id));
 const btwBusy = (s) => [...btwThreads.values()].some((t) => t.busy && (!s || (t.claudeSessionId && t.claudeSessionId === nativeOf(s) && (t.engine || 'claude') === s.engine)));
@@ -1498,25 +1477,18 @@ async function tryHandover() {
   } finally { handing = false; }
 }
 
-// Whether the release of daemon.mjs `file` can run its Claude Code: '' if so, else why not (its
-// --check-cli). With one that can't, every session it took over would fail at once. An install checks
-// that, but a release can break after it. (A release from before --check-cli would start as a daemon
-// instead: it is not asked. 25 s: the client gives up on a command after 30.) Of what it printed, the line
-// that says why: its own, or the error a release that can't even load dies of (Node ends with its version).
-// Its Claude Code is checked as before; with Codex sessions to hand over, its Codex runtime too (--check-engines,
-// a release that knows it). A release with no Claude SDK at all (a Codex-only host) has no Claude Code to check.
+// Whether the release of daemon.mjs `file` runs the engines installed here and those of the sessions it is to take
+// over: '' if so, else why not (its --check-engines). With one that can't, every session it took over would fail at once. An install checks
+// that, but a release can break after it. 25 s: the client gives up on a command after 30. Of what it printed, the
+// line that says why: its own, or the error a release that can't even load dies of (Node ends with its version).
 function releaseCheck(file) {
-  const text = fs.readFileSync(file, 'utf8');
-  if (!text.includes("'--check-cli'")) return null;
-  const claude = fs.existsSync(path.join(path.dirname(file), 'node_modules', '@anthropic-ai', 'claude-agent-sdk'));
-  if (text.includes("'--check-engines'") && liveOwn().some((s) => s.engine === 'codex')) return ['--check-engines', [...(claude ? ['claude'] : []), 'codex'].join(',')];
-  return claude ? ['--check-cli'] : null;
+  return fs.readFileSync(file, 'utf8').includes("'--check-engines'") ? ['--check-engines', [...new Set(liveOwn().map((s) => s.engine))].join(',')] : null;
 }
 const releaseCli = (file, check = releaseCheck(file)) => !check ? Promise.resolve('')
   : new Promise((resolve) => execFile(process.execPath, [file, ...check], { cwd: path.dirname(file), timeout: 25000 }, (e, _out, err) => {
     const said = String(err).split('\n').map((l) => l.trim()).filter(Boolean);
-    resolve(!e ? '' : said.find((l) => /^(\w*Error\b|Claude Code at|no Claude Code)/.test(l)) || said.filter((l) => !/^Node\.js v\d/.test(l)).pop()
-      || (e.killed ? 'its Claude Code did not answer in 25 s' : e.message));
+    resolve(!e ? '' : said.find((l) => /^\w*Error\b/.test(l)) || said.filter((l) => !/^Node\.js v\d/.test(l)).pop()
+      || (e.killed ? 'its engines did not answer in 25 s' : e.message));
   }));
 
 Object.assign(handlers, {
@@ -2638,14 +2610,13 @@ probe.on('error', async () => {
   fs.mkdirSync(DIR, { recursive: true });
   const elsewhere = hostElsewhere();
   if (elsewhere) { log(`IroWell runs on ${elsewhere}, which shares ${DIR} with this machine: not starting here`); process.exit(1); }
-  // Started to take over from a retiring daemon (an update), this one first checks that its Claude Code
-  // runs: with one that doesn't, every session it took would fail at once, so it leaves them where they
-  // are. (The retiring daemon asked the same before it retired, unless it is older than that question.)
+  // Started to take over from a retiring daemon (an update), this one first checks that the engines installed here
+  // and those of the sessions it hands over (IRO_TAKEOVER_ENGINES) run: with one that doesn't, every session it took
+  // would fail at once, so it leaves them where they are. (The retiring daemon asked the same before it retired.)
   // A socket left by a daemon that died is no one to take over from.
   const retiringSocks = fs.readdirSync(DIR).filter((f) => /^old-[0-9a-f]{8}\.sock$/.test(f)).map((f) => path.join(DIR, f));
   if ((await Promise.all(retiringSocks.map(listening))).some(Boolean)) {
-    const needsClaude = process.env.IRO_TAKEOVER_ENGINES == null ? !!CLAUDE_BIN : process.env.IRO_TAKEOVER_ENGINES.split(',').includes('claude');
-    const why = needsClaude ? (await checkCli()).why : '';
+    const why = await runtimesWhy(process.env.IRO_TAKEOVER_ENGINES);
     if (why) { log('not taking over the sessions:', why); process.exit(1); }
   }
   if (!takeLock()) { log('another daemon is starting'); process.exit(0); }

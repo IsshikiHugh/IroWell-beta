@@ -171,9 +171,10 @@ export function browserPath() {
 }
 
 // Environment for a Claude session started from a test (drop the variables of an outer Claude Code session, and
-// what an outer IroWell's daemon was told as it took over: the sessions it starts inherit it).
+// what an outer IroWell's daemon was told as it took over or gives its sessions: they inherit it. IRO_ROOT, say, would
+// point a skill's script at the user's own daemon).
 export function cleanEnv(extra = {}) {
-  const env = { ...process.env, IRO_TAKEOVER_ENGINES: undefined, ...extra };
+  const env = { ...process.env, IRO_TAKEOVER_ENGINES: undefined, IRO_ROOT: undefined, IRO_SID: undefined, ...extra };
   for (const k of Object.keys(env)) if (k.startsWith('CLAUDE_CODE_') || ['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'].includes(k)) delete env[k];
   return env;
 }
@@ -593,3 +594,6 @@ export async function endSuite({ browser, client, errors }) {
   client?.kill('SIGTERM');
   return finish();
 }
+// A request of IroWell's guess at the next message (the core's, by an engine's helper agent): a fixture's log of what
+// it was asked holds them besides the session's own.
+export const isGuess = (x) => !!x.params?.ephemeral || /^This is the end of a session/.test(x.params?.input?.[0]?.text || x.params?.prompt || '');

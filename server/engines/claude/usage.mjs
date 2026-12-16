@@ -9,8 +9,7 @@ import { PRICES } from './prices.mjs';
 import { tokensOf } from './translate.mjs';
 
 export const PRICES_VERSION = PRICES.version;
-// What an answer used, as the contract's tokens (no thinking: a transcript doesn't count it apart from the output), and
-// what it cost (null: there is no price for it).
+// What an answer used, as the contract's tokens, and what it cost (null: there is no price for it).
 export function answerUse(model, u, at) {
   const tokens = tokensOf(u), c = u.cache_creation;
   const writes = c && { '5m': c.ephemeral_5m_input_tokens || 0, '1h': c.ephemeral_1h_input_tokens || 0 };

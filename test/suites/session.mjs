@@ -68,6 +68,21 @@ await page.press('#input', 'Enter');
 await page.locator('.meta.result').nth(1).waitFor({ timeout: 15000 });
 check(await page.locator('.approval:not(:has(.q))').count() === 1 && fs.existsSync(path.join(WORK, 'b.txt')), 'the second edit is not asked again');
 
+// ---- an MCP server's form: a field each, a required one asked for, the answers back to the engine by field ----
+await page.fill('#input', "Fill in the tracker's form");
+await page.press('#input', 'Enter');
+const form = page.locator('.approval:has(.form-field)').last();
+check(await seen(form, 15000) && await form.locator('.form-field').count() === 4 && /The tracker needs the issue/.test(await form.innerText()), 'the form shows its text and a field each');
+await form.locator('button:has-text("Submit")').click();
+check(await seen(page.getByText('Please answer: Title')), 'a required field left empty is asked for');
+await form.locator('.form-field:has-text("Title") input').fill('Crash on start');
+await form.locator('.form-field:has-text("Count") input').fill('3');
+await form.locator('.form-field:has-text("Urgent") input').check();
+await form.locator('.form-field:has-text("Tag") select').selectOption('idea');
+await form.locator('button:has-text("Submit")').click();
+const filed = page.locator('.md.assistant:not(.live)', { hasText: 'Filed:' });
+check(await seen(filed, 15000) && (await filed.innerText()).includes('{"title":["Crash on start"],"count":["3"],"urgent":["true"],"tag":["idea"]}'), `the answers reach the engine (${await filed.innerText().catch(() => '')})`);
+
 // ---- a second session, then a reload ----
 await startSession(page, WORK, 'Reply with just: second');
 // (the answer, not the block still typing it out: the two are both there for a moment, the answer hidden)

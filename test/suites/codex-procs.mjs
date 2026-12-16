@@ -1,7 +1,7 @@
 // What a Codex session leaves running on its own (nohup … &), told by the CODEX_THREAD_ID it carries: in its Tasks tab
 // (a subagent's too), reported to Codex when it ends, stopped with the session, and under the ghost by the server's
 // name when it got away. No model calls.
-import { addFolder, check, cleanEnv, eventStream, finish, hold, outDir, PORT, reloadPage, REPO, startSuite, until, wait } from '../lib.mjs';
+import { addFolder, check, cleanEnv, eventStream, finish, hold, isGuess, outDir, PORT, reloadPage, REPO, startSuite, until, wait } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -34,7 +34,7 @@ const notes = (sid) => stream.of(sid).filter((e) => e.kind === 'notify');
 const idle = (sid, n) => until(() => turns(sid) >= n && stream.state(sid) === 'idle', 8000, `turn ${n} ends`);
 const procs = async (sid) => (await ask('activity', { sid })).procs.map((p) => p.pid);
 const listed = (sid, ...js) => until(async () => { const l = await procs(sid); return js.every((j) => l.includes(j.pid())) && l.length === js.length; }, 8000, 'the Tasks tab lists the jobs').catch(() => false);
-const started = () => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.method === 'turn/start');
+const started = () => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.method === 'turn/start' && !isGuess(x));
 const ghost = async (cid) => ((await cmd({ type: 'leftRunning' })).data || []).find((g) => g.cid === cid);
 const run = async (sid, text) => { const n = turns(sid); await ask('send', { sid, text }); await idle(sid, n + 1); };
 

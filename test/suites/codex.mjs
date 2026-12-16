@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { addFolder, check, eventStream, finish, newDraft, onFail, openFolderHistory, outDir, PORT, REPO, reloadPage, startSuite, until } from '../lib.mjs';
+import { addFolder, check, eventStream, finish, isGuess, newDraft, onFail, openFolderHistory, outDir, PORT, REPO, reloadPage, startSuite, until } from '../lib.mjs';
 import { relay } from '../../server/core/legacy.mjs';
 import { eventProblem } from '../../server/engines/contract.mjs';
 
@@ -51,7 +51,7 @@ fs.writeFileSync(path.join(state, 'old-thread.json'), JSON.stringify({ id: 'old-
 const { client, cmd, token, browser, page, pageErrors } = await startSuite(PORT);
 const T = eventStream(PORT, token, cmd);
 const wire = () => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-const calls = (method) => wire().filter((x) => x.method === method);
+const calls = (method) => wire().filter((x) => x.method === method && !isGuess(x)); // (the session's own)
 const last = page.locator('#feed .turn').last();
 let turnsBefore = 0; // (how many turns the feed had when the last message was sent: its own comes after them)
 const send = async (text) => { turnsBefore = await page.locator('#feed .turn').count(); await page.fill('#input', text); await page.press('#input', 'Enter'); };

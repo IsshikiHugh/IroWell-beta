@@ -132,7 +132,7 @@ const ROWS = {
   side: { probe: command('btw') },
   'usage.limits': { probe: onUsage('.chart-sec', /\d%/) },
   'usage.spend': { probe: onUsage('.tok-sec') },
-  suggest: { probe: () => comes(page.locator('#ghost .g', { hasText: 'And now the tests' })) },
+  suggest: { probe: () => comes(page.locator('#ghost .g', { hasText: 'And now the tests' })), want: 'on' }, // (without it: IroWell's guess, by the engine's helper agent)
 };
 for (const f of optional) check(!!ROWS[f] !== LATER.includes(f), `${f} has a row here`);
 

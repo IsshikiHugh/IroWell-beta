@@ -9,5 +9,11 @@ export default [
       // (nothing waits on the user for a moment: the page's bell goes before the edit asks)
       then: (a) => { const color = a.answers?.color?.[0] || ''; return [{ wait: 2000 }, { ...asks, files: [{ path: 'color.txt', how: 'add', added: 1, removed: 0 }] }, write('color.txt', color), { text: 'ok' }]; } },
   ] },
+  // (an MCP server's form, as an engine passes it on: the answers come back by field)
+  { match: /^Fill in the tracker's form/, steps: () => [
+    { form: { text: 'The tracker needs the issue', fields: [{ id: 'title', label: 'Title', kind: 'text', required: true }, { id: 'count', label: 'Count', kind: 'number' },
+      { id: 'urgent', label: 'Urgent', kind: 'bool' }, { id: 'tag', label: 'Tag', kind: 'choice', options: [{ id: 'bug', label: 'Bug' }, { id: 'idea', label: 'Idea' }] }] },
+      then: (a) => [{ text: `Filed: ${JSON.stringify(a.answers || null)}` }] },
+  ] },
   { match: /^Write b\.txt/, steps: [{ ...asks, files: [{ path: 'b.txt', how: 'add', added: 1, removed: 0 }] }, write('b.txt', 'b'), { text: 'ok2' }] },
 ];

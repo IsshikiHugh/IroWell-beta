@@ -176,6 +176,8 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
         if (of) s.announced = null;
         s.items.clear();
         s.turnSaid = '';
+        s.turnAsked = of ? s.asked : null; // (what the user asked in it: a guess at the next message follows)
+        s.guess?.abort();
         if (s.reportsSending && e.by === 'user') { s.reportTurn = { turn: e.turn, reports: s.reportsSending }; s.reportsSending = null; }
         mark(s, e.turn, of ? s.announcedSeq : event(s, { kind: 'ev', ev: e }));
         if (of) event(s, { kind: 'ev', ev: e, of });
@@ -203,6 +205,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
         const ms = Date.now() - (s.turnStart || Date.now());
         s.turn = s.turnOf = s.turnStart = null;
         s.lastTurn = e.turn;
+        if (e.how === 'done' && s.turnAsked && s.turnSaid && missing(s, 'suggest') && !missing(s, 'helper.agent')) void guess(s, e.turn, s.turnAsked, s.turnSaid);
         s.answeredAt = Date.now();
         s.items.clear();
         s.pending.clear();
@@ -326,6 +329,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   function announce(s, m) {
     s.turnStart = s.lastMsgAt = Date.now();
     s.announced = m.qid;
+    s.asked = m.text;
     s.announcedSeq = event(s, { kind: 'user_text', text: m.text, uuid: m.qid, images: m.images.map((im) => ({ media_type: im.media_type, ...saveMedia(im), placed: !!im.placed, label: im.label })), shown: m.shown, ...(m.via ? { via: m.via } : {}) });
     if (!s.named && s.title === 'New session') retitle(s, m.text.trim().split('\n')[0].slice(0, 60));
     settleState(s);
@@ -635,6 +639,24 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     activity(_c, { sid }) { const s = open(sid); return { state: s.state, turnStart: s.turnStart, tasks: tasksOf(s), procs: procsOf(s) }; },
     async stopTask(_c, { sid, taskId }) { await open(sid).run.stopTask({ id: taskId }); },
   };
+  // ---- a guess at the next message, for an engine that doesn't make one itself: one quick question to its helper
+  // agent after a turn of the user's, at most two at once, none past a minute ----
+  const guessing = new Set();
+  async function guess(s, turn, asked, said) {
+    if (!suggests()) return;
+    const stop = s.guess = new AbortController(), timer = setTimeout(() => stop.abort(), 60000);
+    guessing.add(stop);
+    if (guessing.size > 2) { const old = guessing.values().next().value; guessing.delete(old); old.abort(); }
+    const prompt = 'This is the end of a session between a user and a coding assistant.\n\n'
+      + `User: ${asked.slice(-1500)}\n\nAssistant: ${said.slice(-3000)}\n\n`
+      + 'Write the message the user will most likely send next: a natural follow-up request, at most 15 words, '
+      + 'in the user\'s language, no quotes. Reply with only that message. Reply with just - only if the work is '
+      + 'clearly finished and nothing would naturally follow.';
+    let text = '';
+    try { ({ text } = await api(s.engine).agent({ prompt, cwd: s.cwd, quick: true, signal: stop.signal })); } catch (e) { if (!stop.signal.aborted) log(`[${s.id}] guess: ${e.message}`); return; } finally { clearTimeout(timer); guessing.delete(stop); if (s.guess === stop) s.guess = null; }
+    text = String(text || '').trim().split('\n')[0].replace(/^["'“]|["'”]$/g, '').trim();
+    if (text && text !== '-' && !stop.signal.aborted && suggests() && s.lastTurn === turn && !s.turn && !s.outbox.length) event(s, { kind: 'suggest', text: text.slice(0, 200) });
+  }
   // What the page's status line shows.
   const statsOf = (s) => {
     const work = workOf(s), { input, output, cost, ms } = s.used;

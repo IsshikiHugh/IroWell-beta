@@ -39,7 +39,8 @@ function usage(t, turn) {
   const last = { totalTokens: 42000, inputTokens: 40000, cachedInputTokens: 30000, outputTokens: 2000, reasoningOutputTokens: 500 };
   t.total = Object.fromEntries(Object.entries(last).map(([k, n]) => [k, n + (t.total?.[k] || 0)]));
   notify('thread/tokenUsage/updated', { threadId: t.id, turnId: turn.id, tokenUsage: { last, total: t.total, modelContextWindow: 200000 } });
-  // (and in the log Codex keeps of every conversation)
+  // (and in the log Codex keeps of every conversation but an ephemeral one, which it keeps nowhere)
+  if (t.ephemeral) return;
   const file = path.join(process.env.CODEX_HOME || dir, 'sessions', `rollout-${t.id}.jsonl`), old = fs.existsSync(file), line = (type, payload) => JSON.stringify({ timestamp: new Date().toISOString(), type, payload }) + '\n';
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const row = (u) => ({ input_tokens: u.inputTokens, cached_input_tokens: u.cachedInputTokens, output_tokens: u.outputTokens, total_tokens: u.totalTokens });

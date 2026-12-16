@@ -263,9 +263,9 @@ function create(host) {
   }
   // (IroWell's tools, as Codex is given an MCP server: the user's own are kept beside it)
   const toolsServer = (t) => ({ command: t.command, args: t.args, env: t.env, default_tools_approval_mode: 'approve', tool_timeout_sec: 900 });
-  async function agent({ prompt, cwd, tools = [], approve, system, sessionTools, signal }) {
+  async function agent({ prompt, cwd, tools = [], approve, system, sessionTools, quick, signal }) {
     await rpc.start();
-    const { thread } = await rpc.call('thread/start', { cwd, ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only', serviceName: 'irowell', ...(system ? { developerInstructions: system } : {}),
+    const { thread, model } = await rpc.call('thread/start', { cwd, ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only', serviceName: 'irowell', ...(system ? { developerInstructions: system } : {}),
       ...(sessionTools ? { config: { [`mcp_servers.${sessionTools.name}`]: toolsServer(sessionTools) } } : {}) });
     let turn = null;
     const H = { text: '', tools, approve };
@@ -275,7 +275,11 @@ function create(host) {
     const stop = () => { if (turn) rpc.call('turn/interrupt', { threadId: thread.id, turnId: turn }).catch(() => {}); H.done(new Error('Stopped')); };
     signal?.addEventListener('abort', stop, { once: true });
     try {
-      ({ turn: { id: turn } } = await rpc.call('turn/start', { threadId: thread.id, input: [{ type: 'text', text: prompt }] }));
+      // (quick: the thread's model at the least reasoning it offers)
+      const RANK = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'], rank = (e) => (RANK.includes(e.id) ? RANK.indexOf(e.id) : RANK.length);
+      const least = quick && model && ((await models({ cwd }).catch(() => null))?.models.find((m) => m.id === model)?.efforts || []).reduce((a, e) => (!a || rank(e) < rank(a) ? e : a), null)?.id;
+      ({ turn: { id: turn } } = await rpc.call('turn/start', { threadId: thread.id, input: [{ type: 'text', text: prompt }],
+        ...(least ? { collaborationMode: { mode: 'default', settings: { model, reasoning_effort: least, developer_instructions: null } } } : {}) }));
       await over;
       return { text: H.text };
     } finally {

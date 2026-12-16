@@ -43,6 +43,23 @@ export function sessionNotes(text) {
   return out;
 }
 export const isSessionMessage = (text) => String(text).trimStart().startsWith(`<${SM}>`);
+// IroWell's report of background work that ended (written as Claude Code writes its own, which its engine reads the
+// same way): a <task-notification> as a note ({ source, taskId, status, title, exit?, body, toolUses?, durationMs? }),
+// or null. `taskId` is not shown.
+export function taskNotification(text) {
+  text = String(text);
+  if (!text.trimStart().startsWith('<task-notification>')) return null;
+  const tag = (t) => (new RegExp(`<${t}>([\\s\\S]*?)</${t}>`).exec(text)?.[1] ?? '').trim();
+  const num = (t) => { const v = tag(t); return v ? Number(v) : undefined; };
+  const summary = tag('summary'), exit = /exit code (\d+)/.exec(summary);
+  const named = /^(Agent|Background command|Monitor|Workflow) "([\s\S]*)" \w+/.exec(summary); // Agent "Find X" finished
+  const body = tag('result'), MAX = 8000;
+  const note = { source: named?.[1] === 'Agent' ? 'agent' : 'task', taskId: tag('task-id'), status: tag('status'), title: named?.[2] || summary,
+    exit: exit ? Number(exit[1]) : undefined, body: body.length > MAX ? `${body.slice(0, MAX)}\n… (${body.length - MAX} more chars)` : body, toolUses: num('tool_uses'), durationMs: num('duration_ms') };
+  return Object.fromEntries(Object.entries(note).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+}
+// Every note of a message that holds several (reports of jobs that ended together).
+export const taskNotifications = (text) => String(text).split(/(?<=<\/task-notification>)\s*/).map(taskNotification).filter(Boolean);
 // A conversation gone cold: idle this long and with this much context, the next message has all of it written to the
 // API's cache again, and the page asks first.
 export const COLD_MS = 3600e3, COLD_TOKENS = 100_000;
@@ -52,6 +69,16 @@ export const PROTOCOL = 3;
 // Text from elsewhere, put in a user message to Claude: an @ that starts a word gets a zero-width space after it,
 // so Claude Code reads no `@path` in it as a file to attach (it does so before any permission check).
 export const noMentions = (text) => String(text).replace(/(^|\s)@/g, '$1@\u200b');
+
+// `len` bytes of `file` from `pos` on (zeros past its end).
+export function readRange(file, pos, len) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, pos);
+    return buf;
+  } finally { fs.closeSync(fd); }
+}
 
 // What an editor or the OS leaves in a folder (Finder's .DS_Store, vim's swap files, emacs' backups and
 // locks, a half-written file): not part of skills/, so a fingerprint doesn't change with it.

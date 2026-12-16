@@ -48,7 +48,7 @@ export default defineEngine({
     'context': true,
     'tasks': true,
     'side': true,
-    'suggest': true,
+    'suggest': no('Claude Code doesn’t guess the next message itself'),
 
     'helper.agent': true,
   },

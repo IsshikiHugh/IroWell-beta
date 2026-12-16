@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CLAUDE_DIR } from './cli.mjs';
 import { transcriptFiles } from './usage.mjs';
+import { readRange } from '../../shared.mjs';
 
 export const PROJECTS = path.join(CLAUDE_DIR, 'projects');
 // Where each transcript lives: session id -> its file.
@@ -12,15 +13,7 @@ export function transcriptIndex() {
   for (const f of transcriptFiles(PROJECTS)) index.set(path.basename(f, '.jsonl'), f);
   return index;
 }
-// `len` bytes of `file` from `pos` on (zeros past its end).
-export function readRange(file, pos, len) {
-  const fd = fs.openSync(file, 'r');
-  try {
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, pos);
-    return buf;
-  } finally { fs.closeSync(fd); }
-}
+export { readRange };
 
 // cwd and entrypoint from the head of a transcript (listSessions() sometimes leaves cwd out).
 // entrypoint: "cli" = terminal, "sdk-ts" = IroWell (and other TypeScript SDK apps), "sdk-cli" = `claude -p` runs.

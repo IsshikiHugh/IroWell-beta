@@ -57,7 +57,8 @@ async function runSuite(name) {
     const fd = fs.openSync(log, 'w');
     const iroDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iro-dir-')); // the suite's own daemon state (test/lib.mjs)
     const r = await new Promise((resolve) => {
-      const p = spawn(process.execPath, [file], { env: { ...process.env, IRO_TEST_OUT: dir, IRO_DIR: iroDir, IRO_TEST_PORT: String(port), }, stdio: ['ignore', fd, fd] });
+      const { IRO_ROOT, IRO_SID, ...outer } = process.env; // (an outer IroWell's, of the session that runs the tests: never the tests' daemon)
+      const p = spawn(process.execPath, [file], { env: { ...outer, IRO_TEST_OUT: dir, IRO_DIR: iroDir, IRO_TEST_PORT: String(port), }, stdio: ['ignore', fd, fd] });
       let timedOut = false;
       const timer = setTimeout(() => { timedOut = true; p.kill(); }, end - Date.now());
       p.on('exit', (status) => { clearTimeout(timer); resolve({ status, timedOut }); });

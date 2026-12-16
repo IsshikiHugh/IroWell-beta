@@ -25,7 +25,7 @@ export async function updateRig(name, { installed = false, env: extra = {}, home
 echo "$*" >> '${NPM_LOG}'
 if [ -e '${flag.fail}' ]; then echo "npm: no network" >&2; exit 1; fi
 case "$*" in *@latest*) if [ -e '${flag.latestFail}' ]; then echo "npm error code E403" >&2; exit 1; fi;; esac
-if [ -e '${flag.brk}' ] && ! grep -q boom daemon.mjs; then { echo 'if (!process.argv.includes("--check-cli")) throw new Error("boom");'; cat daemon.mjs; } > daemon.tmp && mv daemon.tmp daemon.mjs; fi
+if [ -e '${flag.brk}' ] && ! grep -q boom daemon.mjs; then { echo 'if (!process.argv.some((a) => a.startsWith("--check-"))) throw new Error("boom");'; cat daemon.mjs; } > daemon.tmp && mv daemon.tmp daemon.mjs; fi
 if [ -s '${flag.badCli}' ] && { [ ! -e node_modules ] || [ -L node_modules ]; }; then
   kind=$(head -n 1 '${flag.badCli}'); tail -n +2 '${flag.badCli}' > '${flag.badCli}.t'; mv '${flag.badCli}.t' '${flag.badCli}'
   rm -f node_modules; mkdir node_modules

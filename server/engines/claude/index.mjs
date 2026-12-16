@@ -12,7 +12,7 @@ import { defineEngine } from '../registry.mjs';
 import support from './support.mjs';
 import { AUTH_BIN, CLAUDE_BIN, CLAUDE_DIR, HAIKU_TURN, checkCli, newerSdk, defaultMode, getSessionMessages, inbox, listSessions, oneShot, query, renameSession, setting, thinkingArgs } from './cli.mjs';
 import { PROJECTS, readRange, transcriptEntries, transcriptEntry, transcriptIndex, transcriptMeta, withSchedules } from './transcripts.mjs';
-import { PRICES_VERSION, fromApi, fromMessage, spendRows, windowsOf as limitWindows } from './usage.mjs';
+import { PRICES_VERSION, answerUse, fromApi, fromMessage, spendRows, windowsOf as limitWindows } from './usage.mjs';
 import { byOf, commandOutput, createReader, endOf, limitNotice, noticeOf, originNote, parseNotifications, placeImages, pointOf, readEvents, some, sumTokens, taskNote, textOf, toolItem } from './translate.mjs';
 
 const COLD_MS = 3600e3; // (how long the API keeps a conversation cached after an answer)
@@ -78,7 +78,7 @@ function scopeOf(updates) {
   return [[...rules, ...dirs].join(', '), where].filter(Boolean).join(' ') || 'from now on';
 }
 
-export function claudeEngine(deps = {}) { return defineEngine({ ...support, create: (host) => create(host, deps) }); }
+export function claudeEngine() { return defineEngine({ ...support, create }); }
 export default claudeEngine();
 
 // What /usage shows (the plan's windows, the session's totals), asked of a running CLI: an API the SDK marks experimental.
@@ -89,8 +89,7 @@ const usageOf = (q) => {
 // Its plan windows as the contract has them (none when the login has no plan limits).
 const windowsOf = (u) => limitWindows((u?.rate_limits_available !== false && u?.rate_limits) || {});
 
-// `deps`: suggests() whether anyone wants a guess at the next message.
-function create(host, { suggests = () => false } = {}) {
+function create(host) {
   const live = new Map(); // native id -> the session that has it open
   const all = new Set(); // every session open here
 
@@ -119,7 +118,7 @@ function create(host, { suggests = () => false } = {}) {
   function begin(S, id, by) {
     if (S.run?.id === id) return;
     if (S.run) end(S, null); // (another one came in its middle: what ran is over)
-    S.run = { id, by, at: Date.now(), stopped: false, said: '', used: new Map() };
+    S.run = { id, by, at: Date.now(), stopped: false, used: new Map(), models: new Map() };
     emit(S, { type: 'turn.start', turn: id, by, at: S.run.at });
     if (by === 'user') {
       const m = S.sending?.uuid === id ? S.sending.msg : null;
@@ -178,7 +177,6 @@ function create(host, { suggests = () => false } = {}) {
     for (const e of items) {
       if (e.kind === 'tool' && e.phase === 'start') S.turnOfUse.set(e.id, e.turn);
       if (e.kind === 'thinking' && !e.text && !S.started.has(e.id)) continue; // (a thought Claude Code kept to itself)
-      if (e.kind === 'text' && !e.parent && S.run && e.turn === S.run.id) S.run.said = e.text;
       if (e.phase === 'end') S.started.delete(e.id); else S.started.add(e.id);
       emit(S, e);
     }
@@ -201,8 +199,8 @@ function create(host, { suggests = () => false } = {}) {
     }
     for (const [id, a] of S.asks) { emit(S, { type: 'ask.done', id, how: 'gone' }); a.resolve({ behavior: 'deny', message: 'The turn ended before it was answered.' }); }
     S.asks.clear();
-    let cost;
-    if (m?.total_cost_usd != null) { const d = m.total_cost_usd - (S.cost || 0); S.cost = m.total_cost_usd; if (d >= 0) cost = d; }
+    // (what it cost: its answers at the prices of Claude's table, as the Usage page has them; none when one has no price)
+    const costs = [...run.used].map(([k, u]) => answerUse(run.models.get(k), u, run.at).cost), cost = costs.includes(null) ? null : costs.reduce((a, b) => a + b, 0);
     const how = m ? endOf(m, run.stopped) : failed ? { how: 'failed', error: failed } : { how: run.stopped ? 'interrupted' : 'done' };
     S.run = null; // (the next message may come as soon as this one's end is told)
     S.lastTurn = run.id;
@@ -221,33 +219,6 @@ function create(host, { suggests = () => false } = {}) {
     const windows = windowsOf(use);
     if (windows.length) host.event(null, { type: 'limits', windows });
     if (cfg?.applied && !S.chosenEffort) { S.effort = cfg.applied.effort || undefined; tellSettings(S); }
-    if (how.how === 'done' && run.by === 'user' && run.said && S.prompt) void guess(S, run.id, S.prompt, run.said);
-  }
-
-  // ---- a guess at the next message: a CLI of its own each (hundreds of MB), at most two at once, none past a minute ----
-  const guessing = new Set();
-  async function guess(S, turn, prompt, answer) {
-    if (!suggests()) return;
-    const ask = 'This is the end of a session between a user and a coding assistant.\n\n'
-      + `User: ${prompt.slice(-1500)}\n\nAssistant: ${answer.slice(-3000)}\n\n`
-      + 'Write the message the user will most likely send next: a natural follow-up request, at most 15 words, '
-      + 'in the user\'s language, no quotes. Reply with only that message. Reply with just - only if the work is '
-      + 'clearly finished and nothing would naturally follow.';
-    let text = '', q;
-    try {
-      try { S.guess?.close(); } catch {}
-      await oneShot({ prompt: ask, options: { cwd: S.cwd, ...HAIKU_TURN } }, async (x) => {
-        S.guess = q = x;
-        guessing.add(q);
-        if (guessing.size > 2) { const old = guessing.values().next().value; guessing.delete(old); try { old.close(); } catch {} }
-        for await (const m of q) {
-          if (m.type === 'assistant' && m.message.model !== '<synthetic>') text += textOf(m.message.content);
-          if (m.type === 'result') break;
-        }
-      }, 60000);
-    } catch (e) { if (S.lastTurn === turn && !S.run) host.log(`[${S.sid}] guess: ${e.message}`); return; } finally { if (q) guessing.delete(q); if (S.guess === q) S.guess = null; }
-    text = text.trim().split('\n')[0].replace(/^["'“]|["'”]$/g, '').trim();
-    if (text && text !== '-' && S.lastTurn === turn && !S.run) emit(S, { type: 'suggestion', text: text.slice(0, 200), turn });
   }
 
   // ---- background tasks ----
@@ -325,14 +296,14 @@ function create(host, { suggests = () => false } = {}) {
         if (m.message?.model === '<synthetic>' && /not logged in/i.test(textOf(m.message.content))) void account().then((a) => host.event(null, { type: 'account', account: a }), () => {});
         if (!parent && !S.run) wake(S, null);
         // (the turn's tokens: each answer's own, once, as a transcript's are counted (readEvents), not the result's)
-        if (!parent && S.run && m.message?.usage && m.message.model !== '<synthetic>') S.run.used.set(m.message.id || m.uuid, m.message.usage);
+        if (!parent && S.run && m.message?.usage && m.message.model !== '<synthetic>') { S.run.used.set(m.message.id || m.uuid, m.message.usage); S.run.models.set(m.message.id || m.uuid, m.message.model); }
         const turn = turnOf(S, parent);
         if (turn) said(S, S.reader.assistant(m, turn, Date.now()));
         return;
       }
       case 'result':
         if (m.parent_tool_use_id) return;
-        if (!S.run) { if (m.total_cost_usd != null) S.cost = m.total_cost_usd; return; }
+        if (!S.run) return;
         return end(S, m);
     }
   }
@@ -486,7 +457,6 @@ function create(host, { suggests = () => false } = {}) {
       },
     });
     const q = S.q;
-    S.cost = 0;
     void (async () => {
       let why = 'Claude Code stopped';
       try {
@@ -541,7 +511,6 @@ function create(host, { suggests = () => false } = {}) {
         if (effort && effort !== S.effort) { await S.q.applyFlagSettings({ effortLevel: effort }); Object.assign(S, { effort, chosenEffort: true }); }
         tellSettings(S);
         S.notes = notes;
-        S.prompt = text;
         const content = images.length || text.includes('￼') ? placeImages(text, images) : text;
         return deliver(content, { text, images });
       },
@@ -871,9 +840,9 @@ function create(host, { suggests = () => false } = {}) {
       const id = env.CLAUDE_CODE_SESSION_ID, cli = /^\d+$/.test(env.CLAUDE_PID || '') ? Number(env.CLAUDE_PID) : 0; // (its Bash tool says which CLI ran it)
       return id && /^[0-9a-f-]{36}$/.test(id) ? { id, ...(cli ? { runtime: cli } : {}), ...(ancestors.some((a) => !a.own && /(?:^|\/)claude(?:\s|$)/.test(a.cmd)) ? { attached: true } : {}) } : {};
     },
-    async agent({ prompt, cwd, tools = [], approve, system, sessionTools, signal }) {
+    async agent({ prompt, cwd, tools = [], approve, system, sessionTools, quick, signal }) {
       let text = '';
-      await oneShot({ prompt, options: { cwd, tools, maxTurns: tools.length || sessionTools ? 30 : 1, persistSession: false, ...(system ? { systemPrompt: system } : {}),
+      await oneShot({ prompt, options: { cwd, tools, maxTurns: tools.length || sessionTools ? 30 : 1, persistSession: false, ...(system ? { systemPrompt: system } : {}), ...(quick ? { model: HAIKU_TURN.model } : {}),
         ...(sessionTools ? { allowedTools: [`mcp__${sessionTools.name}`], mcpServers: { [sessionTools.name]: { type: 'stdio', command: sessionTools.command, args: sessionTools.args, env: sessionTools.env } } } : {}),
         ...(approve ? { canUseTool: async (name, input) => { const ok = await approve({ name, input }); return ok === true ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: String(ok || 'Not allowed') }; } } : {}) } }, async (q) => {
         signal?.addEventListener('abort', () => { try { q.close(); } catch {} }, { once: true });
