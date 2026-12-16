@@ -10,11 +10,10 @@ const run = (cmd, args, options = {}) => new Promise((resolve, reject) => execFi
 
 // The host runs the IroWell-managed runtime if installed, or the user's own `codex` on PATH or in ~/.local/bin.
 // IRO_NO_LOCAL_CODEX=1 disables discovery of the user's runtime.
-// `dir`: the folder it is installed in; `older`: others where an earlier IroWell may have put it.
-export function codexInstallation(dir, ...older) {
+// `dir`: the folder it is installed in.
+export function codexInstallation(dir) {
   const name = `codex-${CODEX_RUNTIME.version}-${process.platform}-${process.arch}`, root = path.join(dir, name);
-  const binIn = (d) => path.join(d, name, 'node_modules', '@openai', 'codex', 'bin', 'codex.js'), had = older.map(binIn).find((f) => fs.existsSync(f));
-  const bin = had || binIn(dir);
+  const bin = path.join(root, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
   let installing = null, error = '', localVersion = '';
   function local() {
     if (process.env.IRO_NO_LOCAL_CODEX === '1') return null;

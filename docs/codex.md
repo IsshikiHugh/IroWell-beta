@@ -65,7 +65,7 @@ A runtime crash invalidates pending approvals and marks affected conversations d
 
 Updates prepare the exact managed runtime version before activation. A running turn, approval, or managed background task stays with the old daemon. The old runtime must emit `thread/closed` (or report `notLoaded`) before the new one resumes the same `thread.id` and IroWell `sid`. Commands arriving during handover wait. An unload timeout restores the old subscription. Old runtime directories are retained; downgrading requires checking native-history compatibility first.
 
-The first update from an IroWell before Codex followed the contract works the same: the older daemon's Codex sessions are shown, and answered, through a translation of its events and of the page's commands (`server/core/legacy.mjs`) until each moves over. A page newer than a server's protocol (`PROTOCOL` in `server/shared.mjs`) shows none of that server's sessions and offers only its update.
+A page newer than a server's protocol (`PROTOCOL` in `server/shared.mjs`) shows none of that server's sessions and offers only its update.
 
 ## Validation and maintenance
 

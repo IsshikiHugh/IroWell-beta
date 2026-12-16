@@ -48,8 +48,7 @@ check(!after.modal && !after.on && after.time === closed, `closing the dialog st
 // ---- Settings → Plugins: where each widget shows, kept in plugins.json by the client, the widgets drawn again at once ----
 const pl = (sel) => page.locator(`#pluginsView ${sel}`);
 const configFile = path.join(IRO_DIR, 'plugins.json');
-// (a plugins.json of the first version, the where map alone, is read as it was)
-fs.writeFileSync(configFile, JSON.stringify({ still: 'off' }));
+fs.writeFileSync(configFile, JSON.stringify({ where: { still: 'off' } }));
 const config = () => { try { return JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { return {}; } };
 const kept = () => config().where?.clock;
 const widgets = () => page.locator('#widgets .widget').evaluateAll((ws) => ws.map((w) => w.className.match(/plugin-(\w+)/)[1]).join());

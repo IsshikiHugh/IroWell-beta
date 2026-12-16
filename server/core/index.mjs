@@ -86,7 +86,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   function save(s, change = {}) {
     if (!s.nativeSessionId) return;
     try {
-      write(s.engine, s.nativeSessionId, { cwd: s.cwd, title: s.title, color: s.color, t: s.lastMsgAt || s.created, settings: s.choice, used: s.used, outbox: s.outbox, foreign: undefined, ...change }); // (run here now: ours)
+      write(s.engine, s.nativeSessionId, { cwd: s.cwd, title: s.title, color: s.color, t: s.lastMsgAt || s.created, settings: s.choice, used: s.used, outbox: s.outbox, ...change });
       s.unsaved = false;
     } catch (e) {
       if (s.unsaved) return;
@@ -610,9 +610,8 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     async history(_c, { engine, cwd, cursor, limit, all }) {
       if (api(engine).missing('history')) throw new Error(api(engine).missing('history'));
       const { sessions: list, cursor: next } = await api(engine).history({ ...(cwd ? { cwd } : {}), ...(cursor ? { cursor } : {}), limit: limit || 50, ...(all ? { all: true } : {}) });
-      // (one IroWell ran, its record kept: not in another client unless the engine says so; `foreign`: one only renamed or
-      // archived here, by an older IroWell)
-      return { data: list.map((x) => { const r = recordOf(engine, x.id); return { engine, nativeSessionId: x.id, title: r?.title || x.title, cwd: x.cwd, lastModified: x.at, gitBranch: x.branch, inUse: x.inUse === 'unknown' && r?.cwd && !r.foreign ? 'no' : x.inUse, openAs: own().find((s) => s.nativeSessionId === x.id && !s.closed)?.id }; }), nextCursor: next || null };
+      // (one IroWell ran, its record kept: not in another client unless the engine says so)
+      return { data: list.map((x) => { const r = recordOf(engine, x.id); return { engine, nativeSessionId: x.id, title: r?.title || x.title, cwd: x.cwd, lastModified: x.at, gitBranch: x.branch, inUse: x.inUse === 'unknown' && r?.cwd ? 'no' : x.inUse, openAs: own().find((s) => s.nativeSessionId === x.id && !s.closed)?.id }; }), nextCursor: next || null };
     },
     // The conversation of one that isn't open here, as its log would have it.
     async transcript(_c, { engine, nativeSessionId: id, cwd }) {

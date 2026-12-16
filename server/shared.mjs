@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 
 // The code of server/ a release carries (package*.json: npm rewrites them)
 export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'usage.mjs', 'pricing.mjs', 'tools.mjs', 'history.mjs',
-  'core/index.mjs', 'core/legacy.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs',
+  'core/index.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs',
   'engines/forms.mjs', 'engines/util.mjs',
   'engines/claude/cli.mjs', 'engines/claude/index.mjs', 'engines/claude/prices.mjs', 'engines/claude/support.mjs', 'engines/claude/transcripts.mjs', 'engines/claude/translate.mjs', 'engines/claude/usage.mjs',
   'engines/codex/index.mjs', 'engines/codex/prices.mjs', 'engines/codex/rpc.mjs', 'engines/codex/runtime.json', 'engines/codex/support.mjs', 'engines/codex/translate.mjs', 'engines/codex/usage.mjs'];
@@ -230,9 +230,6 @@ export function weekForecast(samples) {
   const atReset = Math.min(100, pct + slope * Math.max(0, resets - last.t));
   return { week: { t: last.t, pct, resets: last.week.resets, slopePerHour: slope * 3600e3, hitAt: hitAt && hitAt <= resets ? hitAt : null, atReset } };
 }
-
-// A session's native id, as an event says it (claudeSessionId: a Claude session's, in the events of a daemon from before 2026-12).
-export const sessionIdOf = e => e.nativeSessionId || e.claudeSessionId;
 
 // The events of the log as what reads them (forward mode) wants them: of the contract's ({ kind: 'ev', ev }) a request
 // as an `approval` (`ask`: the contract's; a permission with the tool it is for: `tool`, the one thing it acts on, `one`,

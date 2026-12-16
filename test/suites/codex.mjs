@@ -1,13 +1,11 @@
 // A Codex session in the page, end to end, through the stand-in for its app-server (test/fixtures/codex-app-server.mjs):
-// what an older IroWell left is taken over, and a Codex session looks and works as every engine's on the contract does
+// a session IroWell ran is taken up again, and a Codex session looks and works as every engine's on the contract does
 // (its adapter alone is test/suites/conformance.mjs). No model calls.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { addFolder, check, cleanEnv, codexFixture, eventStream, finish, isGuess, newDraft, openFolderHistory, outDir, PORT, REPO, reloadPage, startSuite, until } from '../lib.mjs';
-import { relay } from '../../server/core/legacy.mjs';
-import { eventProblem } from '../../server/engines/contract.mjs';
 
 const work = fs.realpathSync(outDir()), bin = path.join(work, 'bin');
 fs.mkdirSync(bin, { recursive: true });
@@ -17,33 +15,11 @@ const sha = (s) => createHash('sha256').update(s).digest('hex');
 const dialogs = [], said = console.log; // (what the page asked: test/lib.mjs answerDialogs logs each)
 console.log = (...a) => { if (a[0] === 'DIALOG:') dialogs.push(a[1]); said(...a); };
 
-// ---- a Codex session still on an older daemon, while it retires: its events and the page's commands translated ----
-{
-  const older = relay(), base = { engine: 'codex', sid: 'x', nativeSessionId: 'n' }, out = [];
-  const take = (e) => out.push(...older.from({ ...base, ...e }));
-  take({ kind: 'created', cwd: '/w', modelChoice: 'm', permissions: ':workspace', approvalsReviewer: 'auto_review' });
-  take({ kind: 'codex_item', turnId: 't1', item: { id: 'u', type: 'userMessage', content: [{ type: 'text', text: 'hi' }] } });
-  take({ kind: 'codex_item', turnId: 't1', item: { id: 'a', type: 'agentMessage', text: '' } });
-  take({ kind: 'codex_delta', turnId: 't1', itemId: 'a', delta: 'Hel', method: 'item/agentMessage/delta' });
-  take({ kind: 'codex_approval', rid: 'r1', method: 'item/commandExecution/requestApproval', params: { itemId: 'c', command: 'ls', cwd: '/w', availableDecisions: ['accept', 'decline'] } });
-  const answer = older.toOld({ type: 'answer', sid: 'x', rid: 'r1', choice: 'accept' });
-  take({ kind: 'codex_approval_done', rid: 'r1', cancelled: false });
-  take({ kind: 'codex_turn', turn: { id: 't1', status: 'completed', items: [{ id: 'u', type: 'userMessage', content: [{ type: 'text', text: 'hi' }] }, { id: 'a', type: 'agentMessage', text: 'Hello' }] } });
-  const evs = out.filter((x) => x.event?.kind === 'ev').map((x) => x.event.ev);
-  const wrong = evs.map(eventProblem).filter(Boolean);
-  check(!wrong.length && out[0].event.choice.access.profile === 'auto-review' && out[0].event.choice.model === 'm', `its row comes with what it had chosen, its events fit the contract${wrong.length ? `: ${wrong.join('; ')}` : ''}`);
-  check(evs.map((e) => e.type + (e.kind ? `:${e.kind}` : '') + (e.phase ? `:${e.phase}` : '')).join() === 'turn.start,item:user:end,item:text:start,ask:permission,ask.done,item:text:end,turn.end'
-    && out.some((x) => x.partial?.op === 'text' && x.partial.text === 'Hel'), `and come as the core's (${evs.map((e) => e.type).join()})`);
-  check(answer.type === 'approve' && answer.result.decision === 'accept', 'an answer to its request goes as that daemon takes it');
-  const access = older.toOld({ type: 'setAccess', sid: 'x', access: { profile: 'auto-review' } });
-  check(access.type === 'setPermissions' && access.permissions === ':workspace' && access.approvalsReviewer === 'auto_review', 'and so does a change of its permissions');
-}
-
-// What an older IroWell left: its defaults for new Codex sessions, and the record of a session it ran (and of one it only renamed).
-const DIR = process.env.IRO_DIR, oldRecords = path.join(DIR, 'codex', sha(path.resolve(process.env.CODEX_HOME)).slice(0, 12), 'threads');
-fs.mkdirSync(oldRecords, { recursive: true });
+// Defaults for new Codex sessions as an IroWell from before the contract kept them, and the core's record of a session IroWell ran.
+const DIR = process.env.IRO_DIR, records = path.join(DIR, 'sessions', 'codex');
+fs.mkdirSync(records, { recursive: true });
 fs.writeFileSync(path.join(DIR, 'settings.json'), JSON.stringify({ codexDefaults: { model: 'fixture-mini', effort: 'low', permissions: ':workspace', approvalsReviewer: 'auto_review' } }));
-fs.writeFileSync(path.join(oldRecords, `${sha('old-thread')}.json`), JSON.stringify({ nativeSessionId: 'old-thread', cwd: work, title: 'Old Codex session', managed: true, t: Date.now() - 60000, model: 'fixture-mini', permissions: ':read-only', subagents: ['old-child'] }));
+fs.writeFileSync(path.join(records, `${sha('old-thread').slice(0, 32)}.json`), JSON.stringify({ engine: 'codex', id: 'old-thread', cwd: work, title: 'Old Codex session', color: null, t: Date.now() - 60000, settings: { model: 'fixture-mini', access: { profile: ':read-only' } } }));
 fs.writeFileSync(path.join(state, 'old-thread.json'), JSON.stringify({ id: 'old-thread', cwd: work, preview: 'Old Codex session', createdAt: 1, updatedAt: Math.floor(Date.now() / 1000) - 60, turns: [
   { id: 'old-turn', status: 'completed', items: [{ id: 'old-q', type: 'userMessage', content: [{ type: 'text', text: 'What was this?' }] }, { id: 'old-a', type: 'agentMessage', text: 'An older session' }] }] }));
 
@@ -56,16 +32,12 @@ const send = async (text) => { turnsBefore = await page.locator('#feed .turn').c
 const answered = () => until(async () => await page.locator('#feed .turn').count() > turnsBefore && await last.locator('.meta.result').count() === 1, 8000, 'the turn’s end');
 const active = () => page.locator('.sess.active').getAttribute('data-sid');
 
-// ---- what an older IroWell left ----
+// ---- the defaults of before ----
 {
-  const settings = (await cmd({ type: 'getSettings' })).data;
+  const settings = (await cmd({ type: 'getSettings' })).data, saved = JSON.parse(fs.readFileSync(path.join(DIR, 'settings.json'), 'utf8'));
   check(JSON.stringify(settings.engineDefaults.codex) === JSON.stringify({ model: 'fixture-mini', effort: 'low', access: { profile: 'auto-review' } }) && !('codexDefaults' in settings),
     `its Codex defaults are the contract's now (${JSON.stringify(settings.engineDefaults)})`);
-  const records = fs.readdirSync(path.join(DIR, 'sessions', 'codex')).map((f) => JSON.parse(fs.readFileSync(path.join(DIR, 'sessions', 'codex', f), 'utf8')));
-  check(records.length === 1 && records[0].id === 'old-thread' && records[0].title === 'Old Codex session' && records[0].settings.access.profile === ':read-only' && !records[0].foreign,
-    `its record of a session is the core's (${JSON.stringify(records)})`);
-  check(JSON.parse(fs.readFileSync(path.join(DIR, 'engines', 'codex', 'subagents.json'), 'utf8'))['old-child'] === 'old-thread', 'and whose subagent a thread was');
-  check(fs.existsSync(path.join(oldRecords, `${sha('old-thread')}.json`)), 'nothing old is deleted');
+  check(!('codexDefaults' in saved) && JSON.stringify(saved.engineDefaults) === JSON.stringify(settings.engineDefaults), `and settings.json is saved so (${JSON.stringify(saved)})`);
 }
 await addFolder(page, work);
 const row = page.locator('.sess', { hasText: 'Old Codex session' });

@@ -1,6 +1,5 @@
 // What Claude Code's messages (the Agent SDK's, and the transcript's) mean in the contract's events (../contract.mjs).
-// The same functions read a live session (./index.mjs), a conversation read again (history), and what an older
-// daemon still running a Claude session relays (../../core/legacy.mjs): so the three can't come out different.
+// The same functions read a live session (./index.mjs) and a conversation read again (history): so the two can't come out different.
 // Nothing here starts anything or reads a file.
 import { addTokens, tokens } from '../../pricing.mjs';
 import { taskNotification, taskNotifications } from '../../shared.mjs';

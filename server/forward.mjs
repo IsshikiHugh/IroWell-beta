@@ -13,7 +13,6 @@
 // else on Slack reaches it: a message outside the thread, or in the thread of one that has ended, is ignored.
 // The session itself runs as it did (its permission mode, no time limits). Detached, archived or exited: forwarding
 // ends. It runs in the main daemon only, on its Slack connection (`link`: ./slack.mjs, createSlackLink).
-import { sessionIdOf } from './shared.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -381,8 +380,8 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
     const r = rowOf(e.sid);
     const live = !replay && acting();
     switch (e.kind) {
-      case 'created': Object.assign(r, { cid: sessionIdOf(e) || r.cid, title: e.title || r.title, closed: false }); break;
-      case 'init': r.cid = sessionIdOf(e) || r.cid; break;
+      case 'created': Object.assign(r, { cid: e.nativeSessionId || r.cid, title: e.title || r.title, closed: false }); break;
+      case 'init': r.cid = e.nativeSessionId || r.cid; break;
       case 'meta':
         if ('title' in e && e.title && e.title !== r.title) {
           r.title = e.title;

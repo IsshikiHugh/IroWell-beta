@@ -1,22 +1,16 @@
 // What the page's suites check on the fake engine (test/suites/sidebar.mjs, archive.mjs, settings.mjs) that is Claude's
-// own, on the fake Claude (test/fakeclaude): its sessions as an older IroWell's sidebar listed them (recent.json), the
-// permission mode a folder's Claude settings start a draft in, the models and modes on its Settings tab, its transcripts
+// own, on the fake Claude (test/fakeclaude): the permission mode a folder's Claude settings start a draft in, the models and modes on its Settings tab, its transcripts
 // read back (a reopened conversation, Past sessions).
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { PORT, check, until, startClient, openPage, endSuite, hold, routeCmd, workDir, openFolderHistory, MODE } from '../lib.mjs';
 import { work } from './_qa.mjs';
 import { autoFolder, editsFolder, openSettings, answered, soon, drop400s, dropNotice } from './_qb.mjs';
 
-const IRO_DIR = process.env.IRO_DIR;
 const PLAN = work('claude-sidebar-plan'); // (its settings start Claude in plan mode)
 const AUTO = autoFolder(), EDITS = editsFolder(); // (theirs: Auto mode, Accept edits)
-const OLD = workDir('claude-sidebar-old'), PAST = workDir('claude-sidebar-past');
-// The Claude sessions an older IroWell's sidebar listed (recent.json): two in one folder.
-const OLD_IDS = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
-fs.writeFileSync(path.join(IRO_DIR, 'recent.json'), JSON.stringify({ [OLD]: OLD_IDS.map((id, i) => ({ id, title: `listed before ${i + 1}`, t: Date.now() - (2 - i) * 60e3 })) }));
-const record = (id) => { try { return JSON.parse(fs.readFileSync(path.join(IRO_DIR, 'sessions', 'claude', `${createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`), 'utf8')); } catch { return null; } };
+const PAST = workDir('claude-sidebar-past');
 // A transcript as Claude Code writes it (test/fakeclaude/claude.mjs writes the same): one question, its answer.
 function transcript(word) {
   const id = randomUUID(), q = randomUUID(), a = randomUUID(), t = Date.now() - 60e3;
@@ -36,20 +30,12 @@ const ALPHA = transcript('ALPHA');
 // (the folders registered before the page opens: one added in the moment the page connects can be lost to the
 // page's own first look at the list, answered after it)
 const { client, cmd: rpc } = await startClient(PORT);
-for (const dir of [PLAN, AUTO, EDITS, OLD, PAST]) await rpc({ type: 'addFolder', path: dir });
+for (const dir of [PLAN, AUTO, EDITS, PAST]) await rpc({ type: 'addFolder', path: dir });
 const { browser, page, errors } = await openPage(PORT);
 const save = () => page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s');
 const folder = (dir) => `.folder[data-dir="${dir}"]`;
 const newDraft = async (dir) => { await page.locator(`${folder(dir)} .folder-head`).hover(); await page.click(`${folder(dir)} .folder-new`); await page.locator('.draft-intro').waitFor({ timeout: 5000 }); };
 const draftNow = async () => ({ mode: await page.inputValue(MODE), effort: ((await page.locator('#modelBtn .dd-effort .dd-label').textContent().catch(() => '')) || '').toLowerCase(), model: await page.locator('#modelBtn .mb-name').textContent() });
-
-// ---- the sessions an older IroWell's sidebar listed: detached rows, newest first, and the core's records of them ----
-{
-  const rows = await soon(() => page.locator(`${folder(OLD)} .sess`).evaluateAll((rows) => rows.map((r) => [r.querySelector('.sess-title').textContent, r.classList.contains('detached')])),
-    (rows) => rows.length === 2 && rows.every(([, d]) => d) && rows.map(([t]) => t).join() === 'listed before 2,listed before 1',
-    'an older IroWell\'s list of Claude sessions (recent.json) shows as detached rows, newest first');
-  check(record(OLD_IDS[1])?.title === 'listed before 2' && record(OLD_IDS[1]).cwd === OLD, `… kept as the core's records of Claude sessions (${JSON.stringify(rows)})`);
-}
 
 // ---- the mode a folder's Claude settings start a draft in; the model a draft names ----
 await newDraft(PLAN);

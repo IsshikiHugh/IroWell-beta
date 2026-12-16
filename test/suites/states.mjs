@@ -1,8 +1,6 @@
 // A session's states on the page: the status dot (busy / background / idle / unseen, its rings, the logo
 // that turns meanwhile), the activity line and the Tasks tab, Detach / Reattach, Ctrl+C, a daemon restart,
 // and the rail's width. On the fake engine; Claude's Bash, background Bash and transcript: test/suites/claude-feed.mjs.
-import fs from 'node:fs';
-import path from 'node:path';
 import { PORT, startSuite, startSession, killDaemon, check, until, wait, hold, turn, waitResults, workDir, expectSoon, command, reloadPage, eventStream, endSuite, onFakes, send } from '../lib.mjs';
 
 onFakes();
@@ -192,8 +190,6 @@ check(await page.waitForFunction(() => document.getElementById('stop').disabled,
 check(await until(async () => (await dotClass()) === 'dot st-idle', 3000) && await page.locator('.detached-note').count() === 0, `and the session lives on, idle (${await dotClass()})`);
 
 // ---- a daemon restart: still listed, detached, with its colour and conversation; sending reattaches ----
-// Without recent.json (a daemon from before it existed) the session is found again in the engine's history.
-fs.rmSync(path.join(process.env.IRO_DIR, 'recent.json'), { force: true });
 killDaemon();
 await page.waitForFunction(() => /reconnecting/.test(document.getElementById('conn').textContent), null, { timeout: 10000 }).catch(() => {});
 await page.locator('#conn .dot.up').waitFor({ timeout: 20000 });

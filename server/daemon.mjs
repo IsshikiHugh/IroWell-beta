@@ -13,7 +13,8 @@ import { createCore } from './core/index.mjs';
 import { openEngine } from './engines/registry.mjs';
 import { claudeEngine } from './engines/claude/index.mjs';
 import codexEngine from './engines/codex/index.mjs';
-import { handoverOf, migrate, relay } from './core/legacy.mjs';
+import { profileId } from './engines/codex/translate.mjs';
+import { some } from './engines/util.mjs';
 import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, PEER_ALLOW_MS, SEND_WAIT_MS, sessionMessage, sessionNotes, isSessionMessage, taskNotifications, readRange, readJson, writeFileAtomic, isPort, portList, onLoopback, listenError, portAnswers } from './shared.mjs';
 import { ago, grep, oneLine, outline, show, stamp, turnsOf } from './history.mjs';
 import { KEEP_DAYS, engineUsage } from './usage.mjs';
@@ -89,9 +90,8 @@ async function runtimesWhy(ids = '', { packaged = false } = {}) {
 // `node daemon.mjs --check-engines [ids]` (install.sh, and a retiring daemon before it starts this release): exits 0
 // when the engines installed here and those named run, else 1 with why. Nothing else of the daemon runs.
 // `--check-packages` (install.sh): the same of the engines that come in this release's packages (engine.packages).
-// (--check-cli: Claude's, as daemons from before 2026-12-15 ask.)
-if (['--check-engines', '--check-packages', '--check-cli'].includes(process.argv[2])) {
-  const why = await runtimesWhy(process.argv[2] === '--check-cli' ? 'claude' : process.argv[2] === '--check-engines' ? process.argv[3] : '', { packaged: process.argv[2] === '--check-packages' });
+if (['--check-engines', '--check-packages'].includes(process.argv[2])) {
+  const why = await runtimesWhy(process.argv[2] === '--check-engines' ? process.argv[3] : '', { packaged: process.argv[2] === '--check-packages' });
   if (why) console.error(why);
   process.exit(why ? 1 : 0);
 }
@@ -103,8 +103,8 @@ if (process.argv[2] === '--engine-packages') {
 }
 // `node daemon.mjs --prepare-engines` (install.sh, the client, as the server is updated): each engine that installs its own
 // runtime brings this release's version, where it was installed before (its `install` with `update`). Exits 1 if one
-// couldn't, with why; the others are ready all the same. (--prepare-codex: as clients from before 2026-12-16 ask.)
-if (process.argv[2] === '--prepare-engines' || process.argv[2] === '--prepare-codex') {
+// couldn't, with why; the others are ready all the same.
+if (process.argv[2] === '--prepare-engines') {
   let failed = false;
   for (const engine of ENGINES.filter((e) => e.supports['runtime.install'] === true)) {
     try { await alone(engine).install({ update: true }); } catch (e) { failed = true; console.error(`could not prepare ${engine.label}: ${e.message}`); }
@@ -251,9 +251,8 @@ function ownerIn(env) {
 // script, which sends back those it has (skills/daemon.mjs).
 const SESSION_VARS = [...new Set(ALL_ENGINES.flatMap((e) => e.env || []))];
 // The conversation a skill's script runs for (skills/progress, skills/workplace): the one its environment names (`env`:
-// its SESSION_VARS), as each engine reads it (ownerOf). (`session`: scripts from before 2026-12-16 name it themselves.)
-function scriptSession({ session, env }) {
-  if (typeof session === 'string' && session) return session;
+// its SESSION_VARS), as each engine reads it (ownerOf).
+function scriptSession(env) {
   const vars = Object.fromEntries(Object.entries(env && typeof env === 'object' ? env : {}).filter(([k, v]) => SESSION_VARS.includes(k) && typeof v === 'string'));
   const o = core.ownerOf(vars);
   if (!o) throw new Error('No session of this IroWell here: run this from the session it is about (with its own command tool, not from a terminal).');
@@ -963,7 +962,14 @@ const SETTINGS_FILE = path.join(DIR, 'settings.json');
 const USAGE_INTERVALS = [5, 10, 15, 20, 30, 60];
 const settings = { suggest: true, usageInterval: 30, ...readJson(SETTINGS_FILE, {}) };
 if (!USAGE_INTERVALS.includes(settings.usageInterval)) settings.usageInterval = 30;
-migrate.settings(settings); // (the defaults of before, Claude's `defaults` and Codex's `codexDefaults`, as the contract's)
+{ // The defaults of before the contract, Claude's `defaults` and Codex's `codexDefaults`, saved once as engineDefaults.
+  // (This goes once every host's settings.json has been saved so.)
+  const { defaults: claude, codexDefaults: codex } = settings;
+  const add = (engine, now) => { if (!settings.engineDefaults?.[engine] && Object.keys(now).length) settings.engineDefaults = { ...settings.engineDefaults, [engine]: now }; };
+  if (codex && typeof codex === 'object') add('codex', some({ model: codex.model, effort: codex.effort, access: codex.permissions ? { profile: profileId(codex.permissions, codex.approvalsReviewer) } : undefined }));
+  if (claude && typeof claude === 'object') add('claude', some({ model: claude.model, effort: claude.effort, access: claude.mode && claude.mode !== 'plan' ? { mode: claude.mode } : undefined }));
+  if (claude !== undefined || codex !== undefined) { delete settings.defaults; delete settings.codexDefaults; writeJson(SETTINGS_FILE, settings); }
+}
 const shownSettings = () => ({ suggest: settings.suggest, usageInterval: settings.usageInterval, engineDefaults: settings.engineDefaults || {},
   defaultEngine: settings.defaultEngine || null, intervals: USAGE_INTERVALS, color: settings.color || null });
 
@@ -1317,8 +1323,8 @@ const handlers = {
     btwAsk(t, text);
     return { bid: t.bid };
   },
-  btwList(c, { sid, nativeSessionId, claudeSessionId }) {
-    const id = (sessions.get(sid) && nativeOf(sessions.get(sid))) || btwSessionId(nativeSessionId || claudeSessionId);
+  btwList(c, { sid, nativeSessionId }) {
+    const id = (sessions.get(sid) && nativeOf(sessions.get(sid))) || btwSessionId(nativeSessionId);
     if (id) for (const t of readJson(BTW_FILE, [])) if (t.claudeSessionId === id) btwFresh(t); // (some may be from the other daemon)
     return [...btwThreads.values()]
       .filter((t) => id && t.claudeSessionId === id)
@@ -1368,7 +1374,6 @@ const handlers = {
   getSettings() { return shownSettings(); },
   // The user's style as the client keeps it (see STYLE_FILE): `at` says which is newer, so a client that has an older one
   // (or none) never writes over what another computer's client gave.
-  styleConfig() { return { at: style().at }; },
   styleSet(c, { text, at }) {
     if (typeof text !== 'string' || text.length > 100000 || !Number.isFinite(at)) throw new Error('A style is text, with when it was written');
     if (at > style().at) writeJson(STYLE_FILE, { text, at });
@@ -1551,17 +1556,9 @@ const transferring = new Map();
 // the message it went back to by that daemon's number (`from`), and the pages cut the conversation by ours.
 // (Only messages are kept: a rewind names nothing else. Across a re-adoption too: the path stays.)
 const relayedSeqs = new Map();
-// (an older daemon's sessions say it in their own events: legacy.mjs makes them the core's)
-const older = relay();
 function relayEvent(e, link, replay = false) {
   if (link) link.seen = Math.max(link.seen, e.seq); // (its own numbering: a re-adoption skips what came already)
   const { type, seq: was, ...rest } = e;
-  for (const x of older.from(rest, link?.protocol)) {
-    if (x.event) relayOne(x.event, was, link, replay);
-    else if (!replay) toSubscribers(line({ type: 'partial', ...x.partial }));
-  }
-}
-function relayOne(rest, was, link, replay) {
   const ev = { type: 'event', seq: ++seq, ...rest };
   if (link) {
     let map = relayedSeqs.get(link.path);
@@ -1596,7 +1593,7 @@ function adoptFrom(sockPath, seen = 0) {
         clearTimeout(timer);
         if (m.error) { log('cannot adopt from', path.basename(sockPath), m.error); sock.end(); return resolve(); }
         // Handled in line order (not after an await), so none of the live events that follow is missed.
-        for (const x of m.data.sessions) remote.set(x.sid, { link, engine: x.engine || 'claude', nativeSessionId: x.nativeSessionId || x.claudeSessionId || null });
+        for (const x of m.data.sessions) remote.set(x.sid, { link, engine: x.engine, nativeSessionId: x.nativeSessionId || null });
         for (const e of m.data.events) if (e.seq > link.seen) relayEvent(e, link, true); // (its log so far: the past)
         link.adopted = true;
         log(`adopted ${m.data.sessions.length} running session(s) from ${path.basename(sockPath)}`);
@@ -1619,34 +1616,28 @@ function fromUpstream(link, l) {
   let m;
   try { m = JSON.parse(l); } catch { return; }
   const r = m.sid && remote.get(m.sid);
-  if (m.type === 'hello') { link.pid = m.pid; link.protocol = m.protocol || 1; }
+  if (m.type === 'hello') link.pid = m.pid;
   else if (m.type === 'reply') {
     const done = link.pending.get(m.id);
     if (done) { link.pending.delete(m.id); done(m); }
   } else if (m.type === 'event' && !r && m.kind === 'created' && links.has(link) && m.sid && !sessions.has(m.sid)) {
     // A session started there after we took over its log (a queued /branch or /clear that ran there, a reattach
     // just before the switch): ours to relay, and to take over when it is handed on.
-    remote.set(m.sid, { link, engine: m.engine || 'claude', nativeSessionId: m.nativeSessionId || m.claudeSessionId || null });
+    remote.set(m.sid, { link, engine: m.engine, nativeSessionId: m.nativeSessionId || null });
     relayEvent(m, link);
   } else if (m.type === 'event' && r?.link === link) {
-    if (m.kind === 'init' && (m.nativeSessionId || m.claudeSessionId)) r.nativeSessionId = m.nativeSessionId || m.claudeSessionId;
+    if (m.kind === 'init' && m.nativeSessionId) r.nativeSessionId = m.nativeSessionId;
     if (m.kind === 'closed') r.closed = true;
     relayEvent(m, link);
   } else if (m.type === 'partial' && r?.link === link) {
-    // (one from before every engine was on the contract names a Claude session by claudeSessionId)
-    if (m.claudeSessionId && !m.nativeSessionId) { const { claudeSessionId, ...rest } = m; m = { ...rest, engine: 'claude', nativeSessionId: claudeSessionId }; }
     toSubscribers(line(m));
   } else if (m.type === 'handover' && r?.link === link) {
     remote.delete(m.sid);
-    // Detached or archived there before it moved (a daemon of an older release hands those over too): it
-    // stays so here, with no CLI for a row the page shows closed.
+    // Detached there before it moved: it stays so here, with no CLI for a row the page shows closed.
     if (r.closed) { log(`[${m.sid}] handed over detached: not started`); return; }
-    older.forget(m.sid);
-    // (one this daemon can't go on with: the agent of away mode, which a daemon from before has, or a branch of an older
-    // daemon's nobody had written to yet, which has no conversation of its own yet)
-    const h = handoverOf(m);
-    if (!h || !core.has(h.engine)) { log(`[${m.sid}] handed over, but cannot be taken over: detached`); return void emit(m.sid, m.own ? { kind: 'archived' } : { kind: 'closed' }); }
-    const transfer = core.takeOver(h).then(() => log(`[${m.sid}] taken over from the previous daemon`), (e) => { emit(m.sid, { kind: 'error', text: e.message }); emit(m.sid, { kind: 'closed' }); });
+    // (one of an engine this daemon has not)
+    if (!core.has(m.engine)) { log(`[${m.sid}] handed over, but cannot be taken over: detached`); return void emit(m.sid, { kind: 'closed' }); }
+    const transfer = core.takeOver(m).then(() => log(`[${m.sid}] taken over from the previous daemon`), (e) => { emit(m.sid, { kind: 'error', text: e.message }); emit(m.sid, { kind: 'closed' }); });
     transferring.set(m.sid, transfer);
     transfer.finally(() => transferring.delete(m.sid));
   } else if (m.type === 'retired') {
@@ -1681,8 +1672,8 @@ async function readopt(link, left) {
 
 // A command for a session on a retiring daemon goes there; its reply comes back as ours.
 async function forward(c, cmd, link) {
-  const { id, ...asked } = cmd, rest = older.toOld(asked, link.protocol);
-  const r = await link.request(rest);
+  const { id, ...asked } = cmd;
+  const r = await link.request(asked);
   if (r.error === MOVED) return dispatch(c, cmd); // it moved here meanwhile (the handover came first)
   if (id != null) reply(c, { type: 'reply', id, ...(r.error != null ? { error: r.error } : { data: r.data ?? null }) });
   else if (r.error != null) reply(c, { type: 'error', text: r.error });
@@ -1781,7 +1772,6 @@ function remotePrompt() {
   const vars = { ssh: REACH.ssh, host: os.hostname() };
   return readPrompt(REMOTE_PROMPT_FILE).replace(/\{\{(ssh|host)\}\}/g, (_, k) => vars[k]);
 }
-const OLD_CLIENT = 'This IroWell client is older than the server: update IroWell on that computer and restart its client';
 // A question to the clients `to`, all under one rid (`type`: the message; they answer it with portReply, peersReply):
 // the first answer, else the first error once each has failed, or `late` after `ms`. `drop`: a client that goes away
 // has failed (`elsewhere`).
@@ -1799,11 +1789,8 @@ function askClients(to, type, cmd, { ms, late, drop = false }) {
   });
 }
 Object.assign(handlers, {
-  // (`peers`: a client from before IroWell's tools, which carried a session's reader to the other servers. `tools`: it
-  // carries their calls, and asks the user before a session reaches into another folder: sessionTool. `asks`: it never
-  // passes on Slack settings a server reports; one from before that is not given them: slackConfigSet)
-  reach(c, { remote: far, ssh, ports, peers, asks, tools }) {
-    const r = { remote: !!far, ssh: far && /^[\w.@%:[\]+-]{1,200}$/.test(ssh || '') ? ssh : '', ports: !!far && !!ports, peers: !!peers, asks: !!asks, tools: !!tools };
+  reach(c, { remote: far, ssh, ports }) {
+    const r = { remote: !!far, ssh: far && /^[\w.@%:[\]+-]{1,200}$/.test(ssh || '') ? ssh : '', ports: !!far && !!ports };
     reach.set(c, r);
     if (REACH.remote !== r.remote || REACH.ssh !== r.ssh) writeJson(REACH_FILE, REACH = { remote: r.remote, ssh: r.ssh });
   },
@@ -1858,9 +1845,8 @@ const SENT_NOTE = 'This message was not written by the user: another session sen
 const peerAsk = (x, cmd, ms) => askClients([x], 'peersAsk', cmd, { ms, late: 'The IroWell client did not answer in time', drop: true });
 // The clients that can carry it, one after another until one can (`elsewhere`: that one couldn't).
 async function viaClients(cmd, ms) {
-  const able = [...clients].filter((x) => reach.get(x)?.tools);
-  if (!able.length) throw new Error([...clients].some((x) => reach.get(x)?.peers) ? `The IroWell client connected to ${os.hostname()} is older than this server: the user updates IroWell on that computer and restarts its client`
-    : 'No IroWell client is connected to this host right now: the user allows it in the IroWell page, and the other servers are reached only through it');
+  const able = [...clients].filter((x) => reach.has(x));
+  if (!able.length) throw new Error('No IroWell client is connected to this host right now: the user allows it in the IroWell page, and the other servers are reached only through it');
   let err;
   for (const x of able) {
     try { return await peerAsk(x, cmd, ms); } catch (e) { err = e; if (!e.elsewhere) break; }
@@ -1934,7 +1920,7 @@ Object.assign(handlers, {
   },
   // From a client: a session on another server (`from`) calls a tool here; `to`: the folder the user allowed it.
   async sessionToolFor(c, { tool, args, from = {}, to }) {
-    if (!reach.get(c)?.tools) throw new Error(OLD_CLIENT);
+    if (!reach.has(c)) throw new Error('Only the IroWell client carries a call from another server');
     const who = { title: String(from.title || 'a session').slice(0, 120), folder: String(from.folder || '?').slice(0, 500), server: String(from.server || 'another server').slice(0, 200), id: String(from.id || '').slice(0, 100) };
     return toolHere(tool, args && typeof args === 'object' ? args : {}, { from: who, allow: (x) => { if (x.cwd !== to) throw new Error(`The user allowed a reach into ${to}, not ${x.cwd}`); } });
   },
@@ -2085,12 +2071,11 @@ function progressNews(id) {
 }
 Object.assign(handlers, {
   // The page: a session's list (null until the session has started one), and the user's change to it.
-  // (`claudeSessionId`: the conversation's id, as a page from before 2026-12 names it)
-  progress(c, { nativeSessionId, claudeSessionId }) { return progressView(readJson(progressFile(nativeSessionId || claudeSessionId), null)); },
-  progressEdit(c, { nativeSessionId, claudeSessionId, ...cmd }) { return progressView(changeProgress(nativeSessionId || claudeSessionId, 'user', cmd)); },
+  progress(c, { nativeSessionId }) { return progressView(readJson(progressFile(nativeSessionId), null)); },
+  progressEdit(c, { nativeSessionId, ...cmd }) { return progressView(changeProgress(nativeSessionId, 'user', cmd)); },
   // The session's own script. `show` and `log` change nothing; an `add` starts the list.
-  progressCli(c, { session: named, env, ...cmd }) {
-    const session = scriptSession({ session: named, env });
+  progressCli(c, { env, ...cmd }) {
+    const session = scriptSession(env);
     const file = progressFile(session);
     if (cmd.op === 'show' || cmd.op === 'log') {
       const list = readJson(file, null);
@@ -2109,14 +2094,13 @@ Object.assign(handlers, {
 const TODO_DIR = path.join(DIR, 'todo');
 const todoFile = sessionFile(TODO_DIR);
 Object.assign(handlers, {
-  todo(c, { nativeSessionId, claudeSessionId }) { return { items: readJson(todoFile(nativeSessionId || claudeSessionId), null)?.items ?? [] }; },
-  todoEdit(c, { nativeSessionId, claudeSessionId, ...cmd }) {
-    const id = nativeSessionId || claudeSessionId;
-    const file = todoFile(id), list = readJson(file, null) || { items: [], next: 1 };
+  todo(c, { nativeSessionId }) { return { items: readJson(todoFile(nativeSessionId), null)?.items ?? [] }; },
+  todoEdit(c, { nativeSessionId, ...cmd }) {
+    const file = todoFile(nativeSessionId), list = readJson(file, null) || { items: [], next: 1 };
     changeItems(list, cmd, () => {}, 'A to-do list');
     fs.mkdirSync(TODO_DIR, { recursive: true });
     writeJson(file, list);
-    partial('', { op: 'todo', nativeSessionId: id, list: { items: list.items } });
+    partial('', { op: 'todo', nativeSessionId, list: { items: list.items } });
     return { items: list.items };
   },
 });
@@ -2203,8 +2187,8 @@ function workplaceNote(s, e) {
 const workplaceText = (w) => (w ? `The title shows: ${w.root}${w.branch ? ` · branch ${w.branch}` : ''}${w.set ? '' : ' (the folder this session started in)'}` : 'Not in a git working tree: the title shows no worktree or branch.');
 Object.assign(handlers, {
   // The session's own script: `show`, `set` (a directory in the worktree it works in now), `reset`.
-  workplaceCli(c, { session: named, env, op, dir }) {
-    const session = scriptSession({ session: named, env });
+  workplaceCli(c, { env, op, dir }) {
+    const session = scriptSession(env);
     const file = workplaceFile(session);
     // (the live copy first: a detached one stays listed, before the copy its reattach made)
     const same = (x) => nativeOf(x) === session;
@@ -2228,10 +2212,6 @@ Object.assign(handlers, {
 const slackHooks = {};
 const slackLink = createSlackLink({ DIR, log, retiring: () => !!retiring || exiting, hooks: slackHooks });
 Object.assign(handlers, slackLink.handlers);
-{ // (only from a client that passes on no settings a server reports: see reach)
-  const set = handlers.slackConfigSet;
-  handlers.slackConfigSet = (c, args) => { if (!reach.get(c)?.asks) throw new Error(OLD_CLIENT); return set(c, args); };
-}
 const fwd = createForward({ DIR, log, events, call, partial, retiring: () => !!retiring || exiting, link: slackLink });
 taps.push(fwd.tap);
 Object.assign(handlers, fwd.handlers);
@@ -2259,14 +2239,11 @@ setInterval(() => {
 }, 5000).unref();
 // Commands between client.mjs and daemons only: the page can't send these (client.mjs forwards the
 // page only what `hello` lists).
-const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'sessionTool', 'sessionToolFor', 'peersReply', 'uiPrompt', 'progressCli', 'workplaceCli', 'slackConfig', 'slackConfigSet', 'styleConfig', 'styleSet']);
+const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDump', 'usageMerge', 'costDump', 'reach', 'portRequest', 'portReply', 'portsBusy', 'sessionTool', 'sessionToolFor', 'peersReply', 'uiPrompt', 'progressCli', 'workplaceCli', 'slackConfig', 'slackConfigSet', 'styleSet']);
 function serve(c) {
   if (c.destroyed) return;
   reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), dir: DIR, runtimes, signins: core.signins(), user: USER_NAME, release: RELEASE,
     engines: core.ids(), protocol: PROTOCOL,
-    usageSync: true, // (a client from before 2026-10-18 carries usage only to a daemon that says this)
-    usageEngines: [...usages.keys()], // (whose usage it can be asked for: an older daemon answers with Claude's, whoever is asked about)
-    sessionTools: 1, // (IroWell's tools reach its sessions from the other servers' sessions: sessionToolFor)
     sessionVars: SESSION_VARS, // (for a skill's script: scriptSession)
     commands: Object.keys(handlers).filter((n) => !INTERNAL.has(n)) });
   c.on('data', lines((l) => {
@@ -2322,7 +2299,6 @@ const whenReady = new Promise((r) => (ready = r));
 async function start() {
   makeCurrent();
   for (const f of fs.readdirSync(DIR)) if (/^old-[0-9a-f]{8}\.sock$/.test(f)) await adoptFrom(path.join(DIR, f));
-  try { migrate.records(DIR); } catch (e) { log('cannot read the sessions of before', e); }
   core.dormant();
   ready();
   for (const l of links) l.sock.write(line({ type: 'adopted' }));

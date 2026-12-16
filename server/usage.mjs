@@ -160,14 +160,12 @@ export function slotsOf(rows) {
 // An ask that brings nothing (it threw, or said to wait) is made again a gap later, then two, then three, then no more
 // until the next sample's slot (or its `retry`, if later). Once no ask is left that would come before the slot ends, it
 // is asked once the costly way (a message, for Claude: see its limits).
-const LEGACY = { claude: 'usage.jsonl' }; // (Claude's samples, from before every engine had files of its own: its account's once it is known)
 export function engineUsage({ id, dir, ask, up, spend, prices = '', gap, idle, told, log, ...files }) {
   const name = new RegExp(`^usage-${id.replace(/[^\w-]/g, '\\$&')}-([0-9a-f]{16}|none)\\.jsonl$`);
   const age = (f) => { try { return fs.statSync(`${dir}/${f}`).mtimeMs; } catch { return 0; } };
   const known = () => { try { return fs.readdirSync(dir).filter((f) => name.test(f)).sort((a, b) => age(b) - age(a)); } catch { return []; } };
   const open = (account) => {
-    const file = `${dir}/usage-${id}-${account || 'none'}.jsonl`, legacy = LEGACY[id] && `${dir}/${LEGACY[id]}`;
-    if (account && legacy && !files.off?.() && !fs.existsSync(file) && fs.existsSync(legacy)) try { fs.renameSync(legacy, file); log(`usage of ${id}: ${LEGACY[id]} is now ${file.slice(dir.length + 1)}`); } catch {}
+    const file = `${dir}/usage-${id}-${account || 'none'}.jsonl`;
     return usageStore({ file, idle, log, ...files, told: (level) => told(me.account, level) });
   };
   const was = name.exec(known()[0] || '')?.[1];

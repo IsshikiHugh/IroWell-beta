@@ -197,7 +197,7 @@ export function createSkillsPage(ctx) {
   // installed or updated with.
   function drawServers() {
     const style = sel === STYLE; // (the style: given to each server as soon as it is saved, or the server connects)
-    const said = { ok: 'new sessions get it', older: 'runs an older IroWell, without styles: Reconnect to update', newer: 'has a newer one, from another computer', failed: 'could not be given it: it is given again when it connects', away: 'gets it when it connects again' };
+    const said = { ok: 'new sessions get it', newer: 'has a newer one, from another computer', failed: 'could not be given it: it is given again when it connects', away: 'gets it when it connects again' };
     const rows = (data.servers || []).map((s) => {
       const r = h('div', 'sk-server' + ((style ? s.style === 'ok' : s.current && !s.uncommitted) ? ' ok' : ''));
       r.append(h('span', 'dot'), h('b', null, s.host), h('span', null, style ? said[s.style] || said.ok

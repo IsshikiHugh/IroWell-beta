@@ -26,9 +26,9 @@ fs.mkdirSync(LDIR, { recursive: true });
 const HALF = 1800e3;
 const last = Math.floor(Date.now() / HALF) * HALF - 4 * HALF; // (well before the slot the samplers look at)
 const sample = (i) => ({ t: last - (11 - i) * HALF, five: { pct: i, resets: new Date(last + 5 * 3600e3).toISOString() }, week: { pct: 40 + i, resets: new Date(last + 4 * 24 * 3600e3).toISOString() } });
-// (Claude's samples: in usage.jsonl from before every engine had files of its own, which the daemon moves to its account's)
-const file = (dir) => { const now = path.join(dir, `usage-claude-${ACCT}.jsonl`); return fs.existsSync(now) || !fs.existsSync(path.join(dir, 'usage.jsonl')) ? now : path.join(dir, 'usage.jsonl'); };
-const put = (dir, xs) => fs.writeFileSync(path.join(dir, 'usage.jsonl'), xs.map((x) => JSON.stringify(x) + '\n').join(''));
+// (Claude's samples: in the daemon's file of its account's)
+const file = (dir) => path.join(dir, `usage-claude-${ACCT}.jsonl`);
+const put = (dir, xs) => fs.writeFileSync(file(dir), xs.map((x) => JSON.stringify(x) + '\n').join(''));
 const add = (dir, x) => fs.appendFileSync(file(dir), JSON.stringify(x) + '\n');
 const read = (dir) => { try { return fs.readFileSync(file(dir), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const slots = (dir) => read(dir).map((x) => (x.t - last) / HALF + 11);
@@ -50,9 +50,8 @@ put(LDIR, [0, 1, 2, 6, 7, 11].map(sample));
 // cost in one half hour. The client keeps them for good; a round only brings the last 14 days (all a daemon keeps).
 const OLD = last - 60 * 48 * HALF, LID = 'local-machine-0001';
 fs.writeFileSync(path.join(LDIR, 'machine'), LID + '\n');
-// (as before 2026-12-15: a Claude account's under the account alone)
-fs.writeFileSync(path.join(LDIR, 'usage-accounts.json'), JSON.stringify({ [ACCT]: { samples: { [OLD]: { five: null, week: { pct: 7, resets: new Date(OLD + 3 * 24 * 3600e3).toISOString() } } }, live: null } }));
-fs.writeFileSync(path.join(LDIR, 'cost-machines.json'), JSON.stringify({ [LID]: { account: ACCT, slots: { [OLD]: 7 }, tokens: { [OLD]: [1, 2, 3] } } })); // (as before 2026-12-15: Claude's at the top)
+fs.writeFileSync(path.join(LDIR, 'usage-accounts.json'), JSON.stringify({ [`claude:${ACCT}`]: { samples: { [OLD]: { five: null, week: { pct: 7, resets: new Date(OLD + 3 * 24 * 3600e3).toISOString() } } }, live: null } }));
+fs.writeFileSync(path.join(LDIR, 'cost-machines.json'), JSON.stringify({ [LID]: { engines: { claude: { slots: { [OLD]: 7 }, tokens: { [OLD]: [1, 2, 3] } } } } }));
 put(RDIR, [0, 1, 3, 4, 5, 8, 9, 10].map(sample));
 
 const { client, token, req, cmd } = await startClient(PORT, { env, host: 'syncbox', fresh: false });
@@ -91,7 +90,6 @@ try {
   const whole = '0,1,2,3,4,5,6,7,8,9,10,11';
   await until(() => slots(LDIR).join() === whole && slots(RDIR).join() === whole, 20000, 'both machines have all 12 samples, in order');
   check(slots(LDIR).join() === whole, `this machine got the server's samples (${slots(LDIR)})`);
-  check([LDIR, RDIR].every((d) => !fs.existsSync(path.join(d, 'usage.jsonl')) && fs.existsSync(path.join(d, `usage-claude-${ACCT}.jsonl`))), 'each daemon moved Claude\'s samples from before into its account\'s file');
   check(slots(RDIR).join() === whole, `the server got this machine's (${slots(RDIR)})`);
   check(JSON.stringify(read(LDIR)) === JSON.stringify(read(RDIR)) && JSON.stringify(read(LDIR)[3]) === JSON.stringify(sample(3)), 'a copied sample is the same on both, windows and reset times included');
   check((await cmd({ type: 'usageHistory', engine: 'claude', days: 35 })).data?.length === 12, 'the Usage page of the server now gets 12 samples');
@@ -148,9 +146,8 @@ try {
   check(costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === '2:20,3:70,5:99,6:7', 'with the same table a total only grows');
   fs.writeFileSync(STORE, JSON.stringify(withClaude(R, { ...claudeOf(R), slots: Object.fromEntries(Object.entries(claudeOf(R).slots).filter(([t]) => +t !== sample(6).t).map(([t, v]) => [t, +t === sample(5).t ? 40 : v])) })));
   check(costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === grown, `(back as it was: ${costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data)})`);
-  // a machine that is out of reach stays on file; one logged in to another account is added in too (written as before
-  // 2026-12-15: Claude's at the top)
-  fs.writeFileSync(STORE, JSON.stringify({ ...kept(), 'machine-away': { account: ACCT, slots: { [sample(7).t]: 5 } }, 'machine-of-another': { account: 'acct-two', slots: { [sample(8).t]: 9 } } }));
+  // a machine that is out of reach stays on file; one logged in to another account is added in too
+  fs.writeFileSync(STORE, JSON.stringify({ ...kept(), 'machine-away': { engines: { claude: { slots: { [sample(7).t]: 5 } } } }, 'machine-of-another': { engines: { claude: { slots: { [sample(8).t]: 9 } } } } }));
   check(costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data) === `${grown},7:5,8:9`, `a machine not connected now still counts, and so does another account's (${costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data)})`);
   const helloC = (await daemonAsk(LDIR, { type: 'ping' }))?.hello;
   const pageDump = await req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify({ type: 'costDump' }) });
@@ -193,7 +190,7 @@ try {
 
   // ---- what a daemon takes ----
   const hello = (await daemonAsk(LDIR, { type: 'ping' }))?.hello;
-  check(hello?.usageSync === true && !hello.commands.includes('usageDump') && !hello.commands.includes('usageMerge'), 'a daemon says it can compare usage, and keeps the commands from the page');
+  check(hello && !hello.commands.includes('usageDump') && !hello.commands.includes('usageMerge'), 'a daemon keeps the commands that compare usage from the page');
   const viaPage = await req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify({ type: 'usageMerge', engine: 'claude', account: ACCT, samples: [older(5)] }) });
   check((viaPage.status !== 200 || JSON.parse(viaPage.body).error) && read(RDIR).length === 16, `the page cannot send them (${viaPage.status} ${viaPage.body.slice(0, 80)})`);
   const other = await daemonAsk(LDIR, { type: 'usageMerge', engine: 'claude', account: 'acct-two', samples: [older(5)] });

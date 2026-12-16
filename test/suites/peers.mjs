@@ -123,10 +123,10 @@ try {
   check(/answered:\n\n42$/.test(farAnswer.out), `and its answer waited for, from another server too (${farAnswer.out})`);
   const nosuch = await use(A.sid, 'read_session', { server: 'nosuch', session: farId });
   check(nosuch.failed && /not connected to "nosuch" \(its other servers: peerbox\)/.test(nosuch.out), `an unknown server is refused, with the ones there are (${nosuch.out})`);
-  // only a client of now carries a call to a server, with the folder the user allowed
+  // only the client carries a call to a server, with the folder the user allowed
   const old = await daemonAsk(RDIR, { type: 'sessionToolFor', tool: 'read_session', args: { session: farId }, to: FAR });
-  check(/older than the server/.test(old?.error), `a connection that is no such client is refused (${old?.error})`);
-  const elsewhere = await daemonAsk(RDIR, { type: 'sessionToolFor', tool: 'read_session', args: { session: farId }, to: HERE }, 8000, { tools: true });
+  check(/Only the IroWell client/.test(old?.error), `a connection that is no client is refused (${old?.error})`);
+  const elsewhere = await daemonAsk(RDIR, { type: 'sessionToolFor', tool: 'read_session', args: { session: farId }, to: HERE }, 8000, {});
   check(/allowed a reach into .*, not /.test(elsewhere?.error), `nor into a folder the user didn't allow (${elsewhere?.error})`);
 
   // ---- no client: what needs the user says so ----

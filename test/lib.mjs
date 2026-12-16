@@ -449,7 +449,7 @@ function daemonSocket(sock, on) {
 
 // One command straight to the daemon of state dir `dir`, on its socket (as client.mjs sends its own):
 // its reply with the daemon's `hello`, or null if none comes within `ms`. `reach`: said first, as a client says how
-// it reaches the daemon (e.g. { asks: true }: a client of now, which a daemon gives slackConfigSet to).
+// it reaches the daemon (e.g. { remote: true, ssh }: a client over ssh).
 export function daemonAsk(dir, cmd, ms = 8000, reach = null) {
   return new Promise((resolve) => {
     let hello = null;

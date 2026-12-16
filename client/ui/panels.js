@@ -25,7 +25,6 @@ function meter(value, { label, sub, level }) {
 // weekly limit. A meter is coloured by where its limit will be at its reset (limitLevel).
 export function usagePanel(u, { forecast = null } = {}) {
   const root = h('div', 'panel');
-  if (!u.windows) return root.append(h('div', 'muted', 'Update this server to see it here.')), root; // (a daemon from before the engine contract answers in another form)
   if (u.plan) root.append(h('div', 'plan-badge', `${u.plan} plan`));
   const sec = h('section', 'panel-sec'), now = Date.now();
   sec.append(h('h4', null, 'Plan limits'));

@@ -38,7 +38,7 @@ async function ask(cmd) {
   const closed = sock.destroyed; // (else no answer in time)
   sock.destroy();
   if (!reply) throw new Error(why || (closed ? 'The IroWell daemon closed the connection' : 'The IroWell daemon did not answer in time'));
-  if (reply.error != null) throw new Error(/doesn't know "sessionTool"/.test(reply.error) ? 'This server runs an older IroWell daemon: the user updates it (Reconnect to update)' : reply.error);
+  if (reply.error != null) throw new Error(reply.error);
   return reply.data;
 }
 

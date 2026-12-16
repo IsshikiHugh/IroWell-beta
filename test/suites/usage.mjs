@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { PORT, check, until, wait, startClient, newContext, openPage, endSuite, workDir, routeCmd } from '../lib.mjs';
 import { usageHistory, costTranscripts, soon } from './_qb.mjs';
 
-const { current: usageFile, fiveResets } = usageHistory(process.env.IRO_DIR);
+const { file: usageFile, fiveResets } = usageHistory(process.env.IRO_DIR);
 const cost = costTranscripts();
 // (no background round of the client's: one would mix its sync bar with the page's own round)
 process.env.IRO_NO_USAGE_SYNC = '1';

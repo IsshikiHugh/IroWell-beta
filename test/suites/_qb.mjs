@@ -38,13 +38,12 @@ export function skillsCopy() {
   return dir;
 }
 
-// Synthetic plan-usage history of Claude's, in the daemon's usage.jsonl (where Claude's were before every engine had files
-// of its own: the daemon moves it to its account's file, `current`, once it knows the account): 3 days, a sample every 30
+// Synthetic plan-usage history of Claude's, in the daemon's file of its account's: 3 days, a sample every 30
 // minutes, on the :00/:30 marks as the daemon stamps them. (IRO_NO_USAGE_RECORD: the daemon adds no real samples; a real
-// weekly reset would start a cycle the synthetic days are not in.) Returns the files and when its last 5-hour window resets.
+// weekly reset would start a cycle the synthetic days are not in.) Returns the file and when its last 5-hour window resets.
 export function usageHistory(iroDir) {
   process.env.IRO_NO_USAGE_RECORD = '1';
-  const file = path.join(iroDir, 'usage.jsonl');
+  const file = path.join(iroDir, `usage-claude-${accountKey(FAKE_CLAUDE_ACCOUNT)}.jsonl`);
   const lines = [], now = Date.now();
   let fiveResets = 0;
   const slot0 = Math.ceil((now - 3 * 24 * 3600e3) / 1800e3) * 1800e3;
@@ -57,7 +56,7 @@ export function usageHistory(iroDir) {
   }
   fs.mkdirSync(iroDir, { recursive: true });
   fs.writeFileSync(file, lines.join('\n') + '\n');
-  return { file, current: path.join(iroDir, `usage-claude-${accountKey(FAKE_CLAUDE_ACCOUNT)}.jsonl`), fiveResets };
+  return { file, fiveResets };
 }
 
 // Transcripts for the cost of the work (IRO_COST_DIR: the daemon reads these instead of ~/.claude/projects): an

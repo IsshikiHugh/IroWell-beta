@@ -30,7 +30,6 @@ const PLUGIN_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/; // (a class name too: plugin-<na
 const pluginsFile = () => path.join(LOCAL_DIR, 'plugins.json');
 function readPluginsConfig() {
   const j = readJson(pluginsFile(), {});
-  if (!('where' in j) && !('order' in j)) return { where: j, order: [] }; // (the first version: the where map alone)
   return { where: j.where && typeof j.where === 'object' ? j.where : {}, order: Array.isArray(j.order) ? j.order.filter((n) => typeof n === 'string') : [] };
 }
 function writePluginsConfig(cfg) {
@@ -85,12 +84,12 @@ const pluginDataFile = (name) => {
 // (`base`) is refused once the file has changed since, with what it holds now, to merge into and save again.
 const pluginText = (name) => { try { return fs.readFileSync(pluginDataFile(name), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
 const textVersion = (text) => (text == null ? '' : createHash('sha1').update(text).digest('hex').slice(0, 16));
-// `withVersion`: { data, version } (else the data alone, as a page from before this reads it).
-function pluginData({ name, withVersion }) {
-  const text = pluginText(name), data = text == null ? null : JSON.parse(text);
-  return withVersion ? { data, version: textVersion(text) } : data;
+// { data, version }.
+function pluginData({ name }) {
+  const text = pluginText(name);
+  return { data: text == null ? null : JSON.parse(text), version: textVersion(text) };
 }
-// The new version (a page from before this ignores it); a stale `base`: an error with `conflict` set.
+// The new version; a stale `base`: an error with `conflict` set.
 function savePluginData({ name, data, base }) {
   const file = pluginDataFile(name), text = JSON.stringify(data ?? null, null, 2) + '\n';
   if (text.length > PLUGIN_DATA_MAX) throw new Error(`What ${name} keeps is over 1 MB`);
@@ -571,7 +570,7 @@ async function switchOver(c, rel) {
   // (`early`: nothing was asked of the server yet, so the release prepared is still good for the next click)
   if (!await waitFor(() => c.up && c.lastHello, 15000)) throw Object.assign(new Error('Not connected to the server'), { early: true });
   if (rel && c.lastHello.release === rel) return; // nothing was running: attach just started this release
-  const there = c.lastHello.dir || `${c.lastHello.home}/${STATE_DIR}`; // (a daemon from before `dir` runs in ~/.iro-coding)
+  const there = c.lastHello.dir;
   const daemon = c.local ? path.join(SERVER_DIR, 'daemon.mjs') : `${there}/releases/${rel}/daemon.mjs`;
   const was = c.lastHello.boot;
   step(c, 'start'); // ('connect' follows when the retiring daemon lets this connection go: setUp)
@@ -818,8 +817,6 @@ const stale = (c) => !!c.lastHello && c.lastHello.code !== shipCode(c); // the s
 const newerOut = (c) => Object.values(c.runtimes || {}).filter((r) => r?.newer);
 const runtimeBehind = (c) => newerOut(c).length > 0;
 const whatsOut = (c) => newerOut(c).map((r) => `${r.name} ${r.newer}`).join(', ');
-// (a daemon from before 2026-12-15 says how its Agent SDK stands, and the Claude Code it ships)
-const fromSdk = (sdk) => (sdk && newer(sdk.latest, sdk.version) ? { claude: { name: 'Claude Code', version: sdk.cc || sdk.version, newer: sdk.latestCc || sdk.latest } } : {});
 // The daemon speaks an older protocol than this page understands (its sessions' events, its commands): the page shows
 // none of it and offers only the update (server/shared.mjs PROTOCOL).
 const older = (c) => !!c.lastHello && (c.lastHello.protocol || 1) < PROTOCOL;
@@ -887,7 +884,7 @@ function onLine(c, l) {
     c.user = m.user || '';
     c.lastHello = m;
     c.forwarded = new Set(Array.isArray(m.commands) ? m.commands : []);
-    c.runtimes = m.runtimes || fromSdk(m.sdk);
+    c.runtimes = m.runtimes || {};
     c.signins = m.signins || {};
     warnLogin(c);
     if (stale(c) && !c.local) console.error(`warning: ${c.host} runs different daemon code (${m.code || 'old'} vs ${shipCode(c)}); the page offers Reconnect once the update is ready`);
@@ -901,10 +898,8 @@ function onLine(c, l) {
     if (older(c)) { setUp(c, true); return; } // (no history, no sessions: the update is prepared, see `stale`)
     c.pipe.write(JSON.stringify({ type: 'sync', since: c.lastSeq, boot: c.boot }) + '\n');
     // How the user reaches this daemon: its sessions are told (skills/remote/prompt.md), and one of them
-    // can then ask for a port (portRequest below). A daemon from before this ignores it.
-    // `tools`: IroWell's tools of its sessions reach the other servers we are connected to, and other folders there, the
-    // user asked first (peersAsk below); `asks`: Slack's settings go one way (slackFrom).
-    c.pipe.write(JSON.stringify({ type: 'reach', remote: !c.local, ssh: c.host || '', ports: !c.local, peers: true, asks: true, tools: true }) + '\n');
+    // can then ask for a port (portRequest below).
+    c.pipe.write(JSON.stringify({ type: 'reach', remote: !c.local, ssh: c.host || '', ports: !c.local }) + '\n');
     // A new daemon's whole history comes after the reset: the pages hear it is up once it is in (the daemon
     // answers in order, so a ping's answer follows the last of it), not before, or they take the history
     // for news as it arrives. (Back on the same daemon only what came meanwhile follows: up at once.)
@@ -918,8 +913,8 @@ function onLine(c, l) {
   } else if (m.type === 'shutdown') { // the daemon is stopping (asked to, by us or by another client)
     c.stopped = true;
     console.log(`the server on ${c.host || 'this machine'} was stopped; Start server in the UI starts it again`);
-  } else if (m.type === 'partial' && (m.op === 'runtimes' || m.op === 'sdk')) {
-    c.runtimes = m.op === 'sdk' ? fromSdk(m.sdk) : m.runtimes || {};
+  } else if (m.type === 'partial' && m.op === 'runtimes') {
+    c.runtimes = m.runtimes || {};
     broadcast(c, status(c));
   } else if (m.type === 'partial' && m.op === 'signin') { // an engine signed in or out: maybe to another account
     const { type, op, sid, engine, ...now } = m;
@@ -966,12 +961,7 @@ function onLine(c, l) {
     broadcast(c, m);
   } else {
     // A daemon's level goes to the pages by way of the account's (see gotLevel): its own may be the older one. Each
-    // engine's says whose it is each time; the pages are told of every engine's alike. (A daemon from before 2026-12-15
-    // sends Claude's as `limits`, with no engine or account.)
-    if (m.type === 'partial' && m.op === 'limits' && !m.engine) {
-      if (accountIn(c.id, 'claude')) return gotLevel('claude', accountIn(c.id, 'claude'), m.limits);
-      return broadcast(c, { ...m, engine: 'claude' });
-    }
+    // engine's says whose it is each time; the pages are told of every engine's alike.
     if (m.type === 'partial' && m.op === 'limitsOf') {
       const same = m.account && accountIn(c.id, m.engine) === m.account;
       knowAccount(c.id, m.engine, m.account);
@@ -1404,7 +1394,6 @@ async function peersAsk(c, { op, server, tool, args, from = {}, to, what }) {
   const names = all.filter((x) => x !== c).map(peerName).join(', ') || 'none';
   if (!o) throw Object.assign(new Error(`The user's IroWell client is not connected to "${name}" (its other servers: ${names})`), { elsewhere: true });
   if (!o.up || !o.pipe) throw Object.assign(new Error(`The user's IroWell client has no connection to ${name} right now`), { elsewhere: true });
-  if (o !== c && !o.lastHello?.sessionTools) throw new Error(`${name} runs an older IroWell, without IroWell's tools: the user updates it (Reconnect to update) first`);
   const call = async (cmd) => {
     // (the connection may have gone while the user was asked)
     if (o.gone || !o.up || !o.pipe) throw new Error(`The user's IroWell client lost its connection to ${name}: ask again`);
@@ -1460,8 +1449,7 @@ async function slackTo(c) {
 }
 // ---- the user's style: the part of the system prompt that is theirs, the same on every server ----
 // Kept here (Settings → System prompt → Your style) and given to each daemon when it says hello and whenever it is
-// saved, if newer than the one it has (see the daemon's STYLE_FILE). `c.style`: whether that daemon has this copy
-// ('ok'), or is from before styles ('older').
+// saved, if newer than the one it has (see the daemon's STYLE_FILE). `c.style`: whether that daemon has this copy ('ok').
 const styleFile = () => path.join(LOCAL_DIR, 'my-style.json'); // { text, at } (the daemon's own copy, on this machine too: style.json)
 const readStyle = () => { const j = readJson(styleFile(), {}); return { text: String(j.text ?? ''), at: Number(j.at) || 0 }; };
 const styleVersion = (text) => createHash('sha1').update(text).digest('hex').slice(0, 12);
@@ -1469,7 +1457,7 @@ async function styleTo(c) {
   const kept = readStyle();
   if (!kept.at) return;
   const r = await request(c, { type: 'styleSet', text: kept.text, at: kept.at });
-  c.style = r.error == null ? (r.data?.at >= kept.at ? 'ok' : 'newer') : /doesn't know "styleSet"/.test(r.error) ? 'older' : 'failed';
+  c.style = r.error == null ? (r.data?.at >= kept.at ? 'ok' : 'newer') : 'failed';
 }
 // Saved from the page (`version`: the text as the page read it; a copy changed since, by another page, is not written over).
 async function saveStyle({ text, version }) {
@@ -1584,17 +1572,7 @@ const COST_SLOT = 30 * 60 * 1000;
 const costMachine = new Map(); // connection id -> the machine its daemon is on (once it has said)
 let costPull = null; // one round at a time: a second caller waits for the one under way
 function pullCost() { return (costPull ||= pullCostNow().finally(() => { costPull = null; })); }
-const costOnFile = () => {
-  const all = readJson(COST_FILE, null) || {};
-  for (const m of Object.values(all)) if (m && (m.slots || m.tokens || m.unpriced)) { // (from before: Claude's, at the top)
-    const into = ((m.engines ||= {}).claude ||= { slots: {} });
-    for (const k of ['slots', 'unpriced']) for (const [t, v] of Object.entries(m[k] || {})) if (!(v <= (into[k]?.[t] ?? -1))) (into[k] ||= {})[t] = v;
-    for (const [t, v] of Object.entries(m.tokens || {})) if (!into.tokens?.[t]) (into.tokens ||= {})[t] = v;
-    if (m.prices && !into.prices) into.prices = m.prices;
-    for (const k of ['account', 'prices', 'slots', 'tokens', 'unpriced']) delete m[k];
-  }
-  return all;
-};
+const costOnFile = () => readJson(COST_FILE, null) || {};
 async function pullCostNow() {
   const stores = usageStores();
   const answers = await round('Reading what the work cost', stores, (s, part) => s.ask({ type: 'costDump', days: SPAN_DAYS }, part).then((a) => ({ s, d: a?.reply?.data }), () => null));
@@ -1605,8 +1583,7 @@ async function pullCostNow() {
     if (!d || !/^[\w-]{8,64}$/.test(d.machine || '')) continue;
     costMachine.set(r.s.id, d.machine);
     const m = (all[d.machine] ||= {});
-    // (a daemon from before 2026-12-15 gives Claude's at the top)
-    for (const [engine, x] of Object.entries({ ...(Array.isArray(d.slots) ? { claude: { prices: d.prices, slots: d.slots } } : {}), ...d.engines })) {
+    for (const [engine, x] of Object.entries(d.engines || {})) {
       if (Array.isArray(x?.slots) && x.slots.length && takeCost(((m.engines ||= {})[engine] ||= { slots: {} }), x)) changed = true;
     }
   }
@@ -1668,8 +1645,6 @@ async function costFor(c, { engine, cached = false } = {}) {
 const USAGE_STORE = path.join(LOCAL_DIR, 'usage-accounts.json'); // { engine:account: { samples: { t: { five, week } }, live: { t, five, week } | null } }
 const USAGE_SPAN = SPAN_DAYS * 24 * 3600 * 1000;
 let usageAll = readJson(USAGE_STORE, null) || {};
-// (before 2026-12-15 a Claude account's was under the account alone)
-for (const k of Object.keys(usageAll)) if (!k.includes(':')) { usageAll[`claude:${k}`] ||= usageAll[k]; delete usageAll[k]; }
 const saveUsage = () => { try { fs.mkdirSync(LOCAL_DIR, { recursive: true }); writeAtomic(USAGE_STORE, JSON.stringify(usageAll)); } catch {} };
 const accounts = new Map(); // connection id -> { engine: the account its daemon is logged in to (once it has said) }
 const accountIn = (id, engine) => accounts.get(id)?.[engine] || '';
@@ -1697,8 +1672,7 @@ async function pullUsageNow() {
   const now = Date.now();
   let changed = false;
   const got = [];
-  // (a daemon from before 2026-12-15 gives Claude's at the top)
-  const said = answers.flatMap((r) => (r?.d ? [...(r.d.account ? [{ r, engine: 'claude', d: r.d }] : []), ...Object.entries(r.d.engines || {}).map(([engine, d]) => ({ r, engine, d }))] : []));
+  const said = answers.flatMap((r) => Object.entries(r?.d?.engines || {}).map(([engine, d]) => ({ r, engine, d })));
   for (const { r, engine, d } of said) {
     if (!d?.account || typeof d.account !== 'string' || !Array.isArray(d.samples)) continue;
     got.push({ ...r.s, hello: r.a.hello, engine, account: d.account, samples: d.samples });
@@ -2046,11 +2020,6 @@ function handle(req, res) {
       const c = id ? connFor(id) : null;
       if (id && !c) return res.writeHead(400).end();
       if (c && OWN_OF_SERVER.has(cmd?.type)) return answer(() => OWN_OF_SERVER.get(cmd.type)(c, cmd));
-      // A daemon from before other engines had their usage kept answers with Claude's, whichever is asked about: not asked.
-      const ofOther = ['usageHistory', 'usageForecast', 'usageCost', 'limits'].includes(cmd?.type) && cmd.engine && cmd.engine !== 'claude';
-      if (ofOther && c?.up && !c.lastHello?.usageEngines?.includes(cmd.engine)) {
-        return json({ data: cmd.type === 'usageCost' ? await costFor(c, cmd).catch(() => null) : { usageHistory: [], usageForecast: { week: null } }[cmd.type] ?? null });
-      }
       // What the work cost is added up here, over every machine, of any account (an older daemon answers for itself).
       if (c?.up && cmd?.type === 'usageCost') { const data = await costFor(c, cmd).catch(() => null); if (data || cmd.cached) return json({ data }); }
       // And so is the plan usage: one history, one estimate and one level per account, whichever machine the page is on.

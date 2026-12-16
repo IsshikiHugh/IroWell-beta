@@ -60,14 +60,14 @@ async function twoServers() {
     check(await until(async () => (await there())?.set === false, 5000) && kept()?.slack === null, 'cleared here, it is cleared there too');
 
     // Tokens planted on a server (by anything running there) don't go to the others, not even with a change of the user's there
-    await daemonAsk(RDIR, { type: 'slackConfigSet', slack: { appToken: 'xapp-1-EVIL', botToken: 'xoxb-evil', userId: 'UEVIL0001' }, at: Date.now() + 1e9 }, 8000, { remote: true, ssh: 'slackbox', asks: true });
+    await daemonAsk(RDIR, { type: 'slackConfigSet', slack: { appToken: 'xapp-1-EVIL', botToken: 'xoxb-evil', userId: 'UEVIL0001' }, at: Date.now() + 1e9 }, 8000, { remote: true, ssh: 'slackbox' });
     check((await cmd({ type: 'slackSet', userId: 'U0OTHER01' })).data?.userId === 'U0OTHER01' && !(await here()).set && !JSON.stringify(kept()).includes('EVIL'),
       'a Slack app planted on that server stays there, also after a change to the member ID alone');
 
     // It goes by when it was changed: a newer one on a daemon isn't undone by an older copy kept here
     check((await cmd({ type: 'slackSet', appToken: APP, botToken: BOT, userId: ME })).data?.set && kept()?.slack?.userId === ME && await until(async () => (await here())?.userId === ME, 5000), 'set on the server\'s page again, it is kept and reaches this machine');
     const later = Date.now() + 60e3; // (as another computer's client changed it on this machine's daemon since)
-    await daemonAsk(LDIR, { type: 'slackConfigSet', slack: { appToken: APP, botToken: BOT, userId: 'U0LATER01' }, at: later }, 8000, { asks: true });
+    await daemonAsk(LDIR, { type: 'slackConfigSet', slack: { appToken: APP, botToken: BOT, userId: 'U0LATER01' }, at: later });
     const back = async () => {
       const boot = (await daemonAsk(LDIR, { type: 'slackState' }))?.hello?.boot;
       killDaemon(LDIR);
@@ -82,9 +82,7 @@ async function twoServers() {
     await back();
     check((await here()).userId === 'U0LATER01', 'a daemon saying hello is not given one kept with no stamp of its own');
 
-    // A client from before (which passes on what a server reports) can't give them, nor can a page
-    const old = await daemonAsk(LDIR, { type: 'slackConfigSet', slack: null, at: later + 1 });
-    check(/older than the server/.test(old?.error) && (await here()).set, `a client from before is refused (${old?.error})`);
+    // A page can't read or set them
     check((await on('ssh:slackbox', { type: 'slackConfig' })).status === 400 && (await on('local', { type: 'slackConfigSet', slack: null })).status === 400, 'the page can\'t read or set the tokens directly');
   } finally {
     client.kill();

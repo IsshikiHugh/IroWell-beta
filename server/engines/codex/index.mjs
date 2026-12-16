@@ -34,12 +34,10 @@ const ANSWER_MS = 15000; // (how long a conversation may take to be let go of)
 const readJson = (file, none) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return none; } };
 const runs = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 
-// Where IroWell installs its own Codex, under an engine's folder (`home`); one installed before the contract is in the
-// state folder itself.
-export const installationIn = (home) => codexInstallation(path.join(home, 'runtimes'), path.join(home, '..', '..', 'runtimes'));
-// Whether IroWell installed a Codex runtime in `home` before (any version), or an earlier IroWell beside it.
-const installedBefore = (home) => [path.join(home, 'runtimes'), path.join(home, '..', '..', 'runtimes')]
-  .some((root) => fs.existsSync(root) && fs.readdirSync(root).some((n) => n.startsWith('codex-')));
+// Where IroWell installs its own Codex, under an engine's folder (`home`).
+export const installationIn = (home) => codexInstallation(path.join(home, 'runtimes'));
+// Whether IroWell installed a Codex runtime in `home` before (any version).
+const installedBefore = (home) => { const root = path.join(home, 'runtimes'); return fs.existsSync(root) && fs.readdirSync(root).some((n) => n.startsWith('codex-')); };
 
 export default defineEngine({ ...support, create });
 

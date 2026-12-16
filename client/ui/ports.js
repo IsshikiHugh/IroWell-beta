@@ -85,7 +85,7 @@ function openPorts(ctx) {
       const end = h('span', 'pt-end');
       // (No dot for the local port: a forward that is up has it, always. Only one that lost it says so, below.)
       const to = h('span', 'pt-to', '→ ');
-      to.append(dot(there, there == null ? `Whether something listens on ${host}:${p.remote} is not known (an older server: reconnect to update)` : there ? `Something listens on ${host}:${p.remote}` : `Nothing listens on ${host}:${p.remote}: the link opens nothing yet`), `${host}:${p.remote}`);
+      to.append(dot(there, there == null ? `Whether something listens on ${host}:${p.remote} is not known` : there ? `Something listens on ${host}:${p.remote}` : `Nothing listens on ${host}:${p.remote}: the link opens nothing yet`), `${host}:${p.remote}`);
       if (p.error) { end.append(h('span', 'pt-local', `localhost:${p.local || p.remote}`)); r.append(end, to, h('span', 'pt-by pt-bad', p.error)); }
       else if (p.opening) { end.append(h('span', 'pt-local', `localhost:${p.local || '…'}`)); r.append(end, to, h('span', 'pt-by', 'opening…')); }
       else {

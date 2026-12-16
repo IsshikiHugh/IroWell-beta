@@ -32,7 +32,7 @@ function every(ms, read, draw, fail) {
   let timer, gone = false;
   const tick = async () => {
     if (!document.hidden) {
-      try { const d = await read(); if (!gone) draw(d); } catch (e) { if (!gone) fail(/: 400$/.test(e.message) ? new Error('the server runs an older IroWell: update it') : e); }
+      try { const d = await read(); if (!gone) draw(d); } catch (e) { if (!gone) fail(e); }
     }
     if (!gone) timer = setTimeout(tick, ms);
   };

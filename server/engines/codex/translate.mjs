@@ -1,6 +1,5 @@
 // Codex's own messages (app-server protocol of 0.173 and 0.174) as the contract's events. Nothing here asks Codex or
-// keeps anything (it reads a picture a message names), so the same translation serves a turn as it runs, a conversation read again, and the events of an
-// IroWell from before the contract (../../core/legacy.mjs).
+// keeps anything (it reads a picture a message names), so the same translation serves a turn as it runs and a conversation read again.
 import fs from 'node:fs';
 import path from 'node:path';
 import { COLD_MS } from '../../shared.mjs';

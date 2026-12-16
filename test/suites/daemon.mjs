@@ -1,5 +1,5 @@
 // The daemon by itself (no client, no browser), each case in a state dir of its own, all at once: two started
-// over a dead one's socket; --check-cli and a release whose Claude Code doesn't run; one folder shared by two
+// over a dead one's socket; --check-engines and a release whose Claude Code doesn't run; one folder shared by two
 // machines (daemon.host); the idle exit.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,8 +35,8 @@ async function race() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-// ---- a release whose Claude Code doesn't run (it answers like a bare Bun): --check-cli (and --check-packages) says so, and a daemon of it
-// started to take over from a retiring one leaves; with no daemon to take over from it runs. (--check-cli looks at
+// ---- a release whose Claude Code doesn't run (it answers like a bare Bun): --check-engines claude (and --check-packages) says so, and a daemon of it
+// started to take over from a retiring one leaves; with no daemon to take over from it runs. (--check-engines looks at
 // the real Claude Code in the SDK's packages: the fake stands in for its queries only.) ----
 async function checkCli() {
   const dir = tmp('iro-cli-');
@@ -56,16 +56,16 @@ async function checkCli() {
     }
   }
   const env = cleanEnv({ IRO_DIR: dir });
-  const cliCheck = (file, flag = '--check-cli') => spawnSync(process.execPath, [file, flag], { cwd: dir, env, encoding: 'utf8' });
+  const cliCheck = (file, ...flags) => spawnSync(process.execPath, [file, ...(flags.length ? flags : ['--check-engines', 'claude'])], { cwd: dir, env, encoding: 'utf8' });
   const good = cliCheck(DAEMON), bad = cliCheck(path.join(rel, 'daemon.mjs'));
   check(good.status === 0 && !good.stderr && bad.status === 1 && /^Claude Code at .*does not run \(--version: 1\.4\.3\)$/.test(bad.stderr.trim()) && fs.readdirSync(dir).join() === 'rel',
-    `--check-cli: 0 for this checkout, 1 for a damaged Claude Code, and nothing of a daemon runs (${bad.stderr.trim()})`);
+    `--check-engines claude: 0 for this checkout, 1 for a damaged Claude Code, and nothing of a daemon runs (${bad.stderr.trim()})`);
   // install.sh's: the engines in the release's packages (its Agent SDK), whose newest it fetches; the others prepared
   const pGood = cliCheck(DAEMON, '--check-packages'), pBad = cliCheck(path.join(rel, 'daemon.mjs'), '--check-packages'), pkgs = cliCheck(DAEMON, '--engine-packages');
   const prep = spawnSync(process.execPath, [DAEMON, '--prepare-engines'], { cwd: dir, env: { ...env, IRO_NO_LOCAL_CODEX: '1' }, encoding: 'utf8' });
   check(pGood.status === 0 && pBad.status === 1 && /does not run \(--version: 1\.4\.3\)/.test(pBad.stderr) && pkgs.status === 0 && pkgs.stdout.trim() === '@anthropic-ai/claude-agent-sdk'
     && prep.status === 0 && !prep.stderr && fs.readdirSync(dir).join() === 'rel',
-    `--check-packages as --check-cli; --engine-packages lists the Agent SDK; --prepare-engines installs nothing where nothing was (${[pGood.status, pBad.status, pkgs.stdout.trim(), prep.status, prep.stderr.trim()]})`);
+    `--check-packages as --check-engines; --engine-packages lists the Agent SDK; --prepare-engines installs nothing where nothing was (${[pGood.status, pBad.status, pkgs.stdout.trim(), prep.status, prep.stderr.trim()]})`);
   const run = () => {
     const d = spawn(process.execPath, [path.join(rel, 'daemon.mjs')], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
     d.out = '';

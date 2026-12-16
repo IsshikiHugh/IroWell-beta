@@ -51,10 +51,9 @@ export function openSettings(ctx) {
 
   async function general(pane) {
     const engine = select('default-engine', [['', 'Remember per project'], ...ctx.engines.map((e) => [e.id, `${e.label} (${e.vendor})`])], st.defaultEngine, v => save({ defaultEngine: v || null }));
-    engine.disabled = !('defaultEngine' in st);
     pane.append(group(`On this host (${host})`),
       row('Theme colour', 'The page colour when a session has none of its own (/color)', select('theme', [['', 'Clay (built in)'], ...ctx.colors.map(n => [n, n[0].toUpperCase() + n.slice(1)])], st.color, v => ctx.setThemeColor(v))),
-      row('New session engine', engine.disabled ? 'Reconnect to update this server first' : 'Remember each project’s last choice, or start with a fixed engine', engine),
+      row('New session engine', 'Remember each project’s last choice, or start with a fixed engine', engine),
       row('Sampling interval', 'How often plan usage is recorded on this host (every engine’s), whether the page is open or not',
         select('sampling', st.intervals.map(m => [String(m), m === 60 ? 'Every hour' : `Every ${m} minutes`]), String(st.usageInterval), v => save({ usageInterval: Number(v) }))),
       group('Across hosts'),

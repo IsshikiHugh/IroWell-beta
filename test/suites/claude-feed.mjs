@@ -92,7 +92,6 @@ await hold(page, page.locator('#runlist .run-item .run-stop').first());
 check(await until(async () => (await dotClass()) === 'dot st-idle', 10000), `stopping it there stops Claude's task: idle (${await dotClass()})`);
 
 // ---- a daemon restart: the session found again in its transcript, with when each message was sent ----
-fs.rmSync(path.join(process.env.IRO_DIR, 'recent.json'), { force: true });
 killDaemon();
 await page.waitForFunction(() => /reconnecting/.test(document.getElementById('conn').textContent), null, { timeout: 10000 }).catch(() => {});
 await page.locator('#conn .dot.up').waitFor({ timeout: 20000 });

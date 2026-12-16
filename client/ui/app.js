@@ -39,7 +39,7 @@ let sessions = {};            // sid -> { engine, nativeSessionId, cwd, title, s
 const alive = (s) => !!s && !s.draft && !s.closed && s.state !== 'ended'; // started, and not detached
 const inTurn = (s) => s.state === 'running' || s.state === 'waiting'; // a turn is going on (or waits for you)
 // The Tasks list's names for the kinds of background task.
-const TASK_KIND = { local_bash: 'shell', local_agent: 'subagent', monitor: 'monitor', workflow: 'workflow' };
+const TASK_KIND = { local_bash: 'shell', local_agent: 'subagent' };
 const nonce = () => Math.random().toString(36).slice(2);
 let syncedAt = 0; // when the event log last started replaying (connect, reconnect)
 let replaying = false; // from a 'reset' until the client's copy of the log has been replayed (its status follows it)
@@ -1346,9 +1346,7 @@ function gotThemeColor(color) {
 }
 // From Settings: kept on the server (whose settings, sent to every tab, then colour the page).
 async function setThemeColor(name) {
-  const st = await call('setSettings', { color: name || null });
-  if (st && !('color' in st)) { tell('This server runs an older IroWell, which keeps no theme colour: update it first (Reconnect to update, under its name)'); return false; }
-  return !!st;
+  return !!await call('setSettings', { color: name || null });
 }
 function applyTheme(color) {
   shownColor = color || null;
@@ -2628,14 +2626,7 @@ function triggerIcon(source) {
   av.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TRIGGER_ICONS[source] || TRIGGER_ICONS.other}</svg>`;
   return av;
 }
-// (an event from an older daemon: { taskId, status, summary, result, … })
-function noteOf(e) {
-  if (e.source) return e;
-  const named = /^(\w[\w ]*) "([\s\S]*)" \w+/.exec(e.summary || '');
-  return { ...e, source: named?.[1] === 'Agent' ? 'agent' : 'task', title: named?.[2] || e.summary || '', body: e.result };
-}
-function triggerBubble(e, small) {
-  const n = noteOf(e);
+function triggerBubble(n, small) {
   const wrap = h('div', `trig src-${TRIGGER_ICONS[n.source] ? n.source : 'other'}${small ? ' small' : ''}`);
   const row = h('div', 'trig-row');
   const btn = h('button', 'trig-btn');
@@ -2655,7 +2646,7 @@ function triggerBubble(e, small) {
     btn.append(f);
   }
   row.append(btn);
-  const time = !small && sentTime(e, 'trig-time');
+  const time = !small && sentTime(n, 'trig-time');
   if (time) row.append(time);
   wrap.append(row);
   const body = String(n.body || '').trim();
@@ -2765,11 +2756,7 @@ function appendEvent(e) {
     // (a detach ends it first: one note, the detach's)
     case 'closed': dropAllLive(); unfinished(true); s.closedNoted = true; view.turn = null; view.endNote?.remove(); view.endNote = null; feed().append(endedNote(s, 'detached')); break;
     case 'sys':
-      if (e.subtype === 'compact') putText(meta(`context compacted (${e.trigger}${e.pre ? `, ${fmtK(e.pre)} tokens before` : ''})`, 'divider'));
-      else if (e.subtype === 'retry') putText(meta(`API error${e.status ? ' ' + e.status : ''}, retrying (${e.attempt}/${e.max})…`, 'warn'));
-      else if (e.subtype === 'hook') putText(hookNote(e));
-      else if (e.subtype === 'info') putText(meta(e.text, e.level === 'warning' ? 'warn' : 'note'));
-      else if (e.subtype === 'resumed' || e.subtype === 'branched') {
+      if (e.subtype === 'resumed' || e.subtype === 'branched') {
         view.turn = null; view.preamble = h('div', 'preamble');
         feed().append(meta(e.subtype === 'branched' ? '— branched: the conversation above is a copy; new messages go to this branch only —' : '— earlier conversation above; new messages continue it —', 'divider'), view.preamble);
       }
@@ -2794,16 +2781,6 @@ function unfinished(all) {
     if (g) groups.add(g);
   }
   for (const g of groups) refreshGroup(g);
-}
-
-// A hook that ran (settings.json "hooks"): one line, its output folded under it.
-function hookNote(e) {
-  const bad = e.outcome !== 'success';
-  const d = h('details', 'hook-note' + (bad ? ' bad' : ''));
-  d.append(h('summary', null, `⚓ ${e.event} hook${e.name && e.name !== e.event ? ` · ${e.name}` : ''} ${bad ? `✗ ${e.outcome}${e.exit != null ? ` (exit ${e.exit})` : ''}` : '✓'}`));
-  if (e.text) d.append(h('pre', null, e.text));
-  if (bad) d.open = true;
-  return d;
 }
 
 function endedNote(s, why = 'ended') {
@@ -3315,8 +3292,6 @@ async function openHistory(dir) {
       shown++;
       const row = h('div', 'hrow');
       const t = h('div', 't', x.title);
-      const src = x.source === 'terminal' ? 'terminal' : x.fromUi ? 'this UI' : x.source;
-      if (src) t.prepend(h('span', 'tag', src));
       row.append(t, h('div', 'm', [dir ? null : x.cwd || '(unknown directory)', x.gitBranch, ago(x.lastModified)].filter(Boolean).join(' · ')));
       row.onclick = () => {
         const sid = `past-${x.engine}-${nativeId(x)}`;
