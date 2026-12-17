@@ -3,7 +3,7 @@
 // Slack app, kept on this computer and sent to every server). One per engine: what a new session of it starts with on this server
 // (model, effort, permissions), and its own features (the others' as their declarations offer them). Each change is saved as soon as it
 // is made. Unset values follow the engine's own configuration, which IroWell never edits.
-import { h, button, onEnter } from './render.js';
+import { h, button, onEnter, webUrl } from './render.js';
 import { ask } from './dialog.js';
 
 export function openSettings(ctx) {
@@ -126,6 +126,8 @@ export function openSettings(ctx) {
         r.append(control(button('Sign in', () => {
           const tab = window.open('', '_blank'); // (opened on the click, so no popup blocker stops it)
           void act(x.name, 'mcpLogin', { ...a, cwd: where.cwd }, (got) => {
+            // (only a web address is opened: the blank tab is this page's own, and a javascript: one would run as it)
+            if (!webUrl(got.open)) { tab?.close(); return 'The server gave no web page to sign in on'; }
             if (tab) { tab.opener = null; tab.location.href = got.open; }
             return 'Sign in on the page that opened, then come back and Reconnect';
           }).then((ok) => { if (!ok) tab?.close(); });

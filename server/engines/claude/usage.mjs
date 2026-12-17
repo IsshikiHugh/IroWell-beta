@@ -2,7 +2,6 @@
 // answer in a transcript carries its token counts, priced by Claude's table (./prices.mjs) as it stood at the time of the answer.
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { PRICES } from './prices.mjs';
@@ -40,22 +39,50 @@ export function transcriptFiles(root, { subagents = false } = {}) {
 
 // What the answers of one transcript used, as the contract's spend has them ({ at, model, tokens, cost? }), by answer
 // in `rows`. An answer is written once per block of its content, with the counts so far: the last line of an id counts.
-export async function readCost(file, rows) {
-  for await (const l of readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity })) {
-    if (!l.includes('"usage"') || !l.includes('"assistant"')) continue;
+// Its bytes from `start` to `end` (the whole file without them); resolves to where its last whole line ended. A last
+// line with no newline yet (being written) is counted when it reads as an answer, and is before that place: it is read
+// again by whoever goes on from there. Lines are looked at as bytes, and only an answer's is made into text: most of
+// a transcript is what the tools gave back.
+export async function readCost(file, rows, start = 0, end = Infinity) {
+  if (end <= start) return start;
+  const take = (line) => {
+    if (!line.includes('"usage"') || !line.includes('"assistant"')) return;
     let d;
-    try { d = JSON.parse(l); } catch { continue; }
+    try { d = JSON.parse(line.toString('utf8')); } catch { return; }
     const m = d.message, t = Date.parse(d.timestamp);
-    if (d.type !== 'assistant' || !m?.usage || !t || m.model === '<synthetic>') continue;
+    if (d.type !== 'assistant' || !m?.usage || !t || m.model === '<synthetic>') return;
     const { tokens, cost } = answerUse(m.model, m.usage, t);
     rows.set(m.id || d.uuid, { at: t, model: m.model || '', tokens, ...(cost == null ? {} : { cost }) });
+  };
+  let rest = [], at = start, whole = start;
+  for await (const chunk of fs.createReadStream(file, { start, ...(end === Infinity ? {} : { end: end - 1 }), highWaterMark: 1 << 20 })) {
+    let from = 0;
+    for (let i; (i = chunk.indexOf(10, from)) >= 0; from = i + 1) {
+      take(rest.length ? Buffer.concat([...rest, chunk.subarray(from, i)]) : chunk.subarray(from, i));
+      rest = [];
+      whole = at + i + 1;
+    }
+    if (from < chunk.length) rest.push(chunk.subarray(from));
+    at += chunk.length;
   }
+  if (rest.length) take(Buffer.concat(rest));
+  return whole;
+}
+// The last bytes of `file` before `upTo` (up to 64): what tells that a file that grew is still the one read before.
+function tailBefore(file, upTo) {
+  const n = Math.min(64, upTo), buf = Buffer.alloc(n);
+  let fd;
+  try { fd = fs.openSync(file, 'r'); return fs.readSync(fd, buf, 0, n, upTo - n) === n ? buf : null; } catch { return null; } finally { if (fd != null) fs.closeSync(fd); }
 }
 
 // The contract's spend: an answer each, from `from` to `to` (`id`: of that conversation alone, its subagents with it). A
 // transcript is read again only when it has changed (the client asks for 14 days of them every few minutes), and an
 // answer copied into another (a resumed or branched session) counts once.
-const read = new Map(); // path -> { mtimeMs, size, rows }
+// One that has grown is read on from where the last reading ended: a transcript only ever gets lines added, and a
+// session at work changes its transcript all the time, so each round read every active one whole again, however long
+// (87 ms for one of 63 MB with 170 kB more). Read whole again when it is not the file it was: another one in its
+// place, not longer, or with other bytes before that place.
+const read = new Map(); // path -> { mtimeMs, size, ino, rows, upTo: where its last whole line ended, tail: the bytes before that }
 export async function spendRows(root, { from, to = Date.now(), id }) {
   const files = transcriptFiles(root, { subagents: true }).flatMap((f) => {
     if (id && !f.includes(`${path.sep}${id}.jsonl`) && !f.includes(`${path.sep}${id}${path.sep}subagents${path.sep}`)) return [];
@@ -65,8 +92,14 @@ export async function spendRows(root, { from, to = Date.now(), id }) {
   for (const [f, st] of files) {
     let had = read.get(f);
     if (!had || had.mtimeMs !== st.mtimeMs || had.size !== st.size) {
-      had = { mtimeMs: st.mtimeMs, size: st.size, rows: new Map() };
-      try { await readCost(f, had.rows); read.set(f, had); } catch {} // (what was read, not kept: read again next time)
+      const on = !!had && had.upTo > 0 && st.ino === had.ino && st.size > had.size && !!had.tail && tailBefore(f, had.upTo)?.equals(had.tail);
+      const next = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, rows: on ? had.rows : new Map() };
+      had = next;
+      try {
+        next.upTo = await readCost(f, next.rows, on ? read.get(f).upTo : 0, st.size);
+        next.tail = tailBefore(f, next.upTo);
+        read.set(f, next);
+      } catch {} // (what was read, not kept: read again next time, from where the reading before ended)
     }
     for (const [k, row] of had.rows) if (!rows.has(k)) rows.set(k, row);
   }

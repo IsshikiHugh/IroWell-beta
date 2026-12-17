@@ -307,7 +307,32 @@ export async function startClient(port, { env = cleanEnv(), stdio = 'inherit', f
 export async function newContext(browser, opts = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 }, ...opts });
   await ctx.route('https://fonts.googleapis.com/**', (route) => route.fulfill({ contentType: 'text/css', body: '' }));
+  ctx.on('page', waitsWithoutEval);
   return ctx;
+}
+// The client's page lets no text be run as script (its Content-Security-Policy), and Playwright's waitForFunction evals
+// its predicate in the page. The same wait without that: the predicate goes as part of a function's own text, is looked
+// at on every frame in the page as Playwright does, and is asked again when the page was loaded anew under it.
+function waitsWithoutEval(page) {
+  page.waitForFunction = async (pred, arg, { timeout = 30000 } = {}) => {
+    const end = Date.now() + timeout, late = 'the wait ran out of time';
+    const look = new Function('[arg, ms, late]', `const pred = ${typeof pred === 'function' ? `(${pred})` : `(() => (${pred}\n))`};
+      return new Promise((ok, no) => {
+        const end = performance.now() + ms;
+        (function look() {
+          let v;
+          try { v = pred(arg); } catch (e) { return no(e); }
+          if (v) ok(v); else if (performance.now() > end) no(new Error(late)); else requestAnimationFrame(look);
+        })();
+      });`);
+    for (;;) {
+      try { return await page.evaluateHandle(look, [arg, Math.max(0, end - Date.now()), late]); } catch (e) {
+        if (e.message.includes(late) || Date.now() >= end) throw new Error(`page.waitForFunction: Timeout ${timeout}ms exceeded.`);
+        if (!/context was destroyed|navigat|Cannot find context/i.test(e.message)) throw e;
+        await wait(20);
+      }
+    }
+  };
 }
 
 // A browser with a page open on the client on `port`, once its connection is up (`connTimeout`; `goto: false`: the

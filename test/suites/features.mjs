@@ -50,8 +50,14 @@ const onUsage = (card, level) => async () => {
   await page.locator('#usageProvider button', { hasText: new RegExp(`^${engineLabel.replace('.', '\\.')}$`) }).click();
   const note = page.locator(`#usageView ${card} .chart-note`).first(), there = level ? page.locator('#usageView .stat-v', { hasText: level }).first() : page.locator(`#usageView ${card} path.k-in`).first();
   // (with nothing on file the page waits for its loading logo's turn to end, 4 s, before it draws)
-  await until(async () => await there.count() || (await note.count() && /^this fake/.test(await note.innerText())), 20000, 'the Usage page is drawn');
-  const said = await there.count() ? 'on' : `grey: ${await note.count() ? await note.innerText() : '(nothing drawn)'}`;
+  // (what it is, said by the look that found it: the page is drawn anew as each answer comes, and a look after that
+  // one can land where the card is empty again for a frame)
+  let said = 'grey: (nothing drawn)';
+  await until(async () => {
+    if (await there.count()) return (said = 'on');
+    const text = await note.count() ? await note.innerText().catch(() => '') : '';
+    return /^this fake/.test(text) && (said = `grey: ${text}`);
+  }, 20000, 'the Usage page is drawn');
   await page.click('#usageBack');
   return said;
 };

@@ -104,3 +104,11 @@ export function createTheme({ serverId, current, call, openModal, closeModal }) 
   }
   return { applyTheme, gotThemeColor, setThemeColor, setColor };
 }
+
+// The web fonts' stylesheet (index.html: loaded as a print one, so the page draws without waiting for Google) applies
+// once it is in. Here and not in an onload attribute: the page runs no inline script (its Content-Security-Policy).
+{
+  const fonts = document.getElementById('webfonts');
+  const on = () => { fonts.media = 'all'; };
+  if (fonts?.sheet) on(); else fonts?.addEventListener('load', on);
+}

@@ -1,6 +1,7 @@
 // No browser: every source file parses, the client's HTTP guards, what a session on this machine is told about
 // remote ports, and a blank session (the model list, Claude Code's own system prompt).
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -33,7 +34,47 @@ check((await req('GET', '/', { host: 'evil.com:' + PORT })).status === 403, 'for
 check((await post({ type: 'sync' })).status === 400, 'internal commands are not exposed');
 check((await Promise.all(['adopt', 'retire', 'toString'].map((type) => post({ type })))).every((r) => r.status === 400),
   'nor the ones between daemons, nor names that are not commands');
-check(/img-src 'self' data: blob:/.test((await req('GET', `/?t=${token}`)).headers['content-security-policy']), 'the page may load images only from itself');
+{
+  const csp = (await req('GET', `/?t=${token}`)).headers['content-security-policy'] || '';
+  check(/img-src 'self' data: blob:/.test(csp), 'the page may load images only from itself');
+  check(/script-src 'self'(;|$)/.test(csp) && /default-src 'self'(;|$)/.test(csp) && /object-src 'none'/.test(csp) && /base-uri 'none'/.test(csp) && new RegExp(`connect-src 'self' ws://127\\.0\\.0\\.1:${PORT} `).test(csp),
+    `run scripts only from itself (none inline), and connect only to this client (${csp})`);
+}
+// Another site's page asking for a file of this one (the browser says so: Sec-Fetch-Site) gets nothing; this page's own
+// requests, a link followed from anywhere, and what says nothing (a script) do.
+{
+  const from = (site, mode, p = '/ui/app.js') => req('GET', p, { headers: { 'sec-fetch-site': site, 'sec-fetch-mode': mode } }).then((r) => r.status);
+  check(await from('cross-site', 'no-cors') === 403 && await from('same-site', 'no-cors') === 403 && await from('cross-site', 'no-cors', '/vendor/katex/katex.min.css') === 403,
+    'a file asked for by another site\'s page (another port of 127.0.0.1 too) → 403');
+  check(await from('same-origin', 'cors') === 200 && (await req('GET', '/ui/app.js')).status === 200 && await from('cross-site', 'navigate', `/?t=${token}`) === 200 && await from('none', 'navigate', `/?t=${token}`) === 200,
+    'the page\'s own requests, a script\'s, and a link followed from another site are served');
+  const file = await req('GET', '/ui/app.js');
+  check(file.headers['cross-origin-resource-policy'] === 'same-origin' && file.headers['x-content-type-options'] === 'nosniff', 'its files say they are for this page only');
+}
+// The event stream's socket takes a ping or a close from the page and nothing long: a frame said to be huge drops the
+// connection (its bytes were gathered in memory), with the key or without it.
+{
+  const big = (key) => new Promise((resolve) => {
+    const c = net.connect({ port: PORT, host: '127.0.0.1', allowHalfOpen: true });
+    let sent = 0, got = '';
+    const end = (dropped) => { clearInterval(more); c.destroy(); resolve({ dropped, sent, got }); };
+    c.on('error', () => end(true));
+    c.on('close', () => end(true));
+    setTimeout(() => end(false), 8000);
+    const more = setInterval(() => c.write('x'), 300); // (this end stays open: only a write tells it the other has gone)
+    c.write(`GET /ws?t=${key} HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+    c.once('data', async (d) => { // (the 101: frames from here)
+      got = String(d).split('\r\n')[0];
+      const head = Buffer.alloc(10); head[0] = 0x82; head[1] = 127; head.writeBigUInt64BE(1n << 40n, 2);
+      c.write(head);
+      const chunk = Buffer.alloc(1 << 20, 1);
+      for (; sent < 32 && !c.destroyed; sent++) if (!c.write(chunk)) await new Promise((r) => { c.once('drain', r); c.once('close', r); });
+    });
+  });
+  const keyed = await big(token), refused = await big('0'.repeat(32));
+  check(/ 101 /.test(keyed.got) && keyed.dropped && keyed.sent < 32, `a page's frame of 2^40 bytes: the connection is dropped, not read (${JSON.stringify(keyed)})`);
+  check(refused.dropped, `and one refused for its key is let go of though the other end stays open (${JSON.stringify(refused)})`);
+}
 // The page (and the key in it) only with the key: from the link the client prints, or the cookie that link leaves.
 {
   const bare = await req('GET', '/'), keyed = await req('GET', `/?t=${token}`);

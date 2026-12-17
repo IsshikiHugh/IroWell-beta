@@ -1,11 +1,10 @@
 // Draws a conversation from what its engine reports (server/engines/contract.mjs, EVENTS): turns, the reply, steps,
 // requests to you. The same for every engine; what an engine doesn't report is simply not there.
-import { h, button, markdown, highlight, unifiedDiff, clamped, stripAnsi, relPath, fmtK } from './render.js';
+import { h, button, markdown, highlight, unifiedDiff, clamped, stripAnsi, relPath, fmtK, webUrl } from './render.js';
 
 const ICON = { command: '›_', read: '📄', edit: '✎', search: '⌕', fetch: '🌐', websearch: '🌐', agent: '⧉' };
 const link = (url, text = url) => {
-  // Only web links: a javascript: URL here would run in this page, which can approve tools.
-  if (!/^https?:\/\//i.test(url || '')) return h('span', null, text || '');
+  if (!webUrl(url)) return h('span', null, text || ''); // (only web links: see webUrl)
   return h('a', null, text, { href: url, target: '_blank', rel: 'noopener noreferrer' });
 };
 

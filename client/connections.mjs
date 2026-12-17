@@ -13,11 +13,19 @@ import { spawn } from 'node:child_process';
 import { lines, parseLine, PROTOCOL } from '../server/shared.mjs';
 import { writeAtomic } from './skills.mjs';
 import { SSH_ATTACH, NOT_INSTALLED, ensurePackages } from './run.mjs';
+import { textFrame } from './web.mjs';
 
 export const parseTarget = (id) => id === 'local' ? { local: true, host: null }
   : /^ssh:[\w.@%:[\]+-]+$/.test(id || '') && !id.startsWith('ssh:-') ? { local: false, host: id.slice(4) } : null;
-// One message to a page's event stream (an SSE response, or a WebSocket's: see main.mjs streamTo).
-export const send = (res, obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+// One message to a page's event stream, as its JSON text. A stream (main.mjs, streamTo) is an SSE response, which takes
+// `data: <json>` (write), or a WebSocket's: the text itself (json), or a frame of it made once for every page (framed).
+const sendJson = (out, json) => (out.json ? out.json(json) : out.write(`data: ${json}\n\n`));
+export const send = (out, obj) => sendJson(out, JSON.stringify(obj));
+// An event of the daemon's log as this client keeps it: the line the daemon sent (`line`; without one, made from `m`),
+// which is what a page gets, and the little that is read of it here. Kept as text and not as the object it parses to:
+// every page load sends the whole log, and making its JSON again each time was most of that.
+const keptEvent = (m, line) => ({ seq: m.seq, ...(m.kind === 'seen' ? { kind: 'seen', sid: m.sid, end: m.end } : {}), json: line || JSON.stringify(m) });
+const LOG_PART = 1 << 20; // the log goes to a page that asked for it in parts (`batch`) as messages of about this many characters
 
 export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir: SERVER_DIR, attachCmd, targets, shipCode }) {
   let updates, ports, peers, usage, settings; // (setParts)
@@ -96,7 +104,12 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
   // The daemon speaks an older protocol than this page understands (its sessions' events, its commands): the page shows
   // none of it and offers only the update (server/shared.mjs PROTOCOL).
   const older = (c) => !!c.lastHello && (c.lastHello.protocol || 1) < PROTOCOL;
-  const broadcast = (c, obj) => { for (const res of c.sse) send(res, obj); };
+  // To every page of `c`: the JSON made once, and so is the frame the WebSockets get.
+  function broadcastJson(c, json) {
+    let frame = null;
+    for (const out of c.sse) { if (out.framed) out.framed(frame ||= textFrame(json)); else sendJson(out, json); }
+  }
+  const broadcast = (c, obj) => { if (c.sse.size) broadcastJson(c, JSON.stringify(obj)); };
   // The page's status of the connection: the transport's, its update's (`u`: ./updates.mjs, view) and its ports'.
   const status = (c) => {
     const u = updates.view(c);
@@ -208,7 +221,7 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
       if (p) { c.pending.delete(m.id); clearTimeout(p.timer); p.done(m); }
     } else if (m.type === 'compact') { // the daemon trimmed its log: the next page load gets the same
       const gone = new Set(m.removed);
-      const swap = new Map((m.replaced || []).filter((e) => e?.type === 'event').map((e) => [e.seq, e])); // (events only: a page takes no other line from the log)
+      const swap = new Map((m.replaced || []).filter((e) => e?.type === 'event').map((e) => [e.seq, keptEvent(e)])); // (events only: a page takes no other line from the log)
       // Back on the same daemon (`kept`: what is left of our copy up to `upTo`, as runs of seqs): trims made while
       // we were away. The pages still show what went (an archived row), so they get the log again.
       const runs = Array.isArray(m.kept) ? m.kept : null;
@@ -228,8 +241,11 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
     } else if (m.type === 'event') {
       if (m.seq <= c.lastSeq) return;
       c.lastSeq = m.seq;
-      c.cache.push(m);
-      broadcast(c, m);
+      // (a line that begins as an object parsed as it is: one with a login profile's noise in front, read from its
+      // first `{"`, is made again)
+      const e = keptEvent(m, l.startsWith('{"') ? l : '');
+      c.cache.push(e);
+      broadcastJson(c, e.json);
     } else {
       if (m.type === 'partial' && m.op === 'limitsOf') return usage.limitsOf(c, m); // (not as it is: ./usage.mjs)
       if (m.type === 'peerAllow' || m.type === 'peerAllowDone') return; // (the client's own question: a daemon can't put one)
@@ -410,7 +426,15 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
     const ends = {};
     for (const e of c.cache) if (e.kind === 'seen') ends[e.sid] = e.end;
     if (Object.keys(ends).length) send(res, { type: 'seen', ends });
-    for (const e of c.cache) send(res, e);
+    if (!res.batch) for (const e of c.cache) sendJson(res, e.json);
+    else {
+      // A page that asked for it gets the events many to a message ({ type: 'log', events }): one message each was a
+      // task each in the page, forty thousand of them for a long log.
+      let part = [], size = 0;
+      const flush = () => { if (part.length) sendJson(res, `{"type":"log","events":[${part.join(',')}]}`); part = []; size = 0; };
+      for (const e of c.cache) { part.push(e.json); if ((size += e.json.length) >= LOG_PART) flush(); }
+      flush();
+    }
     send(res, status(c));
   }
   // A page's stream `out` on `c` (its log sent already): it gets what comes, until `onClose` says it has ended.

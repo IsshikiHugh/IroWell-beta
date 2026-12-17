@@ -2,6 +2,7 @@
 // API rates, paging back, the estimate, the sync bar, what it draws before the answers come); hourly sampling; the
 // logo's turn. On synthetic history and transcripts. No model.
 import fs from 'node:fs';
+import path from 'node:path';
 import { PORT, check, until, wait, startClient, newContext, openPage, endSuite, workDir, routeCmd } from '../lib.mjs';
 import { usageHistory, costTranscripts, soon } from './_qb.mjs';
 
@@ -399,6 +400,31 @@ check(await page.locator('#feed').isVisible(), 'Back returns to the session');
   await lp.clock.fastForward(1000);
   check(stopped === still && await brand() === still, 'and the sidebar\'s logo then stops on itself');
   await lctx.close();
+}
+
+// ---- a transcript that grew is read on from where the last reading ended, and counts as one read whole does ----
+{
+  const { spendRows } = await import('../../server/engines/claude/usage.mjs');
+  const root = workDir('usage-tail'), f = path.join(root, '-tail-project', 'grown.jsonl'), now = Date.now();
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const answer = (id, out, min) => JSON.stringify({ type: 'assistant', timestamp: new Date(now - min * 60e3).toISOString(), message: { id, model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: out } } });
+  const filler = JSON.stringify({ type: 'user', message: { content: 'x'.repeat(300000) } }); // (longer than what is read at once would be of a small file)
+  const reads = [], createReadStream = fs.createReadStream;
+  fs.createReadStream = (file, opts) => { if (file === f) reads.push(opts?.start || 0); return createReadStream(file, opts); };
+  const outs = async () => (await spendRows(root, { from: now - 3600e3 })).map((r) => r.tokens.output).sort((a, b) => a - b).join(' ');
+  try {
+    fs.writeFileSync(f, [answer('msg_a', 5, 30), filler, answer('msg_b', 7, 29)].join('\n') + '\n' + answer('msg_c', 1, 28).slice(0, 40));
+    const first = fs.statSync(f).size - 40;
+    check(await outs() === '5 7' && reads.join() === '0', 'a transcript is read whole the first time, a line still being written left for later');
+    await outs();
+    check(reads.length === 1, 'one that has not changed is not read again');
+    fs.writeFileSync(f, [answer('msg_a', 5, 30), filler, answer('msg_b', 7, 29), answer('msg_c', 11, 28), answer('msg_b', 70, 27), filler, answer('msg_d', 13, 26)].join('\n') + '\n');
+    check(await outs() === '5 11 13 70' && reads.join() === `0,${first}`, 'one that grew is read from where its last whole line ended: the line that was half written, the answers after it, and a later line of an answer counted before in place of the earlier');
+    fs.writeFileSync(f, [answer('msg_z', 3, 30), filler, answer('msg_y', 4, 29), filler, filler, answer('msg_x', 6, 28)].join('\n') + '\n');
+    check(await outs() === '3 4 6' && reads.at(-1) === 0, 'another file in its place, though longer, is read whole again: nothing of the old one is left');
+    fs.writeFileSync(f, answer('msg_z', 3, 30) + '\n');
+    check(await outs() === '3' && reads.at(-1) === 0, 'and so is one that got shorter');
+  } finally { fs.createReadStream = createReadStream; }
 }
 
 await endSuite({ browser, client, errors });

@@ -67,7 +67,7 @@ export function createLink({ sessionOf, onStream, brandLogo, setConn }) {
   // six tabs left none for commands.
   function openStream() {
     if (es) { es.onclose = null; es.close(); }
-    const q = 't=' + TOKEN + (serverId ? '&target=' + encodeURIComponent(serverId) : '');
+    const q = 't=' + TOKEN + '&log=parts' + (serverId ? '&target=' + encodeURIComponent(serverId) : ''); // (log=parts: see onStream's 'log')
     const me = es = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?${q}`);
     me.onmessage = (m) => { if (me === es) onStream(JSON.parse(m.data)); };
     me.onopen = () => { if (me === es) dropPeerAsks(); }; // (those still waiting come again on the new stream)

@@ -3,7 +3,7 @@ import { Marked } from '/vendor/marked/marked.esm.js';
 import DOMPurify from '/vendor/purify/purify.es.mjs';
 import katex from '/vendor/katex/katex.mjs';
 import hljs from '/vendor/hljs/es/highlight.min.js';
-import { parsePatch } from '/vendor/diff/index.js';
+import { parsePatch } from '/vendor/diff/patch/parse.js'; // (the one function used, not the package's index and the twenty files behind it)
 import { restoreView } from './diagram.js';
 
 // `props`: properties to set, in order (`dataset`: its data- attributes; `role` and aria-*: attributes).
@@ -18,6 +18,9 @@ export function h(tag, cls, text, props) {
   }
   return el;
 }
+// A link the page may follow or open: a web address as it is, anything else ''. What a server sends (a sign-in page, a tool's
+// URL) is opened only through this: a javascript: address would run in this page, which can approve tools on every server.
+export const webUrl = (u) => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : '');
 // A <button type="button"> that runs `run` on a click: `cls` its class, the rest of `props` as h() sets them.
 export const button = (text, run, { cls, ...props } = {}) => h('button', cls, text, { type: 'button', onclick: run, ...props });
 // An SVG element: `attrs` its attributes, `text` its text.
@@ -32,14 +35,33 @@ export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 
 // ---------------------------------------------------------------- Markdown + math
 
+// What a formula or a piece of code was drawn as, kept by its source: a reply typing out is drawn again whole on each
+// frame it has more text (live.js), and all of it but its last block is what the frame before drew. Formulas and
+// highlighted code were nine tenths of a draw. The same source always gives the same markup; the oldest go once
+// what is kept (sources and markup) is over `max` characters. `.make`: the same, keeping nothing; `.get(key)` and
+// `.put(key, v)`: what is kept, for one that makes several at once.
+function remember(max, make) {
+  const kept = new Map();
+  let size = 0;
+  const put = (key, v) => {
+    kept.set(key, v);
+    size += key.length + (v?.length || 0);
+    for (const [k, old] of kept) { if (size <= max) break; kept.delete(k); size -= k.length + (old?.length || 0); }
+    return v;
+  };
+  const of = (key, ...args) => { const v = kept.get(key); return v !== undefined ? v : put(key, make(...args)); };
+  return Object.assign(of, { make, put, get: (key) => kept.get(key) });
+}
+
 // `strictly`: null for what KaTeX can't draw (a ```latex fence of a whole table or figure is shown as code instead).
-function tex(src, display, strictly = false) {
+const texDrawn = remember(4 << 20, (src, display, strictly) => {
   try {
     return katex.renderToString(src, { displayMode: display, throwOnError: strictly, strict: 'ignore', trust: false, output: 'htmlAndMathml' });
   } catch {
     return strictly ? null : `<code>${esc(src)}</code>`;
   }
-}
+});
+const tex = (src, display, strictly = false) => texDrawn(`${display ? 'd' : 'i'}${strictly ? 's' : 'l'}${src}`, src, display, strictly);
 
 // $$…$$ and \[…\] on their own lines; $…$, \(…\) and inline $$…$$ inside text.
 const mathBlock = {
@@ -71,12 +93,12 @@ const mathInline = {
   renderer: (t) => tex(t.text, t.display),
 };
 
+// (a diff's lines come here one by one, by the thousand: only what is long enough to cost something is kept)
+const highlighted = remember(4 << 20, (code, l) => { try { return hljs.highlight(code, { language: l, ignoreIllegals: true }).value; } catch { return esc(code); } });
 export function highlight(code, lang) {
   const l = (lang || '').toLowerCase();
-  if (l && hljs.getLanguage(l)) {
-    try { return hljs.highlight(code, { language: l, ignoreIllegals: true }).value; } catch {}
-  }
-  return esc(code);
+  if (!l || !hljs.getLanguage(l)) return esc(code);
+  return code.length < 200 ? highlighted.make(code, l) : highlighted(`${l}\n${code}`, code, l);
 }
 
 const COPY_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>';
@@ -113,6 +135,8 @@ const md = new Marked({
   // scheme (DOMPurify drops the link, linkPaths passes it by). As ./app.js:120 it is the file it means.
   walkTokens(t) {
     if (t.type === 'link' && FILE_WITH_LINES.test(t.href)) t.href = `./${t.href}`;
+    // (an HTML tag in the text, read while one before it was still open: see safeHtml)
+    if (t.type === 'html' && (t.inLink || t.inRawBlock)) tagsCarry = true;
   },
 });
 
@@ -170,18 +194,51 @@ export function toggleLog(log) {
   if (!log.classList.toggle('open')) { logObserver.unobserve(log); logObserver.observe(log); }
 }
 
+// Markdown as HTML that is safe to put in the page (DOMPurify's: no script, no handler, no javascript: address).
+// Block by block (a paragraph, a list, a table, a code fence…), each kept by its source: a reply typing out is drawn
+// again whole on each frame it has more text (live.js), all of it but its last block is what the frame before drew,
+// and cleaning the whole reply's HTML again was two thirds of a draw. A block is whole markup of its own (raw HTML in
+// a reply is shown as text), so cleaning them one by one gives what cleaning them together did.
+// Two things make a block depend on the text around it, and then all of it is done at once, as before: a link by
+// reference ([text][ref], its address given elsewhere), and an HTML tag left open across blocks (<a>, <pre>, <code>,
+// <kbd>, <script>: Markdown reads what follows differently, see walkTokens above).
+const PURIFY = { ADD_ATTR: ['target'] };
+let tagsCarry = false;
+const blockHtml = remember(8 << 20, (tokens) => DOMPurify.sanitize(md.parser(tokens), PURIFY));
+function safeHtml(text) {
+  tagsCarry = false;
+  const tokens = md.lexer(text);
+  md.walkTokens(tokens, md.defaults.walkTokens);
+  if (tagsCarry || Object.keys(tokens.links).length) return DOMPurify.sanitize(md.parser(tokens), PURIFY);
+  const blocks = [];
+  for (let i = 0; i < tokens.length;) {
+    let j = i + 1;
+    if (tokens[i].type === 'text') while (j < tokens.length && tokens[j].type === 'text') j++; // (lines of text in a row: one paragraph to the parser)
+    const of = tokens.slice(i, j);
+    blocks.push({ key: of.map((t) => `${t.type}\n${t.raw}`).join('\n'), of });
+    i = j;
+  }
+  // A text drawn for the first time (a session opened: none of its blocks kept yet) has its blocks cleaned in one go,
+  // each in a box of its own to tell them apart again: cleaning costs a parse per call, whatever its size.
+  const fresh = blocks.filter((b) => b.of[0].type !== 'space' && blockHtml.get(b.key) === undefined);
+  if (fresh.length > 1) {
+    const boxes = DOMPurify.sanitize(fresh.map((b) => `<div>${md.parser(b.of)}</div>`).join(''), { ...PURIFY, RETURN_DOM_FRAGMENT: true }).children;
+    if (boxes.length === fresh.length) fresh.forEach((b, k) => blockHtml.put(b.key, boxes[k].innerHTML)); // (else one by one, below)
+  }
+  return blocks.map((b) => blockHtml(b.key, b.of)).join('');
+}
+
 export function markdown(text, bare = '') {
   const div = h('div', 'md');
-  sawDiagram = false;
   const parts = roleParts(text || '');
   if (!bare && parts.some((p) => !p.kind)) div.classList.add('has-bare');
-  const html = parts.map((p) => ({ ...p, kind: p.kind || bare })).map((p) => (p.kind ? `<div class="md-role md-${p.kind}"${p.n ? ` data-n="${p.n}"` : ''}>${p.kind === 'log' ? '<button class="md-log-dot" type="button"></button>' : ''}<div class="md-role-body">${md.parse(p.text)}</div></div>` : md.parse(p.text))).join('');
-  div.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
+  // (the parts' own wrappers are this page's markup: a kind is 'log', 'reply' or 'ask', its number digits)
+  div.innerHTML = parts.map((p) => ({ ...p, kind: p.kind || bare })).map((p) => (p.kind ? `<div class="md-role md-${p.kind}"${p.n ? ` data-n="${p.n}"` : ''}>${p.kind === 'log' ? '<button class="md-log-dot" type="button"></button>' : ''}<div class="md-role-body">${safeHtml(p.text)}</div></div>` : safeHtml(p.text))).join('');
   for (const log of div.querySelectorAll('.md-log')) logObserver.observe(log);
   // A table sits in a wrapper so a wide one can spread past the text column (style/markdown.css: .table-wrap).
   for (const t of div.querySelectorAll('table')) { const w = h('div', 'table-wrap'); t.replaceWith(w); w.append(t); }
   linkPaths(div);
-  if (sawDiagram) for (const el of div.querySelectorAll('.diagram-block')) { fillDiagram(el); restoreView(el); }
+  for (const el of div.querySelectorAll('.diagram-block')) { fillDiagram(el); restoreView(el); }
   return div;
 }
 
@@ -192,7 +249,6 @@ export function markdown(text, bare = '') {
 // after DOMPurify (it would strip mermaid's styles); mermaid's own strict mode cleans the labels.
 const DIAGRAMS = new Map(); // source -> { id, svg } | { id, error } | { id } while it draws
 const diagramById = new Map();
-let sawDiagram = false;
 let mermaidLib = null;
 let drawing = Promise.resolve(); // mermaid draws one diagram at a time
 
@@ -216,7 +272,6 @@ const diagramButton = (act) => (act ? `<button type="button" data-act="${act}" t
 export const viewPad = (acts) => `<div class="diagram-pad">${acts.map(diagramButton).join('')}</div>`;
 
 function diagramHtml(src) {
-  sawDiagram = true;
   let d = DIAGRAMS.get(src);
   if (!d) { d = { id: DIAGRAMS.size + 1, src }; DIAGRAMS.set(src, d); diagramById.set(String(d.id), d); }
   return `<div class="diagram-block" data-diagram="${d.id}">`

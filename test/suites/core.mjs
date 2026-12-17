@@ -206,6 +206,23 @@ let b;
   await must({ type: 'archive', sid: b });
   await until(() => st.of(b).some((e) => e.kind === 'archived'), 5000, 'archived');
 }
+
+// ---- the log to a page that takes it many events to a message, and to one that takes them one by one ----
+{
+  const replay = (query) => new Promise((done, fail) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws?t=${token}${query}`), got = [];
+    ws.onmessage = (m) => { const d = JSON.parse(m.data); got.push(d); if (d.type === 'transport' && got.some((x) => x.type === 'reset')) { ws.onclose = null; ws.close(); done(got); } };
+    ws.onerror = () => fail(new Error('the stream did not open'));
+    ws.onclose = (e) => fail(new Error(`the stream closed (${e.code}) after ${got.map((d) => d.type || d.kind).join(' ').slice(0, 300)}`));
+    setTimeout(() => fail(new Error('no log within 10 s')), 10000).unref();
+  });
+  const [one, parts] = await Promise.all([replay(''), replay('&log=parts')]);
+  const events = (got) => got.flatMap((d) => (d.type === 'log' ? d.events : d.seq ? [d] : []));
+  const whole = events(one), packed = parts.filter((d) => d.type === 'log');
+  check(whole.length > 50 && !one.some((d) => d.type === 'log'), `a page that asked for nothing gets the log an event a message (${whole.length} of them)`);
+  check(packed.length >= 1 && packed.length < 5 && !parts.some((d) => d.seq), `one that asked for it gets it many events to a message (${packed.length})`);
+  check(JSON.stringify(events(parts)) === JSON.stringify(whole), 'and they are the same events, in the same order');
+}
 st.req.destroy();
 client.kill();
 await finish();

@@ -149,8 +149,16 @@ export function createTurns(context) {
     }
     f.append(view.preamble);
     if (s.dormant && !s.transcript) loadTranscript(context.current);
-    if (from.index > 0 && s.events[0]?.kind === 'created') appendEvent(s.events[0]);
-    for (let i = from.index; i < s.events.length; i++) appendEvent(s.events[i]);
+    // (the groups of steps get their heads once all of it is in: see refreshGroup)
+    stale = new Set();
+    try {
+      if (from.index > 0 && s.events[0]?.kind === 'created') appendEvent(s.events[0]);
+      for (let i = from.index; i < s.events.length; i++) appendEvent(s.events[i]);
+    } finally {
+      const groups = stale;
+      stale = null;
+      for (const g of groups) refreshGroup(g);
+    }
     context.resumeLive(s);
     if (s.pending?.kind === 'new') startTurn({ text: s.pending.text, images: s.pending.images, shown: s.pending.shown, ts: s.pending.at });
     if (s.pending) putText(meta(s.pending.kind === 'new' ? 'starting the session…' : 'starting the branch…', 'note pending-note'));
@@ -573,7 +581,13 @@ export function createTurns(context) {
     refreshGroup(g);
   }
 
+  // A group's head, from its steps as they are now: what they are, which one runs, whether one waits for you (then
+  // the group opens). It reads every step of the group, and is asked for at every step that comes or changes: while
+  // a whole feed is drawn (renderFeed: `stale` is set), a group is only noted and done once at the end. A turn of
+  // 300 steps read its cards' states a million times on every switch to its session, two thirds of the switch.
+  let stale = null;
   function refreshGroup(g) {
+    if (stale) return void stale.add(g);
     const counts = new Map();
     for (const a of g.apis) counts.set(a.name, (counts.get(a.name) || 0) + 1);
     const parts = [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n));

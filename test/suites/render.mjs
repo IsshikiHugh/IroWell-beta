@@ -40,6 +40,25 @@ check(await page.locator('#cards table.diff tr.add').count() === 1 && await page
   check(JSON.stringify(imgs.imgs) === '["data:image"]' && imgs.links.length === 2 && imgs.links[0][1] === 'https://example.com/p.png?d=secret' && imgs.links[1][1] === null,
     `remote Markdown images become links, data: images stay (${JSON.stringify(imgs)})`);
 }
+{
+  // A text is drawn again on every piece that comes, and what a block came to is kept for the next draw. Not where a
+  // block's look hangs on another: an address given further down, a tag left open above.
+  const kept = await page.evaluate(async () => {
+    const { markdown } = await import('/ui/render.js');
+    const links = (text) => [...markdown(text).querySelectorAll('a')].map((a) => a.getAttribute('href'));
+    const head = 'See [the docs][d] for it.\n\nA second **paragraph**.', bare = 'See https://example.com/page here.';
+    const hostile = 'Fine text.\n\n<img src=x onerror="window.ranFromMarkdown = 1">\n\nMore of it.';
+    markdown(hostile);
+    return {
+      before: links(head), after: links(`${head}\n\n[d]: https://example.com/docs`), again: links(head),
+      alone: links(bare), under: links(`An open <a href="#top"> tag.\n\n${bare}`), aloneAgain: links(bare),
+      twice: markdown(hostile).querySelectorAll('img').length, ran: window.ranFromMarkdown ?? null, shown: markdown(hostile).textContent.includes('<img src=x'),
+    };
+  });
+  check(kept.before.length === 0 && kept.after.join() === 'https://example.com/docs' && kept.again.length === 0, `a link whose address comes in a later block is a link once it has come, and only then (${JSON.stringify([kept.before, kept.after, kept.again])})`);
+  check(kept.alone.join() === 'https://example.com/page' && kept.under.length === 0 && kept.aloneAgain.join() === 'https://example.com/page', `a block under a tag left open is read as Markdown reads it there, not as it was drawn alone (${JSON.stringify([kept.alone, kept.under, kept.aloneAgain])})`);
+  check(kept.twice === 0 && kept.ran === null && kept.shown, 'raw HTML drawn a second time is still text');
+}
 await page.evaluate(() => { document.getElementById('sample').remove(); document.getElementById('cards').remove(); });
 
 // ---- a reply's parts by what they are for: :::log / :::reply / :::ask blocks (skills/system-prompt.md, item 4) ----

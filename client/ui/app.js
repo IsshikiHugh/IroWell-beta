@@ -168,6 +168,8 @@ function onStream(d) {
     if (up && !was) { engines.load(); recheckBtw(); loadOverview(); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadForward(); }
     // (the log replayed meanwhile: the open session is drawn now, once, from its last turns)
     if (replaying) { replaying = false; if (current && sessions[current]) opened(current); else renderFeed(); }
+  } else if (d.type === 'log') { // the server's log as the client replays it, many events to a message (asked for: link.js)
+    for (const e of d.events) onStream(e);
   } else if (d.type === 'peerAllow') allowPeer(d);
   else if (d.type === 'peerAllowDone') peerDone(d.id);
   else if (d.type === 'seen') {

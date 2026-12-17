@@ -2,7 +2,7 @@
 // controls (switch off and on, sign in, reconnect, remove), the row that adds one, and all of it greyed with the
 // engine's reason where it lacks the feature. With fakes only (server/engines/fake keeps its servers in memory).
 import path from 'node:path';
-import { check, finish, onFakes, outDir, PORT, startSuite, until } from '../lib.mjs';
+import { check, finish, onFakes, outDir, PORT, routeCmd, startSuite, until } from '../lib.mjs';
 
 onFakes('fake-a,no-mcp.manage');
 const dialogs = [], said = console.log; // (what the page asked: test/lib.mjs answerDialogs logs each)
@@ -65,6 +65,22 @@ check(asked('mcpSwitch').args.on === false && await rowOf('files').locator('butt
 await act('files', 'Switch on');
 await until(async () => await hint('files') === 'Connected', 5000, 'it is on again');
 check(asked('mcpSwitch').args.on === true, 'and is switched on again');
+
+// ---- sign in, with an address that is no web page (a server's answer is not the page's to trust): nothing opens, nothing runs ----
+{
+  const tabs = [];
+  const seen = (p) => tabs.push(p);
+  page.context().on('page', seen);
+  const unroute = await routeCmd(page, 'engine', (route, body) => (body.op === 'mcpLogin'
+    ? route.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: { open: 'javascript:localStorage.setItem("ran-as-the-page","1")' } }) }) : route.fallback()));
+  await act('tickets', 'Sign in');
+  await until(async () => /no web page to sign in on/.test(await rowOf('tickets').innerText()), 5000, 'the row says there is no page to open');
+  await until(() => tabs.length > 0 && tabs.every((p) => p.isClosed()), 5000, 'the blank tab is closed again');
+  check(await page.evaluate(() => localStorage.getItem('ran-as-the-page')) === null, 'a javascript: sign-in address is not opened: it ran nothing as this page');
+  check(await rowOf('tickets').locator('button', { hasText: 'Sign in' }).count() === 1, 'and the server still offers to sign in');
+  await unroute();
+  page.context().off('page', seen);
+}
 
 // ---- sign in: the page it gives opens, and the row says what to do next ----
 const tab = page.context().waitForEvent('page', { timeout: 5000 });

@@ -1,7 +1,7 @@
 // An engine's runtime and account on this server, as its declaration offers them (server/engines/contract.mjs: runtime,
 // install, account, login, loginCancel, logout): whether it can run here and installing it, who is signed in, signing
 // in step by step and out. The same for every engine on the contract; /login and Settings open it.
-import { h, button, onEnter } from './render.js';
+import { h, button, onEnter, webUrl } from './render.js';
 
 // `engine`: its declaration ({ id, label, supports }). `op(name, args)`: the answer of one of its operations, or
 // undefined (the page has said why). `failed`: the error text of the last op that failed. `onChange`: its models,
@@ -70,7 +70,8 @@ export function openAccount({ engine, body, op, ask, where, onChange, onClose })
         return;
       }
       if (r.open) {
-        const link = h('a', 'login-open', 'Open the sign-in page ↗', { href: r.open, target: '_blank', rel: 'noopener noreferrer' });
+        // (not a web address: shown as text, to read and not to follow)
+        const link = webUrl(r.open) ? h('a', 'login-open', 'Open the sign-in page ↗', { href: r.open, target: '_blank', rel: 'noopener noreferrer' }) : h('span', 'login-open', String(r.open));
         steps.append(h('div', 'login-step', 'Sign in and approve on the page this opens' + (r.code ? ', with this code:' : ':')), link);
         if (r.code) steps.append(h('pre', 'login-code-shown', r.code));
       }

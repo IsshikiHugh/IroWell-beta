@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { listSkills, savePrompt, saveSkill, newSkill, skillFile } from './skills.mjs';
 import { onHost, ownRoot, shq } from './root.mjs';
@@ -24,7 +24,7 @@ import { createPeers } from './peers.mjs';
 import { createSettings } from './settings.mjs';
 import { createUsage } from './usage.mjs';
 import { createConverter } from './convert.mjs';
-import { serveStatic, webSocket } from './web.mjs';
+import { serveStatic, webSocket, textFrame } from './web.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(HERE, '..', 'server');
@@ -102,6 +102,9 @@ const token = (() => {
   try { fs.mkdirSync(LOCAL_DIR, { recursive: true }); fs.writeFileSync(f, t, { mode: 0o600 }); fs.chmodSync(f, 0o600); } catch (e) { console.error(`could not keep the page's key: ${e.message}`); }
   return t;
 })();
+// Whether `given` is that key: compared whole, in the same time wherever the two first differ.
+const TOKEN = Buffer.from(token);
+const isToken = (given) => { const g = Buffer.from(typeof given === 'string' ? given : ''); return g.length === TOKEN.length && timingSafeEqual(g, TOKEN); };
 
 // ---- the parts: the connections first, as the others reach the daemons and the pages through them ----
 const picker = createTargets({ dir: LOCAL_DIR });
@@ -123,6 +126,19 @@ const okHost = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
 // with a request any page on 127.0.0.1 makes (a server's port forwarded here, say: cookies don't tell ports apart),
 // so one from another origin is refused. (A WebSocket is not held to the same-origin rule: its upgrade is checked too.)
 const okOrigin = (o) => o == null || [...okHost].some((h) => o === `http://${h}`);
+// The same of a request that carries no Origin (a GET for a script, a stylesheet or an image): the browser says where
+// it comes from (Sec-Fetch-Site). Another site's page asking for a file of this one, to learn that IroWell runs here
+// or to ride on the cookie, is refused; a link followed or an address typed (a navigation) comes in from anywhere,
+// and what says nothing (a script, a test, a browser from before these headers) as before.
+const okSite = (req) => { const site = req.headers['sec-fetch-site']; return !site || site === 'same-origin' || site === 'none' || req.headers['sec-fetch-mode'] === 'navigate'; };
+// What the page may load and run, whatever gets into it (a reply's Markdown goes through DOMPurify first: this is behind
+// it): scripts only from here (none inline, no javascript: address), images only from here (render.js turns remote
+// Markdown images into links; this backs it up), connections only to this client, the web fonts from Google. And no
+// page may show it in a frame: another site could cover it with its own and get clicks on approvals.
+const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com", "img-src 'self' data: blob:", "media-src 'self' data: blob:",
+  `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}`, "object-src 'none'", "frame-src 'none'", "base-uri 'none'",
+  "form-action 'none'", "frame-ancestors 'none'"].join('; ');
 const MAX_BODY = 48 << 20; // pasted images
 const MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
@@ -171,26 +187,24 @@ const OWN_ANSWERS = new Set(['forgetTarget', 'pluginSet', 'pluginOrder', 'plugin
 
 const COOKIE = `iro_t_${port}`; // (a cookie of 127.0.0.1 is every port's: one each)
 function handle(req, res) {
-  if (!okHost.has(req.headers.host) || !okOrigin(req.headers.origin)) return res.writeHead(403).end(); // DNS-rebinding guard; another page's request
+  if (!okHost.has(req.headers.host) || !okOrigin(req.headers.origin) || !okSite(req)) return res.writeHead(403).end(); // DNS-rebinding guard; another page's request
   const url = new URL(req.url, 'http://x');
   if (req.method === 'GET' && url.pathname === '/') {
     // (the key in the link, or in the cookie that link left: else no page, and so no key)
     const cookie = new RegExp(`(?:^|;\\s*)${COOKIE}=([0-9a-f]+)`).exec(req.headers.cookie || '')?.[1];
-    const given = url.searchParams.get('t') === token;
-    if (!given && cookie !== token) {
+    const given = isToken(url.searchParams.get('t'));
+    if (!given && !isToken(cookie)) {
       return res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
         .end(`<!doctype html><meta charset="utf-8"><title>IroWell</title><body style="font:15px/1.5 system-ui;margin:15vh auto;max-width:520px;color:#2b2926">`
           + `<p>Open IroWell with the link its client printed in the terminal (<code>http://127.0.0.1:${port}/?t=…</code>): it carries the page's key. This browser remembers it after that.</p>`);
     }
-    // Images only from here (render.js turns remote Markdown images into links; this backs it up).
-    // And no page may show it in a frame: another site could cover it with its own and get clicks on approvals.
     return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-      'content-security-policy': "img-src 'self' data: blob:; frame-ancestors 'none'", 'x-frame-options': 'DENY',
+      'content-security-policy': CSP, 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
       ...(given ? { 'set-cookie': `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` } : {}) }).end(html());
   }
   if (req.method === 'GET' && serveStatic(url.pathname, res, req)) return;
   if (req.method === 'GET' && url.pathname === '/events') {
-    if (url.searchParams.get('t') !== token) return res.writeHead(403).end();
+    if (!isToken(url.searchParams.get('t'))) return res.writeHead(403).end();
     // The tab's server; a tab that has none yet starts on the one picked last.
     const id = url.searchParams.get('target') || conns.lastTarget();
     if (id && !conns.connFor(id)) return res.writeHead(400).end();
@@ -199,7 +213,7 @@ function handle(req, res) {
   }
   // An image of a sent message (the event log names it by ref), as an image the page can load and cache.
   if (req.method === 'GET' && url.pathname === '/media') {
-    if (url.searchParams.get('t') !== token) return res.writeHead(403).end();
+    if (!isToken(url.searchParams.get('t'))) return res.writeHead(403).end();
     const c = conns.get(url.searchParams.get('target') || conns.lastTarget());
     const ref = url.searchParams.get('ref') || '';
     const type = url.searchParams.get('type');
@@ -213,13 +227,13 @@ function handle(req, res) {
     return;
   }
   if (url.pathname === '/convert' || url.pathname === '/converted') {
-    if (req.headers['x-token'] !== token) return res.writeHead(403).end();
+    if (!isToken(req.headers['x-token'])) return res.writeHead(403).end();
     if (req.method === 'POST' && url.pathname === '/convert') return videos.convertVideo(req, res, url.searchParams.get('target') === 'webm' ? 'webm' : 'mp4');
     return videos.sendConverted(req, res, url.searchParams.get('id'));
   }
   if (req.method === 'POST' && url.pathname === '/cmd') {
     // Custom header => cross-site pages can't send this without a CORS preflight.
-    if (req.headers['x-token'] !== token) return res.writeHead(403).end();
+    if (!isToken(req.headers['x-token'])) return res.writeHead(403).end();
     let body = '';
     let size = 0, tooBig = false;
     req.setEncoding('utf8');
@@ -297,13 +311,15 @@ server.on('upgrade', (req, socket) => {
   try {
     const url = new URL(req.url, 'http://x');
     const key = req.headers['sec-websocket-key'];
-    if (!okHost.has(req.headers.host) || !okOrigin(req.headers.origin) || url.pathname !== '/ws' || !key || String(req.headers.upgrade).toLowerCase() !== 'websocket') return void socket.destroy();
-    const { frame, close } = webSocket(socket, key); // (./web.mjs)
-    if (url.searchParams.get('t') !== token) return close(4403);
+    if (!okHost.has(req.headers.host) || !okOrigin(req.headers.origin) || !okSite(req) || url.pathname !== '/ws' || !key || String(req.headers.upgrade).toLowerCase() !== 'websocket') return void socket.destroy();
+    const { raw, close } = webSocket(socket, key); // (./web.mjs)
+    if (!isToken(url.searchParams.get('t'))) return close(4403);
     const id = url.searchParams.get('target') || conns.lastTarget();
     if (id && !conns.connFor(id)) return close(4400);
-    // (send() writes SSE's `data: <json>\n\n`: the JSON goes in a text frame)
-    streamTo({ write: (s) => frame(1, Buffer.from(s.slice(6, -2))) }, id, (fn) => socket.on('close', fn));
+    // Each message is a text frame of its JSON; one for every page comes as a frame made already (connections.mjs,
+    // broadcast). `batch`: the page takes the log many events to a message (it says so: a page from before that,
+    // left open while the client was restarted on newer code, goes on getting them one by one).
+    streamTo({ json: (text) => raw(textFrame(text)), framed: raw, batch: url.searchParams.get('log') === 'parts' }, id, (fn) => socket.on('close', fn));
   } catch (e) {
     console.error('event stream failed:', e.message);
     socket.destroy();
