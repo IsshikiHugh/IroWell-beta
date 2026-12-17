@@ -267,7 +267,7 @@ export function createFeed(ui) {
           const { input, output } = ev.tokens, parts = [{ done: '✓ done', interrupted: '■ stopped', failed: '✗ failed' }[ev.how]];
           if (e.ms != null) parts.push(`${(e.ms / 1000).toFixed(1)}s`);
           if (input || output) parts.push(`${ev.tokens.guess ? '≈ ' : ''}${fmtK(input)} in · ${fmtK(output)} out`);
-          ui.endTurn(h('div', `meta result${ev.how === 'failed' ? ' warn' : ''}`, parts.join(' · ')), ev.how === 'done');
+          ui.endTurn(h('div', `meta result${ev.how === 'failed' ? ' warn' : ''}`, parts.join(' · ')), ev.how === 'done', ev.at || e.ts);
         }
       }
     },

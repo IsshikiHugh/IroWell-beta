@@ -660,8 +660,8 @@ export function createTurns(context) {
     }
   });
 
-  // The foot of the turn that is over: the files it changed, and `line`.
-  function endTurn(line, ok) {
+  // The foot of the turn that is over: the files it changed, and `line`, which ends with when the turn ended (`at`).
+  function endTurn(line, ok, at) {
     const turn = view.turn;
     if (!turn) return;
     turn.foot.innerHTML = '';
@@ -695,6 +695,8 @@ export function createTurns(context) {
       turn.foot.append(files);
       fitObserver.observe(files);
     }
+    const time = at && sentTime({ sent: at });
+    if (time) line.append(' · ', time);
     turn.foot.append(line);
     turn.sec.classList.add(ok ? 'ok' : 'bad');
   }
