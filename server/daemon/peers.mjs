@@ -31,6 +31,8 @@ export function createPeers(context) {
   }
   const ASK_MS = 2 * PEER_ALLOW_MS + 60e3; // (the user is asked on one computer, then maybe another)
   const engineLabel = (id) => context.core.handlers.engines().find((e) => e.id === id)?.label || id;
+  const TASK_KIND = { local_bash: 'shell', local_agent: 'subagent' }; // (as the page names them: client/ui/app.js)
+  const since = (ms) => { const s = Math.max(0, (Date.now() - ms) / 1000); return s < 60 ? `${Math.floor(s)}s` : s < 3600 ? `${Math.floor(s / 60)}m ${Math.floor(s % 60)}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`; };
   // A tool's call on this server. `self`: the session that calls, when it is on this server; `from`: who it is, as the one
   // a message is sent to is told ({ title, folder, server, id }); `allow(x)`: throws if that session may not be reached.
   async function toolHere(tool, a, { self = null, from, allow }) {
@@ -59,15 +61,24 @@ export function createPeers(context) {
     }
     const turns = turnsOf(await context.core.read(x), context.notesIn), last = turns.at(-1)?.end?.at || turns.at(-1)?.at || x.at;
     const head = (what) => `${x.id} · “${x.title}” · ${x.cwd} on ${os.hostname()} · ${engineLabel(x.engine)} · ${what} · last active ${stamp(last)} (${ago(last)})${x.open ? ` · open in IroWell: ${x.open.state}` : ''}`;
+    // What it runs now beside its turn, as its Tasks tab lists it: its engine's background tasks and its processes.
+    const tasks = x.open ? [...context.core.tasksOf(x.open).map((t) => [TASK_KIND[t.type] || 'task', t.description || t.id, [t.started && `running for ${since(t.started)}`]]),
+      ...context.procsOf(x.open).map((p) => ['process', p.name || p.cmd || `pid ${p.pid}`, [p.started && `running for ${since(p.started)}`, p.unit && `systemd unit ${p.unit}`, p.pid && `pid ${p.pid}`, p.children && `${p.children} child process${p.children > 1 ? 'es' : ''}`]])] : [];
     let out;
     const view = a.view || 'outline';
-    if (view === 'outline') out = `${head(`${turns.length} turns`)}\n\n${outline(turns) || '(nothing said yet)'}`;
+    if (view === 'outline') out = `${head(`${turns.length} turns${tasks.length ? ` · ${tasks.length} background task${tasks.length > 1 ? 's' : ''} running` : ''}`)}\n\n${outline(turns) || '(nothing said yet)'}`;
+    else if (view === 'tasks') {
+      const w = Math.max(0, ...tasks.map(([k]) => k.length));
+      out = `${head(`${tasks.length} background task${tasks.length === 1 ? '' : 's'} running`)}\n\n${!x.open ? 'It is not open in IroWell, so nothing runs for it here.'
+        : tasks.length ? tasks.map(([k, title, facts]) => `${k.padEnd(w)}  ${oneLine(title, 200)}${facts.some(Boolean) ? `\n${' '.repeat(w + 2)}${facts.filter(Boolean).join(' · ')}` : ''}`).join('\n')
+        : 'Nothing runs beside its turn.'}`;
+    }
     else if (view === 'turns') { const r = show(turns, { turns: a.turns, last: a.last, tools: a.tools || 'brief' }); out = `${head(r.from ? `turns ${r.from}–${r.to} of ${turns.length}` : `no such turns: it has ${turns.length}`)}\n\n${r.text}`; }
     else if (view === 'grep') {
       if (!String(a.pattern || '').trim()) throw new Error('Give a pattern to search for');
       const hits = grep(turns, a.pattern);
       out = `${head(`${turns.length} turns`)}\n\n${hits.length ? hits.join('\n') : 'No matches.'}`;
-    } else throw new Error('view is outline, turns or grep');
+    } else throw new Error('view is outline, turns, grep or tasks');
     return { text: out.length > READ_MAX ? `${out.slice(0, READ_MAX)}\n\n[cut at ${READ_MAX} characters: ask for fewer turns, or tools "none"]` : out };
   }
   Object.assign(context.handlers, {

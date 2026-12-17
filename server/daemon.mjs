@@ -593,7 +593,8 @@ const peers = createPeers({
   get core() { return core; },
   get notesIn() { return notesIn; },
   get handlers() { return handlers; },
-  get sessions() { return sessions; }
+  get sessions() { return sessions; },
+  get procsOf() { return procsOf; }
 });
 
 const lists = createLists({

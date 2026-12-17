@@ -58,6 +58,13 @@ try {
   check(self.failed && /this session itself/.test(self.out), `not itself (${self.out})`);
   const none = await use(A.sid, 'read_session', { session: 'ffffffff' });
   check(none.failed && /No session here has an id that starts with "ffffffff"/.test(none.out), `an id nobody has is said to be (${none.out})`);
+  // what it runs now beside its turn, as its Tasks tab lists it
+  await cmd({ type: 'send', sid: A2.sid, text: 'Leave nightly sweep running' });
+  await until(() => st.results(A2.sid).length > 1, 10000, 'the session leaves a task running');
+  const running = await use(A.sid, 'read_session', { session: A2.id, view: 'tasks' });
+  const counted = await use(A.sid, 'read_session', { session: A2.id });
+  check(/ · 1 background task running · /.test(running.out) && /^shell +nightly sweep\n +running for \d+s$/m.test(running.out) && / · 2 turns · 1 background task running · /.test(counted.out),
+    `its background tasks are listed, and the outline's head counts them (${running.out.split('\n').slice(2).join(' | ')})`);
 
   // another folder: the user is asked; no, then (a while later) yes
   const no = answer(false);

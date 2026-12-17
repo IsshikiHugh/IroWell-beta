@@ -11,7 +11,7 @@ IroWell gives this session its tools for the user's other sessions (in Claude Co
 |---|---|
 | `list_servers` | The user's servers IroWell is connected to, by the names the other tools take |
 | `list_sessions` | Sessions on a server, newest first: id, engine, folder, title; `query` filters by id, folder or title |
-| `read_session` | A session's conversation: `view` outline (one line per turn, the default), turns (`turns` "4" or "2-5", else the last 3; `tools` none, brief or full) or grep (`pattern`) |
+| `read_session` | A session's conversation: `view` outline (one line per turn, the default), turns (`turns` "4" or "2-5", else the last 3; `tools` none, brief or full), grep (`pattern`), or tasks: what it runs now (background shells, subagents, processes), when it is open in IroWell |
 | `send_to_session` | A message to another session: it runs a turn with it, shown there as from this session; with `wait` true its answer comes back (up to 10 minutes) |
 
 Each takes `server` for a session on another server; leave it out for this one.
@@ -25,6 +25,8 @@ Each takes `server` for a session on another server; leave it out for this one.
 ## 2. Read only what is needed
 
 Read the outline first, then only the turns that matter (`view` turns), or `grep` for a word or a number. Use `tools` full only for the turns whose tool output holds the answer: a conversation runs long, and what is read stays in this one.
+
+What it runs now (a training, a background shell, a subagent) is not in its conversation: the outline's head says how many tasks run, and `view` tasks lists them. Whether a job it started is still going is read there, not guessed from the turns.
 
 When the user gave no specifics: the newest state first, then the most important facts (what it was asked, what it concluded or changed, what is still open).
 
