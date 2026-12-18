@@ -126,25 +126,48 @@ export function createModel(context) {
       t.onmousedown = (ev) => ev.preventDefault(); // (the input keeps the focus, and with it the panel's keys)
     }
     tabs.append(...tabEls);
-    // What the panel shows: one provider's models and efforts (`view`), drawn into `body`.
-    let view = null, asked = 0;
+    // What the panel shows: one provider's models and efforts (`view`), drawn into `body`. Each provider loads on its
+    // own, once per panel: a tab shows at once (Loading… until its list comes), and a slow one never holds up the
+    // others; its list shows when it comes, if its tab is still the one picked. `view` is null while the tab picked
+    // is loading (Enter then applies nothing).
+    let view = null, shown = null, closed = false;
+    const loading = new Map(), ready = new Map();
     async function engineView(engine) {
       const p = await context.engines.picker(engine === own ? s : { engine, draft: true, cwd: s.cwd });
       return { ...p, index: Math.max(0, p.choices.findIndex((m) => m.value === p.value)),
         ...(p.choices.length ? {} : { fix: ['Runtime & account', () => { closeFloating(false); showAccount(engine); }] }) };
     }
+    function load(engine) {
+      if (!loading.has(engine)) {
+        loading.set(engine, engineView(engine).then((p) => { const v = { engine, ...p }; build(v); ready.set(engine, v); return v; },
+          (err) => { loading.delete(engine); throw err; })); // (a failed load is tried again when its tab is picked again)
+      }
+      return loading.get(engine);
+    }
+    const place = () => { if (pop.isConnected) placeNear(pop, anchor.getBoundingClientRect(), { gap: 8, above: true }); }; // (each provider's list: its own height)
     async function show(engine) {
-      if (view?.engine === engine) return;
+      if (shown === engine) return;
+      shown = engine;
       tabEls.forEach((t) => { t.classList.toggle('active', t.dataset.engine === engine); t.setAttribute('aria-selected', String(t.dataset.engine === engine)); });
-      const me = ++asked;
-      body.replaceChildren(h('div', 'mp-note', 'Loading…'));
-      const v = { engine, ...await engineView(engine) };
-      if (me !== asked || (view && !pop.isConnected)) return; // (closed meanwhile: the first view is drawn before the panel opens)
-      view = v;
+      let v = ready.get(engine);
+      view = v?.rows ? v : null;
+      if (!v) {
+        body.replaceChildren(h('div', 'mp-note', 'Loading…'));
+        place();
+        try { v = await load(engine); }
+        catch (err) { v = null; if (shown === engine && !closed) { body.replaceChildren(h('div', 'mp-note', `Could not load the models: ${err?.message || err}`)); place(); shown = null; } return; }
+        if (shown !== engine || closed) return; // (another tab was picked meanwhile, or the panel closed)
+        view = v.rows ? v : null;
+      }
+      body.replaceChildren(...v.el);
+      place();
+      v.rows?.[v.index].scrollIntoView({ block: 'nearest' });
+    }
+    // A provider's list (or why it has none), built once: picking its tab again shows it as it was left.
+    function build(v) {
       if (!v.choices.length) {
-        body.replaceChildren(h('div', 'mp-note', v.empty));
-        if (v.fix) { const b = h('button', 'mp-fix', v.fix[0]); b.type = 'button'; b.onclick = v.fix[1]; body.append(b); }
-        if (pop.isConnected) placeNear(pop, anchor.getBoundingClientRect(), { gap: 8, above: true });
+        v.el = [h('div', 'mp-note', v.empty)];
+        if (v.fix) { const b = h('button', 'mp-fix', v.fix[0]); b.type = 'button'; b.onclick = v.fix[1]; v.el.push(b); }
         return;
       }
       v.start = v.choices[v.index].value;
@@ -166,10 +189,8 @@ export function createModel(context) {
         effortBox.hidden = !v.slider;
       };
       v.renderEffort();
-      body.replaceChildren(list, effortBox);
       v.mark();
-      if (pop.isConnected) placeNear(pop, anchor.getBoundingClientRect(), { gap: 8, above: true }); // (the other provider's list: another height)
-      v.rows[v.index].scrollIntoView({ block: 'nearest' });
+      v.el = [list, effortBox];
     }
     await show(own); // (drawn first: the panel opens at the height it has)
     if (context.sessions[context.current] !== s) return;
@@ -183,6 +204,7 @@ export function createModel(context) {
         return false;
       },
       async onClose(apply) {
+        closed = true;
         const v = view;
         if (!apply || !v?.rows) return;
         if (v.engine !== own) switchEngine(s, v.engine);

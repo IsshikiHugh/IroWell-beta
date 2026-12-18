@@ -47,6 +47,14 @@ await row.click();
 await until(async () => (await page.locator('#feed').innerText()).includes('An older session'), 8000, 'its conversation, read from Codex');
 
 // ---- a new session ----
+// Claude's list of models held back (till `releaseClaude`): the model panel's provider tabs must not wait on it.
+let releaseClaude, claudeHeld = 0;
+const held = new Promise((r) => { releaseClaude = r; });
+await page.route('**/cmd', async (route) => {
+  const b = route.request().postDataJSON();
+  if (b?.type === 'engine' && b.engine === 'claude' && b.op === 'models') { claudeHeld++; await held; }
+  await route.continue();
+});
 await newDraft(page, work);
 const engines = page.getByRole('group', { name: 'Session engine' });
 await engines.getByRole('button', { name: 'Codex' }).click();
@@ -63,6 +71,29 @@ check((await items.allInnerTexts()).map((t) => t.split('\n')[0]).join() === 'Fix
 await items.first().click();
 await page.keyboard.press('Enter');
 await until(async () => /Fixture model/.test(await page.locator('#modelBtn .mb-name').innerText()), 3000, 'the pick shows');
+
+// The other provider still loading: its tab shows at once, and the way back is never blocked.
+{
+  await page.click('#modelBtn');
+  await items.first().waitFor();
+  const tab = (name) => page.locator('.model-pop .mp-tabs [role=tab]', { hasText: name });
+  await tab('Anthropic').click();
+  await until(async () => /Loading/.test(await page.locator('.model-pop .mp-body').innerText()), 3000, 'the Anthropic tab shows Loading… while its list is held');
+  check(claudeHeld > 0, `Claude's list of models was being held (${claudeHeld} asked)`);
+  await tab('OpenAI').click();
+  await until(async () => (await items.allInnerTexts()).map((t) => t.split('\n')[0]).join() === 'Fixture model,Fixture mini', 3000, 'clicking OpenAI meanwhile shows Codex’s models at once');
+  check(await tab('OpenAI').getAttribute('aria-selected') === 'true', 'with the OpenAI tab marked');
+  releaseClaude();
+  await page.waitForTimeout(500);
+  check((await items.allInnerTexts()).map((t) => t.split('\n')[0]).join() === 'Fixture model,Fixture mini' && await tab('OpenAI').getAttribute('aria-selected') === 'true',
+    'Claude’s list coming later does not take the panel back');
+  await tab('Anthropic').click();
+  await until(async () => !/Loading/.test(await page.locator('.model-pop .mp-body').innerText()), 3000, 'the Anthropic tab shows its list once it came');
+  await tab('OpenAI').click();
+  check(/Fixture model/.test(await page.locator('.model-pop .mp-body').innerText()), 'and back on OpenAI, Codex’s list is there as it was');
+  await page.keyboard.press('Escape');
+  await page.unroute('**/cmd');
+}
 
 // Settings: the Codex tab, from the declaration.
 await page.click('#settingsBtn');
