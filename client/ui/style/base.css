@@ -47,3 +47,11 @@ input.box:checked::after { content: ""; position: absolute; left: 3.5px; top: .5
 a { color: var(--accent-text); }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
+
+/* A logo that turns (ui/logo-motion.js): its box is the logo's own, and its frames lie over it, reaching past it (the
+   turning lines do); while it turns the frames show, one after another, and the logo hides. */
+.logo-motion { display: block; position: relative; }
+.logo-frames { position: absolute; overflow: hidden; visibility: hidden; pointer-events: none; }
+.logo-frames > canvas { display: block; will-change: transform; }
+.logo-motion.turning > svg { visibility: hidden; }
+.logo-motion.turning > .logo-frames { visibility: inherit; } /* (hidden with its host) */

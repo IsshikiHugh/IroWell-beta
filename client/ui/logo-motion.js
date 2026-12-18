@@ -6,6 +6,11 @@
 //   3. 2.7–3.5 s, back to the logo (the whole at 90°), held 0.5 s.
 // Every frame redraws the weave: each line loses the line lying over it, widened by the gap, so the
 // crossings stay right however the lines move. The turning stops only between turns, never half way.
+// A small logo (the sidebar's, the feed's) is not redrawn as it turns: its frames are drawn once, side by side on a
+// canvas, and the browser's compositor shows them one after another (an animation of the canvas's position), so the
+// page's own thread does no work while it turns. Redrawn every frame (an SVG with masks), the logo under a session
+// that runs for hours kept a fifth of a core busy in Firefox the whole time. A large one (the usage page's, turning
+// only while something loads) is still redrawn each frame: its frames would take too much memory.
 import { LOGO_BARS, LOGO_GAP, LOGO_VIEWBOX } from './logo.js';
 import { svg } from './render.js';
 
@@ -60,11 +65,57 @@ function paths({ phi, d, th }) {
 
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches; // (as the sidebar's dots: no motion then)
 
+// The frames of one turn: every 1/60 s while the logo moves, one for each hold (the times a frame begins, in ms).
+const FRAME_MS = 1000 / 60;
+const FRAME_AT = (() => {
+  const at = [];
+  let from = 0;
+  for (const [a, b] of MOVES) {
+    if (a > from) at.push(from); // (the hold before this move)
+    for (let t = a; t < b - 1e-6; t += FRAME_MS) at.push(t);
+    from = b;
+  }
+  at.push(from); // (the last hold, to the turn's end)
+  return at;
+})();
+// What a frame shows past the viewBox: the turning lines reach 4.1 past it (antialiasing a little more).
+const [VB_X, , VB_W] = LOGO_VIEWBOX.split(' ').map(Number);
+const PAST = 4.6 / VB_W;
+const SPRITE_MAX = 64; // css px: a logo larger than this is redrawn each frame
+
+// The frames of a turn, side by side (cols x rows) on `c`, each `size` device px square, the logo's viewBox drawn
+// `scale` device px a unit, from (ox, oy) in the frame, in `color`.
+function drawFrames(c, { size, scale: k, ox, oy, cols, color }) {
+  const rows = Math.ceil(FRAME_AT.length / cols);
+  c.width = cols * size; c.height = rows * size;
+  const g = c.getContext('2d');
+  const one = document.createElement('canvas');
+  one.width = one.height = size;
+  const o = one.getContext('2d');
+  FRAME_AT.forEach((t, n) => {
+    const d = paths(shapeAt(t)).map((p) => new Path2D(p));
+    for (let i = 0; i < 4; i++) { // line i, less the line over it widened by the gap (as the SVG's mask i)
+      o.setTransform(1, 0, 0, 1, 0, 0);
+      o.globalCompositeOperation = 'source-over';
+      o.clearRect(0, 0, size, size);
+      o.setTransform(k, 0, 0, k, ox - VB_X * k, oy - VB_X * k);
+      o.fillStyle = color;
+      o.fill(d[i]);
+      o.globalCompositeOperation = 'destination-out';
+      o.lineWidth = 2 * LOGO_GAP; o.lineJoin = 'miter'; o.miterLimit = 10;
+      o.fill(d[(i + 1) % 4]); o.stroke(d[(i + 1) % 4]);
+      g.drawImage(one, (n % cols) * size, Math.floor(n / cols) * size);
+    }
+  });
+  return rows;
+}
+
 // The logo drawn into `host` (in currentColor), able to turn. `id` prefixes its mask ids (unique per copy on a page).
 //   hold(reason, on): turn for as long as any reason holds; when the last one goes, the turn under way ends first.
 //   once(): one turn (a turn under way counts as it).
 //   settled(): resolves when the logo stands still (at once if it does).
 //   cancel(): back at rest at once, the turn under way dropped (what it turned for never happened).
+// While it turns, its box (.logo-motion) has the class `turning`.
 export class LogoMotion {
   constructor(host, id) {
     this.svg = svg('svg', { viewBox: LOGO_VIEWBOX, 'aria-hidden': 'true' });
@@ -78,10 +129,19 @@ export class LogoMotion {
     }
     this.svg.append(defs);
     for (let i = 0; i < 4; i++) { const p = svg('path', { fill: 'currentColor', mask: `url(#${id}-m${i})` }); this.svg.append(p); this.lines.push(p); }
-    host.replaceChildren(this.svg);
+    // the frames, over the logo, shown while it turns
+    this.box = document.createElement('span');
+    this.box.className = 'logo-motion';
+    this.frames = document.createElement('span');
+    this.frames.className = 'logo-frames';
+    this.sheet = document.createElement('canvas');
+    this.frames.append(this.sheet);
+    this.box.append(this.svg, this.frames);
+    host.replaceChildren(this.box);
     this.reasons = new Set();
     this.running = false;
     this.waiters = [];
+    this.drawn = ''; // what the sheet holds (its size, colour)
     this.draw(REST);
   }
   draw(shape) {
@@ -99,20 +159,73 @@ export class LogoMotion {
     if (this.running || still()) return;
     this.running = true;
     this.t0 = performance.now();
-    this.raf = requestAnimationFrame(this.frame);
+    if (this.play()) this.timer = setTimeout(this.lap, TURN);
+    else this.raf = requestAnimationFrame(this.frame);
   }
   cancel() {
     this.reasons.clear();
     if (!this.running) return;
-    cancelAnimationFrame(this.raf);
     this.stop(true);
   }
   stop(draw) {
     this.running = false;
+    cancelAnimationFrame(this.raf);
+    clearTimeout(this.timer);
+    this.anim?.cancel();
+    this.anim = null;
+    this.box.classList.remove('turning');
     if (draw) this.draw(REST);
     for (const r of this.waiters.splice(0)) r();
   }
-  // (a frame can come late, a hidden tab's much later: a turn that has ended is over, held or not)
+  // The frames shown one after another by the compositor, for as long as it turns (false: a logo not shown, or large).
+  play() {
+    if (typeof this.sheet.animate !== 'function') return false;
+    const r = this.svg.getBoundingClientRect();
+    if (!r.width || r.width > SPRITE_MAX) return false;
+    const dpr = devicePixelRatio || 1;
+    // A frame is a whole number of css px (`side`): the logo, and round it `pad` for the turning lines. The browser
+    // puts the logo (an SVG), and a canvas, on whole css px (rounded): the frames' box goes where the logo is drawn.
+    const w = Math.round(r.width), pad = Math.ceil(w * PAST), side = w + 2 * pad, size = Math.round(side * dpr);
+    const color = getComputedStyle(this.svg).color;
+    const cols = Math.ceil(Math.sqrt(FRAME_AT.length));
+    const key = [w, dpr, color].join();
+    this.placed = this.place(r);
+    if (key !== this.drawn) {
+      this.rows = drawFrames(this.sheet, { size, scale: w * dpr / VB_W, ox: pad * dpr, oy: pad * dpr, cols, color });
+      this.drawn = key;
+    }
+    Object.assign(this.frames.style, { width: `${side}px`, height: `${side}px`,
+      left: `${Math.round(r.left) - r.left - pad}px`, top: `${Math.round(r.top) - r.top - pad}px` });
+    Object.assign(this.sheet.style, { width: `${cols * side}px`, height: `${this.rows * side}px` });
+    const at = (n) => `translate(${-(n % cols) * side}px, ${-Math.floor(n / cols) * side}px)`;
+    const keys = FRAME_AT.map((t, n) => ({ offset: t / TURN, transform: at(n), easing: 'steps(1, end)' }));
+    keys.push({ offset: 1, transform: at(FRAME_AT.length - 1) });
+    this.anim = this.sheet.animate(keys, { duration: TURN, iterations: Infinity });
+    this.box.classList.add('turning');
+    return true;
+  }
+  // The logo's size, colour and place as its frames see them.
+  place(r = this.svg.getBoundingClientRect()) {
+    return [r.width, r.left % 1, r.top % 1, devicePixelRatio, getComputedStyle(this.svg).color].join();
+  }
+  // The end of a turn (the frames turn on by themselves): another one if it is still held, else it stops on the logo.
+  // Going on, the frames are drawn again if the logo has another size, colour or place now (a theme switched, say: a
+  // turn ends on the logo itself, so new frames take over unseen); a logo no longer shown is redrawn each frame.
+  // (a timer can come late, a hidden tab's much later: a turn that has ended is over, held or not)
+  lap = () => {
+    if (!this.svg.isConnected) return this.stop(false); // taken off the page
+    if (!this.reasons.size) return this.stop(true);
+    const now = performance.now();
+    this.t0 += Math.max(1, Math.floor((now - this.t0) / TURN)) * TURN;
+    if (this.placed !== this.place()) {
+      this.anim.cancel(); this.anim = null;
+      this.box.classList.remove('turning');
+      if (!this.play()) { this.raf = requestAnimationFrame(this.frame); return; }
+    }
+    this.timer = setTimeout(this.lap, Math.max(0, this.t0 + TURN - now));
+  };
+  // A logo redrawn every frame: a large one, or one not shown (it goes on as frames once it is shown again, from the
+  // next turn). (a frame can come late, a hidden tab's much later: a turn that has ended is over, held or not)
   frame = (now) => {
     if (!this.svg.isConnected) return this.stop(false); // taken off the page
     let t = now - this.t0;
@@ -120,6 +233,7 @@ export class LogoMotion {
       if (!this.reasons.size) return this.stop(true);
       const n = Math.floor(t / TURN);
       this.t0 += n * TURN; t -= n * TURN;
+      if (this.play()) { this.draw(REST); this.timer = setTimeout(this.lap, Math.max(0, this.t0 + TURN - performance.now())); return; }
     }
     this.draw(shapeAt(t));
     this.raf = requestAnimationFrame(this.frame);

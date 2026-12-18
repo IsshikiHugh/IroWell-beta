@@ -1,7 +1,7 @@
 // A session's states on the page: the status dot (busy / background / idle / unseen, its rings, the logo
 // that turns meanwhile), the activity line and the Tasks tab, Detach / Reattach, Ctrl+C, a daemon restart,
 // and the rail's width. On the fake engine; Claude's Bash, background Bash and transcript: test/suites/claude-feed.mjs.
-import { PORT, startSuite, startSession, killDaemon, check, until, wait, hold, turn, waitResults, workDir, expectSoon, command, reloadPage, eventStream, endSuite, onFakes, send } from '../lib.mjs';
+import { PORT, startSuite, startSession, killDaemon, check, until, wait, hold, turn, waitResults, workDir, expectSoon, command, reloadPage, eventStream, endSuite, onFakes, send, brandLogo } from '../lib.mjs';
 
 onFakes();
 
@@ -99,7 +99,7 @@ check((await page.locator('#runlist .run-item').first().textContent()).startsWit
 
 // ---- a turn that ends while you are elsewhere: two rings on its dot until you open the session ----
 // The sidebar's logo, as drawn now (it turns while some dot sends out two rings).
-const brand = () => page.evaluate(() => [...document.querySelectorAll('.brand-logo svg > path')].map((p) => p.getAttribute('d')).join());
+const brand = () => brandLogo(page);
 // (looked at over 0.8 s: a turn holds a shape for at most 0.5 s)
 const brandMoving = async () => { const a = await brand(); await wait(400); const b = await brand(); await wait(400); return a !== b || b !== await brand(); };
 async function turnWhileAway({ logo = false } = {}) {

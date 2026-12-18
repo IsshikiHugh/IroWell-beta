@@ -2,7 +2,7 @@
 // tab's title, steady options, own answer, folding); Always allow; two sessions and a reload; Enter sends; the
 // logo under the feed while the engine works; a dropped transport shown in the page. (What Claude is told of an
 // answer and of Always allow: test/suites/claude-feed.mjs.)
-import { PORT, startSuite, startSession, workDir, check, expectSoon, until, wait, seen, reloadPage, endSuite, onFakes, send } from '../lib.mjs';
+import { PORT, startSuite, startSession, workDir, check, expectSoon, until, wait, seen, reloadPage, endSuite, onFakes, send, brandLogo } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -110,7 +110,7 @@ await page.getByText('reconnecting to local').waitFor({ timeout: 5000 });
 check(await page.locator('#send').isDisabled(), 'the input is disabled while reconnecting');
 { // (it turns at least to the end of a turn, so a quick reconnect still shows it moving; a turn holds a shape
   // for at most 0.5 s)
-  const logo = () => page.evaluate(() => [...document.querySelectorAll('.brand-logo svg > path')].map((p) => p.getAttribute('d')).join());
+  const logo = () => brandLogo(page);
   const a = await logo();
   check(await until(async () => await logo() !== a, 1500), 'the sidebar\'s logo turns while it reconnects');
 }

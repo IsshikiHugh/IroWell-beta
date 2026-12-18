@@ -3,7 +3,7 @@
 // logo's turn. On synthetic history and transcripts. No model.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, check, until, wait, startClient, newContext, openPage, endSuite, workDir, routeCmd } from '../lib.mjs';
+import { PORT, check, until, wait, startClient, newContext, openPage, endSuite, workDir, routeCmd, brandLogo } from '../lib.mjs';
 import { usageHistory, costTranscripts, soon } from './_qb.mjs';
 
 const { file: usageFile, fiveResets } = usageHistory(process.env.IRO_DIR);
@@ -354,7 +354,7 @@ check(await page.locator('#feed').isVisible(), 'Back returns to the session');
   await lp.waitForFunction(() => !document.getElementById('usageSync').classList.contains('on'), null, { timeout: 10000 });
   await lp.evaluate(() => localStorage.removeItem('iro-usage-page')); // (nothing this browser drew before)
   await lp.clock.pauseAt(await lp.evaluate(() => Date.now() + 100));
-  const brand = () => lp.evaluate(() => [...document.querySelectorAll('.brand-logo svg > path')].map((p) => p.getAttribute('d')).join());
+  const brand = () => brandLogo(lp);
   // at rest: a turn under way (connecting) has ended, and nothing moves for a second
   await lp.clock.fastForward(4100);
   const still = await brand();

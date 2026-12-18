@@ -518,6 +518,14 @@ export function workDir(name, files = {}) {
 }
 
 // Whether `locator` shows up within `ms` (no failure if not: the check that follows says what was wanted).
+// The sidebar's logo as it shows now: while it turns, the frame its frames' sheet is at (ui/logo-motion.js), else the
+// logo's own lines. (two looks a moment apart differ while it turns: a turn holds a frame for at most 0.5 s)
+export const brandLogo = (page) => page.evaluate(() => {
+  const box = document.querySelector('.brand-logo .logo-motion');
+  if (!box) return '';
+  return box.classList.contains('turning') ? getComputedStyle(box.querySelector('.logo-frames canvas')).transform
+    : [...box.querySelectorAll('svg > path')].map((p) => p.getAttribute('d')).join();
+});
 export const seen = (locator, ms = 5000) => locator.waitFor({ timeout: ms }).then(() => true, () => false);
 
 // Polls `fn` until it returns something truthy, or something `ok(value)` holds for (then that), failing with `what` and

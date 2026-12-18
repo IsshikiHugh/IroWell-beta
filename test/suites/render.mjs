@@ -188,4 +188,49 @@ await page.evaluate(() => { document.getElementById('sample').remove(); document
   check(near(l, rt) && l > 0 && g.scrolls, `a very wide table stops the same distance from both edges and scrolls (${Math.round(l)} / ${Math.round(rt)}px)`);
 }
 
+// ---- the turning logo: its frames (drawn once, shown one after another by the compositor) are the logo as its SVG
+// draws it at that moment, in the same place, a logo off whole pixels too ----
+{
+  const shots = [];
+  for (const t of [0, 1700, 2900]) {
+    const at = await page.evaluate(async (t) => {
+      const { LogoMotion } = await import('/ui/logo-motion.js');
+      document.getElementById('logoCheck')?.remove();
+      const box = document.createElement('div');
+      box.id = 'logoCheck';
+      box.style.cssText = 'position:fixed;inset:0;z-index:99;background:#fff';
+      document.body.append(box);
+      const one = (left) => {
+        const host = document.createElement('div');
+        host.style.cssText = `position:absolute;left:${left}px;top:60.375px;width:48px;height:48px;color:#000`;
+        host.className = 'feed-thinking';
+        box.append(host);
+        return new LogoMotion(host, 'check' + left);
+      };
+      const turning = one(40.5), drawn = one(200.5);
+      turning.reasons.add('check'); turning.start();
+      const shown = !!turning.anim && turning.box.classList.contains('turning');
+      turning.anim?.pause();
+      if (turning.anim) turning.anim.currentTime = t + 0.5;
+      drawn.running = true; drawn.t0 = 0; drawn.frame(t); cancelAnimationFrame(drawn.raf); drawn.running = false;
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50)));
+      return shown;
+    }, t);
+    const png = (await page.screenshot({ clip: { x: 0, y: 0, width: 320, height: 160 } })).toString('base64');
+    shots.push({ t, at, ...await page.evaluate(async (png) => {
+      const img = new Image(); img.src = 'data:image/png;base64,' + png; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+      const k = img.width / 320, w = Math.round(80 * k);
+      const a = g.getImageData(Math.round(25 * k), Math.round(45 * k), w, w).data, b = g.getImageData(Math.round(185 * k), Math.round(45 * k), w, w).data;
+      let off = 0, ink = 0;
+      for (let i = 0; i < a.length; i += 4) { if (Math.abs(a[i] - b[i]) > 64) off++; if (b[i] < 128) ink++; }
+      return { off, ink };
+    }, png) });
+  }
+  await page.evaluate(() => document.getElementById('logoCheck')?.remove());
+  check(shots.every((x) => x.at && x.ink > 300 && x.off === 0),
+    `the turning logo's frames are the logo as its SVG draws it, in the same place (${JSON.stringify(shots)})`);
+}
+
 await endSuite(S);
