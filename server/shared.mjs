@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 // The code of server/ a release carries (package*.json: npm rewrites them)
-export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'machine.mjs', 'usage.mjs', 'pricing.mjs', 'tools.mjs', 'history.mjs',
+export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs', 'slack.mjs', 'forward.mjs', 'autoloop.mjs', 'machine.mjs', 'usage.mjs', 'pricing.mjs', 'tools.mjs', 'history.mjs',
   'daemon/files.mjs', 'daemon/handover.mjs', 'daemon/jobs.mjs', 'daemon/lists.mjs', 'daemon/peers.mjs',
   'daemon/processes.mjs', 'daemon/reach.mjs', 'daemon/units.mjs', 'daemon/workplace.mjs',
   'daemon/btw.mjs', 'daemon/folders.mjs', 'daemon/media.mjs', 'daemon/settings.mjs', 'daemon/util.mjs', 'daemon/host.mjs', 'daemon/local.mjs',
@@ -47,6 +47,18 @@ export function sessionNotes(text) {
   return out;
 }
 export const isSessionMessage = (text) => String(text).trimStart().startsWith(`<${SM}>`);
+// Auto Loop's report to the session that hosts another (./autoloop.mjs): the text the engine is given, and the note it
+// shows as. No text in it can end its block early.
+const AL = 'auto-loop';
+// (every tag a message from IroWell is split by, daemon.mjs notesIn, besides the report's own)
+const unloop = (t) => String(t).replace(new RegExp(`</(${AL}|title|body|session-message|task-notification)>`, 'g'), '</ $1>');
+export const loopReport = (title, body) => `<${AL}>\n<title>${unloop(title)}</title>\n<body>\n${noMentions(unloop(body))}\n</body>\n</${AL}>`;
+export const isLoopReport = (text) => String(text).trimStart().startsWith(`<${AL}>`);
+export function loopNotes(text) {
+  const out = [];
+  for (const m of String(text).matchAll(new RegExp(`<${AL}>\\s*<title>([^]*?)</title>\\s*<body>\\n?([^]*?)\\n?</body>\\s*</${AL}>`, 'g'))) out.push({ source: 'other', from: 'Auto Loop', title: m[1].trim().slice(0, 200), body: m[2].trim() });
+  return out;
+}
 // IroWell's report of background work that ended (written as Claude Code writes its own, which its engine reads the
 // same way): a <task-notification> as a note ({ source, taskId, status, title, exit?, body, toolUses?, durationMs? }),
 // or null. `taskId` is not shown.

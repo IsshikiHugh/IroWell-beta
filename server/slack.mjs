@@ -281,5 +281,12 @@ export function createSlackLink({ DIR, log, retiring, hooks = {} }) {
       return { ok: true };
     },
   };
-  return { handlers, now: () => slack, set, sync, dm };
+  // A message in the user's DM, outside any thread (Auto Loop, ./autoloop.mjs): the Web API alone, no connection needed.
+  async function post(text) {
+    const k = secrets();
+    if (!whole(k)) throw new Error('Slack is not set up (Settings → Slack)');
+    const s = slack || Object.assign(createSlack({ ...k, api: API, log, onMessage() {}, onAction() {} }), { user: k.userId });
+    await s.web('chat.postMessage', { channel: await dm(s), ...message(text), unfurl_links: false, unfurl_media: false });
+  }
+  return { handlers, now: () => slack, set, sync, dm, post };
 }

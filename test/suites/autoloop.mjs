@@ -1,0 +1,236 @@
+// Auto Loop (server/autoloop.mjs): a session (the loop) hosts another (the target) for the user. On a daemon of its own,
+// with the fake engine (autoloop.engine.mjs) and a stand-in Slack: the loop's tool is called as its tools' process calls it
+// (sessionTool); what the loop is told comes as its reports. Then the page: the line in place of the input, the list.
+import { PORT, check, until, workDir, tempDaemon, onFakes, startSuite, addFolder, endSuite, wait, cleanEnv, daemonAsk } from '../lib.mjs';
+import { fakeSlack } from '../fakeslack.mjs';
+
+onFakes();
+const ME = 'U0USER0001', APP = 'xapp-1-A0TEST-1234567890-abcdef', BOT = 'xoxb-1234567890-abcdefghij';
+const ENV = { IRO_HOLD_MS: '0', IRO_LOOP_SLEEP_MS: '1500', IRO_LOOP_IDLE_MS: '2500', IRO_LOOP_TICK_MS: '400', IRO_LOOP_NOTIFY_MS: '1' };
+
+async function daemonOnly() {
+  const slack = await fakeSlack();
+  const { ask, evs, close } = await tempDaemon({ ...ENV, IRO_TEST_SLACK_API: slack.api }, 'iro-loop-');
+  try {
+    await ask({ type: 'slackSet', appToken: APP, botToken: BOT, userId: ME });
+    const of = (sid) => evs.filter((e) => e.sid === sid);
+    const ends = (sid) => of(sid).filter((e) => e.kind === 'ev' && !e.past && e.ev.type === 'turn.end');
+    const said = (sid) => of(sid).filter((e) => e.kind === 'ev' && e.ev.type === 'item' && e.ev.kind === 'text' && e.ev.phase === 'end').map((e) => e.ev.text);
+    const reports = (sid) => of(sid).filter((e) => e.kind === 'notify' && e.from === 'Auto Loop');
+    const open = async (cwd, text) => {
+      const { data } = await ask({ type: 'new', engine: 'fake-a', cwd, text });
+      await until(() => ends(data.sid).length, 10000, `${text}: answered`);
+      return { sid: data.sid, cid: of(data.sid).find((e) => e.nativeSessionId)?.nativeSessionId };
+    };
+    const tool = (sid, args) => ask({ type: 'sessionTool', sid, tool: 'auto_loop', args });
+    const T = await open(workDir('loop-target'), 'Reply with just: target ready');
+    const L = await open(workDir('loop-host', { 'notes.txt': 'notes\n' }), 'Reply with just: loop ready'); // (notes.txt: what the loop reads, in its folder)
+    const U = await open(workDir('loop-other'), 'Reply with just: other ready');
+    const T8 = T.cid.slice(0, 8);
+
+    // ---- hosting begins only once the user has named the target in the loop ----
+    const unnamed = await tool(L.sid, { action: 'host', session: T8, brief: 'Get it done' });
+    check(/has not named that session here/.test(unnamed.error || ''), `a session the user has not named is not hosted (${unnamed.error})`);
+    await ask({ type: 'send', sid: L.sid, text: `Host ${T8} until it says done` });
+    await until(() => ends(L.sid).length >= 2, 10000, 'the loop answers the user');
+    const hosted = await tool(L.sid, { action: 'host', session: T8, brief: 'Get it to say done 42; check its output.' });
+    const st = (await ask({ type: 'autoLoopState' })).data;
+    check(/^You host session /.test(hosted.data?.text || '') && st.loops.length === 1 && st.loops[0].loop.sid === L.sid && st.loops[0].target.sid === T.sid && st.loops[0].phase === 'hosting',
+      `named, it is hosted (${hosted.error || hosted.data?.text.split('\n')[0]}; ${JSON.stringify(st)})`);
+    const look = await ask({ type: 'sessionTool', sid: L.sid, tool: 'read_session', args: { session: T8 } });
+    check(/target ready/.test(look.data?.text || ''), `the loop reads its target, in another folder, with nobody to allow it (${look.error || ''})`);
+    const twice = await tool(U.sid, { action: 'host', session: T8, brief: 'x' });
+    check(/hosted already|has not named/.test(twice.error || ''), `nobody else hosts it meanwhile (${twice.error})`);
+
+    // ---- the page may not write to either; who sent a message is the daemon's to say ----
+    const toLoop = await ask({ type: 'send', sid: L.sid, text: 'hello' }), toTarget = await ask({ type: 'send', sid: T.sid, text: 'hello' });
+    check(/hosts session .*hold × to stop/.test(toLoop.error || '') && /hosts this session/.test(toTarget.error || ''), `a page's message to the loop or the target is refused (${toLoop.error} / ${toTarget.error})`);
+    await ask({ type: 'send', sid: U.sid, text: 'Reply with just: as slack', via: 'slack' });
+    await until(() => ends(U.sid).length >= 2, 10000, 'the other session answers');
+    check(!of(U.sid).find((e) => e.kind === 'user_text' && e.text === 'Reply with just: as slack')?.via, 'a page can\'t say a message came from elsewhere');
+    const other = await ask({ type: 'sessionTool', sid: U.sid, tool: 'send_to_session', args: { session: T8, text: 'hi' } });
+    const fwd = await ask({ type: 'forwardStart', sid: T.sid });
+    check(/hosted by session/.test(other.error || '') && /Auto Loop/.test(fwd.error || ''), `nor does another session, nor forward mode (${other.error} / ${fwd.error})`);
+
+    // ---- the loop writes to the target; each of its turns is reported to the loop ----
+    const r0 = reports(L.sid).length;
+    const sent = await tool(L.sid, { action: 'send', text: 'Reply with just: done 42' });
+    await until(() => reports(L.sid).length > r0, 10000, 'the loop is told the target\'s turn ended');
+    const msg = of(T.sid).find((e) => e.kind === 'user_text' && e.text === 'Reply with just: done 42');
+    const rep = reports(L.sid).at(-1);
+    check(/^Sent/.test(sent.data?.text || '') && msg?.via === 'autoloop', `its message reaches the target as Auto Loop's (${sent.error || ''} ${JSON.stringify(msg)?.slice(0, 120)})`);
+    check(/Its turn ended/.test(rep.body) && /```text\ndone 42\n```/.test(rep.body) && /Now \(IroWell's view[^\n]*\n`{3,}text\nSession .*: idle/.test(rep.body) && /nothing runs in the background/.test(rep.body),
+      `the report says how the turn ended, what it said (quoted as data) and what it does now (${rep.body.slice(0, 400)})`);
+
+    // ---- its question: answered by the loop ----
+    let r1 = reports(L.sid).length;
+    await tool(L.sid, { action: 'send', text: 'Ask me' });
+    await until(() => reports(L.sid).length > r1, 10000, 'the loop is told of the question');
+    const qrep = reports(L.sid).at(-1).body, rid = /asks a question \(request ([^)]+)\)/.exec(qrep)?.[1];
+    check(!!rid && /\[colour\] Which colour\?/.test(qrep) && /\[blue\] Blue — Like the sea/.test(qrep), `the question, with its ids, goes to the loop (${qrep.slice(0, 300)})`);
+    const answered = await tool(L.sid, { action: 'answer', request: rid, answers: { colour: 'blue' } });
+    await until(() => said(T.sid).includes('You chose blue.'), 10000, 'the target goes on with the answer');
+    check(answered.data?.text === 'Answered.', 'the loop answers it');
+
+    // ---- permissions: the loop judges; it allows what only reads, leaves the rest to the user (told on Slack), or denies ----
+    const permOf = (from) => reports(L.sid).slice(from).map((n) => n.body).find((t) => /asks for a permission \(request/.test(t));
+    r1 = reports(L.sid).length;
+    await tool(L.sid, { action: 'send', text: 'Ask before ls -la' });
+    await until(() => permOf(r1), 10000, 'the loop is asked');
+    let prep = permOf(r1), prid = /permission \(request ([^)]+)\)/.exec(prep)?.[1];
+    check(!!prid && /If it only reads, allow it/.test(prep) && /ls -la/.test(prep), `a permission goes to the loop to judge (${prep.slice(0, 300)})`);
+    const bare = await tool(L.sid, { action: 'answer', request: prid, answers: {} });
+    check(/takes allow/.test(bare.error || ''), `a permission takes allow, user or deny (${bare.error})`);
+    r1 = reports(L.sid).length;
+    const allowedIt = await tool(L.sid, { action: 'answer', request: prid, allow: true });
+    await until(() => said(T.sid).includes('That was all.'), 10000, 'what the loop allows goes on');
+    const allowed = of(T.sid).findLast((e) => e.kind === 'ev' && e.ev.type === 'ask.done');
+    check(allowedIt.data?.text === 'Allowed.' && allowed?.ev.choice === 'yes', `the loop allows it once (${allowedIt.error || ''} ${JSON.stringify(allowed?.ev)})`);
+    await until(() => reports(L.sid).length > r1, 10000, 'that turn is reported');
+    let posts = slack.posts().length;
+    r1 = reports(L.sid).length;
+    await tool(L.sid, { action: 'send', text: 'Ask before rm -rf build' });
+    await until(() => permOf(r1), 10000, 'the loop is asked again');
+    prid = /permission \(request ([^)]+)\)/.exec(permOf(r1))?.[1];
+    const left = await tool(L.sid, { action: 'answer', request: prid, user: true });
+    let post = slack.posts().slice(posts).find((p) => /waits for you/.test(p.text));
+    check(/^Left to the user/.test(left.data?.text || '') && /rm -rf build/.test(post?.text || ''), `one it leaves to the user is told on Slack (${left.error || left.data?.text}; ${post?.text})`);
+    await wait(300);
+    check(!of(T.sid).some((e) => e.kind === 'ev' && e.ev.type === 'ask.done' && e.ev.id === prid), 'and waits for them');
+    await ask({ type: 'answer', sid: T.sid, rid: prid, choice: 'no', reason: 'not this' });
+    await until(() => said(T.sid).includes('Then: not this'), 10000, 'the user answers it');
+    posts = slack.posts().length;
+    r1 = reports(L.sid).length;
+    await tool(L.sid, { action: 'send', text: 'Ask before make' });
+    await until(() => permOf(r1), 10000, 'the loop is asked a third time');
+    prid = /permission \(request ([^)]+)\)/.exec(permOf(r1))?.[1];
+    await until(() => slack.posts().slice(posts).some((p) => /waits for you/.test(p.text) && /make/.test(p.text)), 10000, 'one it leaves unjudged goes to the user');
+    check(true, 'a permission the loop leaves unjudged goes to the user after a while');
+    await tool(L.sid, { action: 'answer', request: prid, deny: true, reason: 'not now' });
+    await until(() => said(T.sid).includes('Then: not now'), 10000, 'the loop may still deny it, and the target hears why');
+
+    // ---- a sleep: reported after a while, and stopped; not when it does more than sleep ----
+    r1 = reports(L.sid).length;
+    await tool(L.sid, { action: 'send', text: 'Sleep 20000' });
+    await until(() => reports(L.sid).slice(r1).some((n) => /sleeping for/.test(n.body)), 10000, 'the loop is told it sleeps');
+    const stopped = await tool(L.sid, { action: 'stop_sleep' });
+    await until(() => ends(T.sid).at(-1)?.ev.how === 'interrupted', 5000, 'the sleep is stopped');
+    check(/^Stopped/.test(stopped.data?.text || ''), `a turn that only sleeps is stopped (${stopped.error || stopped.data?.text})`);
+    await tool(L.sid, { action: 'send', text: 'Sleep then build 20000' });
+    await until(() => of(T.sid).some((e) => e.kind === 'ev' && e.ev.type === 'item' && e.ev.command === 'sleep 600 && make'), 5000, 'it sleeps, then builds');
+    const notStopped = await tool(L.sid, { action: 'stop_sleep' });
+    check(/not only sleeping/.test(notStopped.error || ''), `one that does more than sleep is not (${notStopped.error?.split('\n')[0]})`);
+    await ask({ type: 'interrupt', sid: T.sid }); // (the user's Stop still works)
+    await until(() => ends(T.sid).at(-1)?.ev.how === 'interrupted', 5000, 'the user stops it');
+
+    // ---- the loop's own question is declined, its own read allowed ----
+    await tool(L.sid, { action: 'send', text: 'Reply with just: QUESTION-FOR-LOOP' });
+    await until(() => said(L.sid).some((t) => /^skipped: The user is away/.test(t)), 15000, 'the loop\'s question is declined');
+    await tool(L.sid, { action: 'send', text: 'Reply with just: LOOP-READS' });
+    await until(() => said(L.sid).includes('Read it.'), 15000, 'the loop\'s read is allowed');
+    check(true, 'the loop\'s own question is declined with why, its read allowed');
+
+    // ---- quiet, with nothing running: told once ----
+    r1 = reports(L.sid).length;
+    await until(() => reports(L.sid).slice(r1).some((n) => /has been quiet/.test(n.body)), 15000, 'the loop is told the target is quiet');
+    check(true, 'a target quiet with nothing running is reported');
+
+    // ---- its messages show as the loop's in its history too ----
+    const past = (await ask({ type: 'transcript', engine: 'fake-a', nativeSessionId: T.cid })).data || [];
+    const users = past.filter((x) => x.ev.type === 'item' && x.ev.kind === 'user');
+    check(users.find((x) => x.ev.text === 'Reply with just: done 42')?.ev.via === 'autoloop' && !users.find((x) => x.ev.text === 'Reply with just: target ready')?.ev.via,
+      `read again, the loop's messages are its own, the user's the user's (${users.map((x) => `${x.ev.text.slice(0, 20)}:${x.ev.via || '-'}`).join(', ')})`);
+
+    // ---- stopped while the target works: it finishes its turn; the loop's queued message is taken back; then the handover ----
+    await tool(L.sid, { action: 'send', text: 'Work for 2500' });
+    await until(() => of(T.sid).at(-1) && evs.some((e) => e.sid === T.sid && e.kind === 'state' && e.state === 'running'), 3000, 'the target works');
+    await tool(L.sid, { action: 'send', text: 'Reply with just: never sent' });
+    await until(() => of(T.sid).findLast((e) => e.kind === 'queue')?.items.some((q) => q.text === 'Reply with just: never sent' && q.via === 'autoloop'), 3000, 'it is queued, as the loop\'s');
+    const stopping = (await ask({ type: 'autoLoopStop', sid: L.sid })).data;
+    check(stopping?.loops[0]?.phase === 'stopping', `held ×: hosting ends once the target's turn ends (${JSON.stringify(stopping)})`);
+    await until(() => !of(T.sid).findLast((e) => e.kind === 'queue')?.items.length, 3000, 'the queued message is taken back');
+    await until(async () => !(await ask({ type: 'autoLoopState' })).data.loops.length, 10000, 'hosting ends');
+    check(said(T.sid).includes('Finished.') && !said(T.sid).includes('never sent'), 'the target was not cut off, and the queued message never went');
+    await until(() => reports(L.sid).some((n) => /^Hosting of .* ended/.test(n.title)), 10000, 'the loop is told to write the handover');
+    const hand = reports(L.sid).find((n) => /^Hosting of .* ended/.test(n.title)).body;
+    check(/the user stopped it/.test(hand) && /taken back: “Reply with just: never sent”/.test(hand) && /newest first/.test(hand) && /You sent: Reply with just: done 42/.test(hand) && /:::log/.test(hand),
+      `the handover report: why, what was taken back, the record newest first, how to write it (${hand.slice(0, 300)})`);
+    await until(() => ends(L.sid).length && ends(L.sid).at(-1).seq > of(L.sid).find((e) => e.kind === 'notify' && /^Hosting of/.test(e.title)).seq, 10000, 'the loop writes it');
+    const after = await ask({ type: 'send', sid: L.sid, text: 'Reply with just: and now?' });
+    check(!after.error, `then the user writes to it again (${after.error || ''})`);
+    const again = await tool(L.sid, { action: 'host', session: T8, brief: 'again' });
+    check(/has not named that session here/.test(again.error || ''), `hosting again needs the user's word again (${again.error})`);
+
+    // ---- stopped while the target waits for an answer: it is the user's now, and hosting ends at once ----
+    await ask({ type: 'send', sid: L.sid, text: `Host ${T8} once more` });
+    await until(() => ends(L.sid).at(-1)?.seq > of(L.sid).findLast((e) => e.kind === 'user_text')?.seq, 10000, 'the loop answers the user again');
+    check(!(await tool(L.sid, { action: 'host', session: T8, brief: 'Once more' })).error, 'named again, it is hosted again');
+    r1 = reports(L.sid).length;
+    await tool(L.sid, { action: 'send', text: 'Ask me' });
+    await until(() => reports(L.sid).length > r1, 10000, 'the loop is told of the question');
+    let posted = slack.posts().length;
+    await until(() => reports(L.sid).slice(r1).some((n) => /still waits for your answer/.test(n.body)), 10000, 'the loop is reminded of it');
+    await until(() => slack.posts().slice(posted).some((p) => /left it unanswered/.test(p.text) && /Which colour/.test(p.text)), 10000, 'left unanswered, it goes to the user');
+    check(true, 'a question the loop leaves unanswered is reminded once, then goes to the user');
+    await ask({ type: 'autoLoopStop', sid: L.sid });
+    const waiting = of(T.sid).findLast((e) => e.kind === 'ev' && e.ev.type === 'ask');
+    await until(async () => !(await ask({ type: 'autoLoopState' })).data.loops.length, 3000, 'hosting ends at once');
+    const mine = await ask({ type: 'answer', sid: T.sid, rid: waiting.ev.id, answers: { colour: ['red'] } });
+    await until(() => said(T.sid).includes('You chose red.'), 5000, 'the user answers it');
+    check(!mine.error, `the question left waiting is the user's (${mine.error || ''})`);
+
+  } finally { await close(); slack.close?.(); }
+}
+
+// ---- the page: the line in place of the input, the list ----
+async function page() {
+  const { page, client, browser, errors, cmd } = await startSuite(PORT, { env: cleanEnv(ENV) });
+  const daemon = (c) => daemonAsk(process.env.IRO_DIR, c, 10000);
+  const cidOf = async (sid) => (await daemon({ type: 'stats', sid }))?.data?.nativeSessionId || '';
+  try {
+    const host = workDir('loop-page'), work = workDir('loop-page-work');
+    await addFolder(page, host);
+    await addFolder(page, work);
+    const make = async (cwd, text) => { const r = await cmd({ type: 'new', engine: 'fake-a', cwd, text }); return r.data.sid; };
+    const T = await make(work, 'Reply with just: target ready');
+    await until(async () => (await page.locator(`.sess[data-sid="${T}"]`).count()) > 0, 10000, 'the target is listed');
+    await until(async () => (await cidOf(T)).length > 8, 10000, 'the target has its id');
+    const T8 = (await cidOf(T)).slice(0, 8);
+    const L = await make(host, `Host ${T8} please`);
+    await until(async () => (await page.locator(`.sess[data-sid="${L}"]`).count()) > 0, 10000, 'the loop is listed');
+    await until(async () => (await cidOf(L)).length > 8, 10000, 'the loop has its id');
+    await wait(800);
+    const r = await daemon({ type: 'sessionTool', sid: L, tool: 'auto_loop', args: { action: 'host', session: T8, brief: 'x' } });
+    check(!r.error, `hosted (${r.error || ''})`);
+    // the target sits under the loop, the arrow under its robot (the box of its line holds half the stroke, 0.7px, to the left)
+    await until(async () => (await page.locator(`.sess[data-sid="${L}"] + .sess.child[data-sid="${T}"]`).count()) === 1, 5000, 'the target is nested under the loop');
+    const robot = await page.locator(`.sess[data-sid="${L}"] .loop-robot`).boundingBox(), arrow = await page.locator(`.sess[data-sid="${T}"] .loop-arrow path`).boundingBox();
+    check(robot && arrow && Math.abs((robot.x + robot.width / 2) - (arrow.x + 0.7)) < 0.3, `the arrow comes down from the robot (${JSON.stringify(robot)} / ${JSON.stringify(arrow)})`);
+    await page.locator(`.sess[data-sid="${L}"]`).click();
+    await until(async () => /^Hosting session [0-9a-f]{8} · running for 0m$/.test(await page.locator('#loopbar .loopbar-text').textContent()), 5000, 'the loop shows the hosting line');
+    check(await page.locator('#composer .row').isHidden(), 'in place of the input');
+    await page.screenshot({ path: `${process.env.IRO_TEST_OUT}/autoloop-loop.png` });
+    await page.locator(`.sess[data-sid="${T}"]`).click();
+    const L8 = (await cidOf(L)).slice(0, 8);
+    await until(async () => (await page.locator('#loopbar').textContent()).trim() === `Hosted by session ${L8}`, 5000, 'the target shows who hosts it');
+    await page.screenshot({ path: `${process.env.IRO_TEST_OUT}/autoloop-target.png` });
+    await page.locator('#loopbar .loopbar-link').click();
+    await until(async () => (await page.locator(`.sess.active[data-sid="${L}"]`).count()) === 1, 5000, 'its link opens the loop');
+    // × held for a second: hosting ends; a short press does nothing
+    const x = page.locator('#loopbar .loopbar-stop');
+    await x.click();
+    await wait(300);
+    check((await daemon({ type: 'autoLoopState' })).data.loops.length === 1, 'a click on × does nothing');
+    const box = await x.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await wait(1200);
+    await page.mouse.up();
+    await until(async () => !(await daemon({ type: 'autoLoopState' })).data.loops.length, 10000, 'hosting ends');
+    await until(async () => (await page.locator('#composer .row').isVisible()) && (await page.locator('#loopbar').isHidden()), 5000, 'the input is back');
+    check((await page.locator(`.sess[data-sid="${L}"] .loop-robot`).count()) === 0 && (await page.locator('.sess.child').count()) === 0, 'and the list is as before');
+  } finally { await endSuite({ browser, client, errors }); }
+}
+
+await daemonOnly();
+await page();

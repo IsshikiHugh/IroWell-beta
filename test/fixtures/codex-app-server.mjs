@@ -13,7 +13,8 @@ fs.mkdirSync(dir, { recursive: true });
 const at = (name) => path.join(dir, name), is = (name) => fs.existsSync(at(name));
 const log = (row) => fs.appendFileSync(at('wire.jsonl'), JSON.stringify({ pid: process.pid, ...row }) + '\n');
 const read = (id) => JSON.parse(fs.readFileSync(at(`${id}.json`), 'utf8'));
-const save = (t) => fs.writeFileSync(at(`${t.id}.json`), JSON.stringify(t));
+// (whole at once: a suite reads it meanwhile, cold.mjs)
+const save = (t) => { fs.writeFileSync(at(`${t.id}.json.tmp`), JSON.stringify(t)); fs.renameSync(at(`${t.id}.json.tmp`), at(`${t.id}.json`)); };
 const threads = () => fs.readdirSync(dir).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(at(n), 'utf8'))).filter((t) => t.turns);
 const write = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const notify = (method, params) => write({ method, params });

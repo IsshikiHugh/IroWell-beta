@@ -31,8 +31,8 @@ export function turnsOf(events, notesOf = () => []) {
     if (e.kind === 'user') {
       const notes = notesOf(e.text);
       if (notes.length) for (const n of notes) t.items.push({ kind: 'note', ...n });
-      else if (!t.request) t.request = e.text.trim() + (e.images?.length ? ` [${e.images.length} image${e.images.length > 1 ? 's' : ''}]` : '');
-      else t.items.push({ kind: 'line', text: `USER: ${e.text.trim()}` });
+      else if (!t.request) t.request = (e.via === 'autoloop' ? '[sent by Auto Loop] ' : '') + e.text.trim() + (e.images?.length ? ` [${e.images.length} image${e.images.length > 1 ? 's' : ''}]` : '');
+      else t.items.push({ kind: 'line', text: `${e.via === 'autoloop' ? 'AUTO LOOP' : 'USER'}: ${e.text.trim()}` });
     } else if (e.kind === 'note') t.items.push(e);
     else if (e.kind === 'text' && e.text.trim()) t.items.push({ kind: 'text', text: e.text.trim() });
     else if (e.kind === 'tool') {

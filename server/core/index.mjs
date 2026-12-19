@@ -41,9 +41,11 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //                                                 itself —, or archived after it had ended)
 //   notesOf(text)                                 the notes of a report that IroWell sent as a message ([]: it is the user's)
 //   defaultsOf(engine)                            what its new sessions start with here (Settings): for one reopened that chose nothing
+//   viaOf(engine, id, turn)                       who sent the message that began a past turn of that conversation, when it
+//                                                 was not the user ('autoloop': Auto Loop, ../autoloop.mjs), else ''
 export function createCore({ dir, hostName = '', engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, signinMs = 15000, onAccount = () => {}, resetEvents, resolveDir, addFolder = () => {},
   saveMedia = () => ({}), shownOf = () => undefined, workOf = () => null, instructions = () => '', skills = () => [], toolsOf = () => null, turnNotes = () => [], toolRan = () => '', suggests = () => false,
-  procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [], defaultsOf = () => null }) {
+  procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [], defaultsOf = () => null, viaOf = () => '' }) {
   const declared = new Map(engines.map((e) => [e.id, e]));
   const running = new Map(); // engine id -> its operations
   const helpers = new Map(); // id of an agent of IroWell's own that runs -> { engine, cwd, title } (agent below)
@@ -101,7 +103,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
   const setState = (s, state) => { if (s.state !== state) { s.state = state; event(s, { kind: 'state', state }); } };
   // What it does by what it is in the middle of.
   const settleState = (s) => setState(s, s.pending.size ? 'waiting' : s.turn || s.announced ? 'running' : 'idle');
-  const showQueue = (s) => { save(s); event(s, { kind: 'queue', items: s.outbox.filter((m) => m.qid !== s.announced).map((m) => ({ qid: m.qid, text: m.text, images: m.images.length })) }); };
+  const showQueue = (s) => { save(s); event(s, { kind: 'queue', items: s.outbox.filter((m) => m.qid !== s.announced).map((m) => ({ qid: m.qid, text: m.text, images: m.images.length, ...(m.via ? { via: m.via } : {}) })) }); };
   // An item as the log keeps it: no image data, no endless output.
   // (a message's last k images stand at its text's k marks, OBJ: placed, as the page sent them)
   const kept = (e) => { const placed = e.kind === 'user' && e.images ? Math.min(e.images.length, e.text.split(OBJ).length - 1) : 0; return { ...e, ...(e.output != null ? { output: clip(e.output, MAX_TEXT) } : {}), ...(e.files ? { files: e.files.map((f) => (f.diff ? { ...f, diff: clip(f.diff, 200000) } : f)) } : {}),
@@ -187,7 +189,9 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       case 'item': {
         if (e.kind === 'user' && s.turnOf) return; // (shown as it was sent)
         const was = s.items.get(e.id);
-        if (e.phase === 'end') s.items.delete(e.id); else s.items.set(e.id, { of: was?.of, text: was?.text || '' });
+        // (what runs now: its text so far, for a page that connects; a step's kind and command, for stopIfSleeping)
+        if (e.phase === 'end') s.items.delete(e.id);
+        else s.items.set(e.id, { of: was?.of, text: was?.text || '', kind: e.kind, since: was?.since || Date.now(), ...(e.kind === 'tool' ? { tool: e.tool, command: e.command, parent: e.parent } : e.parent ? { parent: e.parent } : {}) });
         for (const x of asNotes(e)) event(s, { kind: 'ev', ev: kept(x) });
         if (e.kind === 'text' && e.phase === 'end' && !e.parent) s.said = s.turnSaid = e.text;
         if (e.kind === 'tool' && e.phase !== 'update') {
@@ -272,9 +276,12 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     if (!missing(s, 'model.list')) engine.models({ cwd }).then((r) => { s.models = r; }, () => {}); // (how long its context stays cached)
     return s;
   }
+  // A past event, with who sent the message of a turn when it was not the user (viaOf).
+  const sentBy = (engine, id, e) => { const via = e.type === 'item' && e.kind === 'user' && e.turn && viaOf(engine, id, e.turn); return via ? { ...e, via } : e; };
   // One event of the conversation as it was before: shown, not acted on.
   function past(s, e, until) {
     if (s.pastOver) return;
+    e = sentBy(s.engine, s.nativeSessionId, e);
     if (e.type === 'turn.end') { s.lastTurn = e.turn; s.answeredAt = e.at || 0; if (until && e.turn === until) s.pastOver = true; }
     for (const x of e.type === 'item' ? asNotes(e).map(kept) : [e]) { const seq = event(s, { kind: 'ev', ev: x, past: true }, true); if (e.turn) mark(s, e.turn, seq); }
   }
@@ -318,7 +325,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     const quiet = !busy(s);
     if (input.cold === 'compact' && quiet) s.outbox.push(message({ text: '/compact' }));
     s.outbox.push(m);
-    if (quiet && s.outbox.length === 1 && holdMs > 0 && !isCompact(s, m)) { // held for a moment: a Stop before then takes it back
+    if (quiet && s.outbox.length === 1 && holdMs > 0 && input.hold !== false && !isCompact(s, m)) { // held for a moment: a Stop before then takes it back
       announce(s, m);
       s.hold = setTimeout(() => { s.hold = null; void drain(s); }, holdMs);
       return showQueue(s);
@@ -616,7 +623,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     // The conversation of one that isn't open here, as its log would have it.
     async transcript(_c, { engine, nativeSessionId: id, cwd }) {
       const { events } = await api(engine).read({ id, ...(cwd ? { cwd } : {}) });
-      return events.flatMap((e) => (e.type === 'item' ? asNotes(e).map(kept) : [e])).map((ev) => ({ kind: 'ev', ev, past: true }));
+      return events.map((e) => sentBy(engine, id, e)).flatMap((e) => (e.type === 'item' ? asNotes(e).map(kept) : [e])).map((ev) => ({ kind: 'ev', ev, past: true }));
     },
     stats: (_c, { sid }) => statsOf(open(sid)),
     // /status and /mcp: the session, the account and the MCP servers, as the page shows Claude's.
@@ -706,7 +713,18 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     // Its events (the contract's `read`).
     async read(x) {
       if (missing({ engine: x.engine, id: null }, 'history')) throw new Error(`${declared.get(x.engine).label} can’t read its conversations`);
-      return (await api(x.engine).read({ id: x.id, cwd: x.cwd })).events;
+      return (await api(x.engine).read({ id: x.id, cwd: x.cwd })).events.map((e) => sentBy(x.engine, x.id, e));
+    },
+    // Stops the turn of session `sid` when all it does is wait: its only steps under way are commands of its own (no
+    // subagent's) that `test(command)` passes, nothing is written or asked meanwhile. Looked at and stopped in one go, so
+    // nothing else begins in between. Whether it was stopped.
+    async stopIfSleeping(sid, test) {
+      const s = sessions.get(sid);
+      if (!mine(s) || s.closed || s.starting) throw new Error('That session does not run on this daemon');
+      const steps = [...s.items.values()];
+      if (!s.turn || s.pending.size || !steps.length || !steps.every((i) => i.kind === 'tool' && i.tool === 'command' && !i.parent && test(String(i.command || '')))) return false;
+      await s.run.interrupt();
+      return true;
     },
     // A report to that conversation (`{ text, note, answered? }`: the message, what the engine is told it is, and what is
     // told how the turn it begins ended: { how, error?, text: its answer }, how 'gone' if the session ended first), as a

@@ -192,7 +192,7 @@ export function createFeed(ui) {
     if (!opening) return;
     const { e, ev } = opening, at = { seq: e.seq, ts: e.ts, sent: ev.at || e.ts || null, sid: e.sid };
     opening = null;
-    if (i.kind === 'user') ui.startTurn({ ...at, text: i.text, images: pics(i.images), turn: ev.turn });
+    if (i.kind === 'user') ui.startTurn({ ...at, text: i.text, images: pics(i.images), turn: ev.turn, ...(i.via ? { via: i.via } : {}) });
     else if (i.kind === 'note') ui.trigger({ ...at, ...i });
     else ui.trigger({ ...at, source: 'other', title: '' });
     ui.turn().id = ev.turn;

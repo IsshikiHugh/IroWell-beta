@@ -47,6 +47,8 @@ export function createPeers(context) {
     if (self && x.engine === self.engine && x.id === self.id) throw new Error('That is this session itself');
     const text = tool === 'send_to_session' ? String(a.text ?? '').trim() : '';
     if (tool === 'send_to_session' && !text) throw new Error('The message is empty');
+    const hosted = tool === 'send_to_session' && context.hosted(x.engine, x.id);
+    if (hosted) throw new Error(hosted);
     await allow(x, text);
     if (tool === 'send_to_session') {
       const report = { text: sessionMessage(from, text), note: SENT_NOTE };
@@ -96,7 +98,8 @@ export function createPeers(context) {
         return { text: r.servers.map((x) => `${x.name.padEnd(w)}  ${x.self ? 'this server' : x.up ? 'connected' : 'not connected right now'}${x.host ? `  (the user's computer: ${x.host})` : ''}`).join('\n') };
       }
       if (server) return viaClients({ op: 'tool', server, tool, args: a, from }, ASK_MS + (a.wait === true ? SEND_WAIT_MS : 0));
-      return toolHere(tool, a, { self: { engine: s.engine, id: s.nativeSessionId }, from, allow: (x, text) => (x.cwd === s.cwd ? null
+      // (the session a loop hosts is read without asking: the user named it to that loop, Auto Loop)
+      return toolHere(tool, a, { self: { engine: s.engine, id: s.nativeSessionId }, from, allow: (x, text) => (x.cwd === s.cwd || (tool === 'read_session' && context.hosts(s.engine, s.nativeSessionId, x.engine, x.id)) ? null
         : viaClients({ op: 'grant', from, to: { folder: x.cwd }, what: tool === 'read_session' ? `read “${x.title}”` : `send “${x.title}” a message:\n${text}` }, ASK_MS)) });
     },
     peersReply(c, { rid, data, error, elsewhere }) {

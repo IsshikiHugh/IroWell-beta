@@ -19,11 +19,12 @@ import { createCore } from './core/index.mjs';
 import { openEngine } from './engines/registry.mjs';
 import { claudeEngine } from './engines/claude/index.mjs';
 import codexEngine from './engines/codex/index.mjs';
-import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, sessionNotes, isSessionMessage, taskNotifications, readRange, writeFileAtomic, isPort } from './shared.mjs';
+import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, sessionNotes, isSessionMessage, taskNotifications, readRange, writeFileAtomic, isPort, isLoopReport, loopNotes } from './shared.mjs';
 import { ago, grep, oneLine, outline, show, stamp, turnsOf } from './history.mjs';
 import { KEEP_DAYS, engineUsage } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
 import { createForward } from './forward.mjs';
+import { createAutoLoop } from './autoloop.mjs';
 import { machine } from './machine.mjs';
 import { createFiles } from './daemon/files.mjs';
 import { createReach } from './daemon/reach.mjs';
@@ -60,9 +61,10 @@ const SKILLS_DIR = process.env.IRO_SKILLS_DIR || [new URL('./skills/', import.me
 const UI_PROMPT_FILE = SKILLS_DIR && path.join(SKILLS_DIR, 'system-prompt.md');
 // IroWell's tools, given to every session (see sessionTool).
 const TOOLS_FILE = fileURLToPath(new URL('./tools.mjs', import.meta.url));
-// The notes a message IroWell sent stands for ([]: the user wrote it): background jobs that ended, other sessions' messages.
-const notesIn = (text) => (/^<(task-notification|session-message)>/.test(text.trimStart())
-  ? text.trimStart().split(/(?<=<\/(?:task-notification|session-message)>)\s*/).flatMap((b) => (isSessionMessage(b) ? sessionNotes(b) : taskNotifications(b))) : []);
+// The notes a message IroWell sent stands for ([]: the user wrote it): background jobs that ended, other sessions'
+// messages, Auto Loop's reports.
+const notesIn = (text) => (/^<(task-notification|session-message|auto-loop)>/.test(text.trimStart())
+  ? text.trimStart().split(/(?<=<\/(?:task-notification|session-message|auto-loop)>)\s*/).flatMap((b) => (isSessionMessage(b) ? sessionNotes(b) : isLoopReport(b) ? loopNotes(b) : taskNotifications(b))) : []);
 // (remotePrompt: what a session is told besides while the user is on another computer; see "where the user is")
 const uiPrompt = () => [readPrompt(UI_PROMPT_FILE), preferences.style().text.trim(), remotePrompt()].filter(Boolean).join('\n\n');
 // Fingerprint of this release's code (CODE_FILES, beside this file) as it started and of skills/ as it is
@@ -138,10 +140,16 @@ const events = [];
 let seq = 0;
 const subscribers = new Set(); // clients that have synced and get live events
 const taps = []; // what else reads every event as it is logged (forward mode)
+const rawTaps = []; // the same, as the log has them (Auto Loop)
 // (`replay`: an event of the past logged again — a transcript's history, the previous daemon's log in an update —
 // not something happening now: it is read, never acted on)
 const conversationEvent = conversation();
-const tap = (raw, replay = false) => { const e = conversationEvent(raw); if (!e) return; for (const t of taps) try { t(e, replay); } catch (err) { log('event tap', err); } };
+const tap = (raw, replay = false) => {
+  for (const t of rawTaps) try { t(raw, replay); } catch (err) { log('event tap', err); }
+  const e = conversationEvent(raw);
+  if (!e) return;
+  for (const t of taps) try { t(e, replay); } catch (err) { log('event tap', err); }
+};
 
 const line = (obj) => JSON.stringify(obj) + '\n';
 // (lines: a 'data' listener that calls its function with each complete line, from ./shared.mjs)
@@ -167,6 +175,7 @@ function logged(e, replay) {
 
 // ---- sessions ----
 const sessions = new Map();
+let autoloop = null; // (Auto Loop: ./autoloop.mjs, set up below)
 const HOLD_MS = Number(process.env.IRO_HOLD_MS ?? 5000);
 // The sessions of every engine (server/engines), run by the core: Claude's, Codex's, and those IRO_TEST_ENGINES names, a
 // module with the tests' own (a list of declarations, its default export; with IRO_TEST_ENGINES_ONLY, those alone: the
@@ -185,7 +194,7 @@ const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: (
   toolRan: (s, e) => workplaceNote(s, e),
   suggests: () => preferences.suggest() && subscribers.size > 0, procsOf: (s) => procsOf(s), commandRan: (s, e, ended) => noteCommand(s, e, ended), ended: (s, how) => leftovers(s, how),
   toolsOf: (sid) => ({ name: 'irowell', command: process.execPath, args: [TOOLS_FILE], env: { IRO_SID: sid, IRO_DIR: DIR } }),
-  notesOf: (text) => notesIn(text) });
+  notesOf: (text) => notesIn(text), viaOf: (engine, id, turn) => autoloop?.viaOf(engine, id, turn) || '' });
 // Events taken out of the log, here and in the copies of those that have them.
 function forgetEvents(seqs) {
   const gone = new Set(seqs), keep = events.filter((e) => !gone.has(e.seq));
@@ -540,15 +549,19 @@ function call(cmd) {
 
 function dispatch(c, cmd) {
   if (cmd.sid && handover.transferring.has(cmd.sid)) { handover.transferring.get(cmd.sid).then(() => dispatch(c, cmd)); return; }
-  const r = cmd.sid && handover.remote.get(cmd.sid);
+  // Auto Loop: what a page may not send a hosted session (refused here, before it is forwarded anywhere), and the loop's
+  // tool and its end, done by this daemon whichever runs the loop's session.
+  const refused = autoloop.guard(cmd), own = (cmd.type === 'sessionTool' && cmd.tool === 'auto_loop') || cmd.type === 'autoLoopStop';
+  const r = !refused && !own && cmd.sid && handover.remote.get(cmd.sid);
   // (A branch is made here even from a session that still lives on the previous daemon: a session born
   // there would never reach us, its events being relayed only for sessions we adopted. It needs only the
   // transcript, which the page names.)
   if (r && cmd.type !== 'branch') return forward(c, cmd, r.link);
   let out;
   try {
+    if (refused) throw new Error(refused);
     // A session being handed over answers "moved" once the new daemon knows it (which then runs the command).
-    out = cmd.sid && handover.moving.has(cmd.sid) ? handover.moving.get(cmd.sid).then(() => {
+    out = own ? (cmd.type === 'autoLoopStop' ? handlers.autoLoopStop(c, cmd) : autoloop.tool(cmd.sid, cmd.args)) : cmd.sid && handover.moving.has(cmd.sid) ? handover.moving.get(cmd.sid).then(() => {
       if (sessions.has(cmd.sid)) return handlers[cmd.type](c, cmd);
       throw new Error(handover.MOVED);
     }) : handlers[cmd.type](c, cmd);
@@ -594,7 +607,8 @@ const peers = createPeers({
   get notesIn() { return notesIn; },
   get handlers() { return handlers; },
   get sessions() { return sessions; },
-  get procsOf() { return procsOf; }
+  get procsOf() { return procsOf; },
+  hosted: (engine, cid) => autoloop.hosted(engine, cid), hosts: (...a) => autoloop.hosts(...a)
 });
 
 const lists = createLists({
@@ -630,6 +644,10 @@ const fwd = createForward({ DIR, log, events, call, partial, retiring: () => !!h
 taps.push(fwd.tap);
 Object.assign(handlers, fwd.handlers);
 Object.assign(slackHooks, { wants: fwd.wants, heard: fwd.heard, clicked: fwd.clicked, changed: fwd.changed });
+// ---- Auto Loop (./autoloop.mjs): a session that hosts another for the user ----
+autoloop = createAutoLoop({ DIR, log, core, sessions, events, call, partial, retiring: () => !!handover.retiring || exiting, link: slackLink, forwarded: (cid) => fwd.has(cid) });
+rawTaps.push(autoloop.tap);
+Object.assign(handlers, autoloop.handlers);
 
 function onClient(c) {
   handover.clients.add(c);
@@ -663,6 +681,8 @@ function serve(c) {
   c.on('data', lines((l) => {
     let cmd;
     try { cmd = JSON.parse(l); } catch (e) { log('bad command', l.slice(0, 200), e); return; }
+    // (who sent a message is the daemon's to say: Slack, Auto Loop. A retiring daemon takes it from the new one's forward.)
+    if (cmd && typeof cmd === 'object' && !handover.retiring) delete cmd.via;
     if (Object.hasOwn(handlers, cmd.type)) dispatch(c, cmd);
     else if (cmd.id != null) reply(c, { type: 'reply', id: cmd.id, error: `The server doesn't know "${cmd.type}": click Update server in the UI` });
   }));
@@ -714,6 +734,7 @@ async function start() {
   makeCurrent();
   for (const f of fs.readdirSync(DIR)) if (/^old-[0-9a-f]{8}\.sock$/.test(f)) await adoptFrom(path.join(DIR, f));
   core.dormant();
+  autoloop.started({ update: handover.links.size > 0 }); // (links: the daemons this one took sessions from)
   ready();
   for (const l of handover.links) l.sock.write(line({ type: 'adopted' }));
   pruneReleases();
@@ -819,7 +840,7 @@ setInterval(compactEvents, COMPACT_MS);
 
 createLocal({
   DIR, liveOwn: () => handover.liveOwn(), quiet: handover.quiet, busy: handover.busy,
-  btwBusy: handover.btwBusy, forwarded: fwd.has, close: (client, args) => handlers.close(client, args),
+  btwBusy: handover.btwBusy, forwarded: (cid) => fwd.has(cid) || autoloop.has(cid), close: (client, args) => handlers.close(client, args),
   retiring: () => handover.retiring,
 });
 const hostLock = createHost({ DIR, retiring: () => handover.retiring, exiting: () => exiting });

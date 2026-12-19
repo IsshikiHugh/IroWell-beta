@@ -11,9 +11,11 @@ const MIME = { '.png': 'image/png', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg',
 export const picture = (file) => { const type = MIME[path.extname(file || '').toLowerCase()]; try { return type && fs.statSync(file).size <= 10 << 20 ? { type, data: fs.readFileSync(file).toString('base64') } : null; } catch { return null; } };
 
 // ---- items ----
-// Codex gives the shell it ran a command with around it: /bin/zsh -lc '…'.
+// Codex gives the shell it ran a command with around it: /bin/zsh -lc '…'. (Only a shell that reads it as bash would,
+// bash, zsh or sh, from the system's folders, and a bare word only of plain letters: anything else is shown whole, and
+// Auto Loop never takes it for a sleep.)
 export function bareCommand(command) {
-  const m = /^\S*sh\s+-l?c\s+(?:'([\s\S]*)'|"([\s\S]*)"|(\S+))$/.exec(String(command || ''));
+  const m = /^(?:\/(?:usr\/(?:local\/)?)?bin\/|\/opt\/homebrew\/bin\/)?(?:ba|z)?sh\s+-l?c\s+(?:'((?:[^']|'\\''|'"'"')*)'|"((?:[^"\\]|\\[\s\S])*)"|([\w./-]+))$/.exec(String(command || ''));
   if (!m) return String(command || '');
   return m[1] != null ? m[1].replace(/'\\''|'"'"'/g, "'") : m[2] != null ? m[2].replace(/\\(["\\$`])/g, '$1') : m[3];
 }
@@ -145,7 +147,7 @@ export function requestOf(method, p) {
     const edit = method.startsWith('item/fileChange'), net = p.networkApprovalContext;
     const why = [p.cwd && `In ${p.cwd}`, p.grantRoot && `Asks to write under ${p.grantRoot} from now on`, p.additionalPermissions && `With more permissions:\n${pretty(clean(p.additionalPermissions))}`].filter(Boolean).join('\n');
     return {
-      ask: { kind: 'permission', text: p.reason || (net ? `Connect to ${net.host}?` : edit ? 'Make these changes?' : p.command ? `Run ${bareCommand(p.command)}?` : 'Go on with this command?'), choices: [...by].map(([id, d]) => choiceOf(id, d)), ...(why ? { why } : {}) },
+      ask: { kind: 'permission', text: p.reason || (net ? `Connect to ${net.host}?` : edit ? 'Make these changes?' : p.command ? `Run ${bareCommand(p.command)}?` : 'Go on with this command?'), choices: [...by].map(([id, d]) => choiceOf(id, d, p.grantRoot ? `writes under ${p.grantRoot} from now on` : p.additionalPermissions ? 'with more permissions' : '')), ...(why ? { why } : {}) },
       reply: ({ choice }) => ({ decision: by.get(choice) }),
     };
   }
@@ -153,7 +155,7 @@ export function requestOf(method, p) {
     const grant = { turn: 'turn', session: 'session' };
     return {
       ask: { kind: 'permission', text: p.reason || 'Give Codex more permissions?', why: pretty(clean(p.permissions)), choices: [
-        { id: 'turn', label: 'Allow this turn', tone: 'allow' }, { id: 'session', label: 'Allow this session', tone: 'always', scope: 'until this session ends' }, { id: 'no', label: 'Deny', tone: 'deny' }] },
+        { id: 'turn', label: 'Allow this turn', tone: 'allow', scope: 'until this turn ends' }, { id: 'session', label: 'Allow this session', tone: 'always', scope: 'until this session ends' }, { id: 'no', label: 'Deny', tone: 'deny' }] },
       reply: ({ choice }) => (grant[choice] ? { permissions: p.permissions, scope: grant[choice] } : { permissions: {}, scope: 'turn' }),
     };
   }
@@ -179,10 +181,12 @@ export function requestOf(method, p) {
 }
 const clean = (o) => JSON.parse(JSON.stringify(o, (k, v) => (v === null ? undefined : v)));
 const LABELS = { accept: ['Allow', 'allow'], acceptForSession: ['Allow this session', 'always', 'until this session ends'], decline: ['Deny', 'deny'], cancel: ['Deny and stop', 'deny', 'the turn ends here'] };
-function choiceOf(id, d) {
+// (`grant`: what the request asks for besides its step (a folder to write in from now on, more permissions): allowing it
+// grants that too)
+function choiceOf(id, d, grant) {
   const rule = d?.acceptWithExecpolicyAmendment?.execpolicy_amendment, net = d?.applyNetworkPolicyAmendment?.network_policy_amendment;
   const [label, tone, scope] = LABELS[id] || (rule ? [`Always allow ${rule.join(' ')}`, 'always', 'kept in Codex’s rules'] : net ? [`Always ${net.action === 'deny' ? 'deny' : 'allow'} ${net.host}`, net.action === 'deny' ? 'deny' : 'always', 'kept in Codex’s rules'] : [pretty(d), 'always']);
-  return { id, label, tone, ...(scope ? { scope } : {}) };
+  return { id, label, tone, ...(scope || (grant && id === 'accept') ? { scope: scope || grant } : {}) };
 }
 // ---- configuration ----
 // The permissions control: Codex's permission profiles, and its own reviewer as one more step between asking and not.

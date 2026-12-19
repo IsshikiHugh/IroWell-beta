@@ -2,6 +2,7 @@
 import { alive, nativeId, $, inTurn } from "./shared.js";
 import { h } from "./render.js";
 import { OBJ } from "./message.js";
+import { robotIcon } from "./autoloop.js";
 
 export function createSessionControls(context) {
   const { renderActivity, updateGhost, renderStatus, putBack, putBackInto } = context;
@@ -18,6 +19,7 @@ export function createSessionControls(context) {
     if (s?.pending) $('send').disabled = true; // typing is fine; it sends once the session has started
     $('input').dataset.placeholder = canReattach ? 'Detached · sending a message reattaches it first' : s && context.engines.skills(s) ? context.INPUT_PLACEHOLDER.replace('@ files', '@ files · $ skills') : context.INPUT_PLACEHOLDER; // updateGhost() shows it
     context.renderForward(s, live);
+    context.renderAutoLoop(s); // (hosting, or hosted: a line in place of the input)
     $('stop').disabled = !(live && inTurn(s));
     // One button: Detach while live, Reattach once detached.
     $('closeSess').textContent = detached ? 'Reattach' : 'Detach';
@@ -62,7 +64,9 @@ export function createSessionControls(context) {
         // (taken out of the queue on the server: back into that session's input, after what is typed there, open or not)
         if (r && context.current === sid) { putBack(r.text, r.images, r.parts, r.skills); context.composer.input.focus(); } else if (r) putBackInto(sid, r.text, r.images, [], r.parts, r.skills);
       };
-      row.append(h('span', 'q-tag', 'Queued'), text, now, x);
+      // (one Auto Loop sent: its robot, and nothing to do with it here: the loop's to send or take back)
+      if (q.via === 'autoloop') { const tag = h('span', 'q-tag', 'Queued'); tag.prepend(robotIcon('q-loop')); tag.title = 'Sent by Auto Loop'; row.append(tag, text); }
+      else row.append(h('span', 'q-tag', 'Queued'), text, now, x);
       return row;
     }));
     queueEl.hidden = !items.length;
