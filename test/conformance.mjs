@@ -33,7 +33,7 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
   const problems = [], narrowed = [], events = []; // events: { sid, e }
   const wakes = new Set();
   const host = {
-    home, log() {}, narrow: (...a) => narrowed.push(a),
+    home, log() {}, narrow: (...a) => narrowed.push(a), skills: () => [],
     event(sid, e) { events.push({ sid, e }); for (const w of wakes) w(); },
   };
   const api = openEngine(engine, host, (text) => problems.push(text));

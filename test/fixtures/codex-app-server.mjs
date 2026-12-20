@@ -221,7 +221,9 @@ const ANSWERS = {
   'skills/list'(p) {
     const cwd = p.cwds?.[0] || dir;
     return { data: [{ cwd, errors: [], skills: [skill(cwd, 'fixture-skill', 'Native fixture skill', 'user', 'skills/fixture/SKILL.md'), skill(cwd, 'fixture-skill', 'Project fixture skill', 'repo', '.agents/skills/fixture/SKILL.md'),
-      skill(cwd, 'disabled-skill', 'Disabled fixture skill', 'user', 'skills/disabled/SKILL.md', false)] }] };
+      skill(cwd, 'disabled-skill', 'Disabled fixture skill', 'user', 'skills/disabled/SKILL.md', false),
+      // (the extra roots' skills, as Codex names those of a plugin's folder: IroWell's)
+      ...(roots || []).flatMap((r) => { try { return fs.readdirSync(r).filter((n) => fs.existsSync(path.join(r, n, 'SKILL.md'))).map((n) => ({ name: `irowell:${n}`, description: '', scope: 'user', enabled: true, path: path.join(r, n, 'SKILL.md') })); } catch { return []; } })] }] };
   },
   'mcpServerStatus/list': (p) => ({ data: [{ name: 'fixture-mcp', authStatus: 'notLoggedIn', runtimeStatus: p.threadId ? 'authenticationRequired' : null }, ...configured(p)], nextCursor: null }),
   'config/value/write': (p) => edit(p),

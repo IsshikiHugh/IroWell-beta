@@ -269,6 +269,7 @@ export const HOST = {
   narrow: '(sid, feature, why) this session lacks an optional feature its engine has; why null: it has it again',
   log: '(text) a line for the log',
   home: 'a folder of the engine’s own, kept between runs',
+  skills: '() IroWell’s skills, as a session is given them: [{ name, description, path }] (an engine that lists skills lists these too)',
 };
 
 // ---- what is asked of an engine ------------------------------------------------------------------------------

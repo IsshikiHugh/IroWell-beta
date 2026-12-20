@@ -17,7 +17,7 @@ process.env.IRO_TEST_CODEX_BIN = path.resolve(bin);
 const { default: codex } = await import('../server/engines/codex/index.mjs');
 const { openEngine } = await import('../server/engines/registry.mjs');
 const wrong = [];
-const engine = openEngine(codex, { home: path.join(root, 'engine'), event: () => {}, narrow: () => {}, log: () => {} }, (text) => wrong.push(text));
+const engine = openEngine(codex, { home: path.join(root, 'engine'), event: () => {}, narrow: () => {}, log: () => {}, skills: () => [] }, (text) => wrong.push(text));
 try {
   const schema = path.join(root, 'schema');
   execFileSync(process.execPath, [bin, 'app-server', 'generate-json-schema', '--experimental', '--out', schema]);

@@ -55,7 +55,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     if (!running.has(id)) {
       const home = path.join(dir, 'engines', id);
       fs.mkdirSync(home, { recursive: true });
-      running.set(id, openEngine(engine, { home, event: (sid, e) => (sid == null ? ofAccount(id, e) : sessions.has(sid) && onEvent(sessions.get(sid), e)), narrow: (sid, feature, why) => narrow(sessions.get(sid), feature, why), log: (text) => log(`[${id}]`, text) },
+      running.set(id, openEngine(engine, { home, event: (sid, e) => (sid == null ? ofAccount(id, e) : sessions.has(sid) && onEvent(sessions.get(sid), e)), narrow: (sid, feature, why) => narrow(sessions.get(sid), feature, why), log: (text) => log(`[${id}]`, text), skills: () => skills() },
         (text) => log(`[${id}] breaks the contract:`, text)));
     }
     return running.get(id);

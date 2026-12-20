@@ -83,7 +83,7 @@ function code(fresh = false) {
 // The engines of this server, as the core runs them (none but the tests' with IRO_TEST_ENGINES_ONLY).
 const ENGINES = process.env.IRO_TEST_ENGINES_ONLY ? [] : [claudeEngine(), codexEngine];
 // An engine opened for one question alone (the flags below), in its own folder.
-const alone = (engine) => openEngine(engine, { home: path.join(DIR, 'engines', engine.id), event: () => {}, narrow: () => {}, log: () => {} });
+const alone = (engine) => openEngine(engine, { home: path.join(DIR, 'engines', engine.id), event: () => {}, narrow: () => {}, log: () => {}, skills: () => skillList() });
 // Whether the engines installed here run, and those of `ids` (comma-separated) whether installed or not, as each one's
 // runtime says (its contract's `runtime`; installed: it says where): '' if they do, else why the first that doesn't.
 // (`packaged`: those whose packages npm installed beside this file instead; one it skipped is no engine at all.) Nothing is written.

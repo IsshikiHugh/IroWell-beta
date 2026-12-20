@@ -334,7 +334,7 @@ function create(host) {
       if (S.id) live.set(S.id, S);
       const loaded = S.id && await claim(S.id); // (a session that ended without a word from Codex: this runtime still has the thread)
       const r = await rpc.call(method, { cwd: a.cwd, config: { thread_unload_delay_secs: 0, [`mcp_servers.${a.tools.name}`]: toolsServer(a.tools) }, ...(a.settings?.model ? { model: a.settings.model } : {}), ...(chosen ? { ...native, ...profileSettings(chosen) } : {}),
-        developerInstructions: [config.developer_instructions, a.instructions, TEXT_FORMAT, roots && `(In this session the \`irowell:*\` skills are the skills in ${roots.split('\n').join(', ')}, listed by their names without the \`irowell:\` prefix. `
+        developerInstructions: [config.developer_instructions, a.instructions, TEXT_FORMAT, roots && `(In this session the \`irowell:*\` skills are the skills in ${roots.split('\n').join(', ')}. `
           + 'When you have the `irowell` tool, run their scripts with it, not in a shell: a sandboxed command may not reach IroWell.)'].filter(Boolean).join('\n\n'),
         ...(method === 'thread/start' ? { serviceName: 'irowell', ...(Object.keys(scripts).length ? { dynamicTools: [scriptTool(Object.keys(scripts))] } : {}) } : { threadId: a.id, excludeTurns: true }),
         ...(method === 'thread/fork' ? { deferGoalContinuation: true, ...(a.at ? { lastTurnId: a.at } : {}) } : {}) });
@@ -567,6 +567,8 @@ function create(host) {
     async mcpLogin({ name }) { return { open: (await rpc.call('mcpServer/oauth/login', { name })).authorizationUrl }; },
     async mcpReconnect() { await rpc.call('config/mcpServer/reload'); },
     async commands({ cwd }) {
+      await rpc.start();
+      await offer(host.skills()); // (IroWell's are listed too, before any of its threads has opened)
       const { data } = await rpc.call('skills/list', { cwds: cwd ? [cwd] : [], forceReload: true });
       return { commands: data.flatMap((x) => x.skills).filter((s) => s.enabled).map((s) => ({ name: s.name, kind: 'skill', path: s.path, ...(s.description ? { description: s.description } : {}) })) };
     },
