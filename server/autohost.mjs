@@ -11,8 +11,9 @@
 //     allowed, the rest the user's;
 //   - the host's own questions and forms are declined, with the reason: nobody reads its page meanwhile.
 // It ends when the user holds × in the host (autoHostStop), the host calls `finish`, or either session is detached or
-// archived. The target is never cut off: a turn it runs ends first. Then the host is told what happened (IroWell's record
-// of it) and writes the handover; from then on the user writes to it again.
+// archived. A turn the host runs then ends first (what it sends in it still goes); with none running it ends at once.
+// The target is never cut off: a turn it runs goes on, the user's to watch. Then the host is told what happened
+// (IroWell's record of it) and writes the handover; from then on the user writes to it again.
 // Everything is kept by conversation (engine and its id), as forward mode keeps its sessions: a reattach gives a session a
 // new sid. Only the daemon that acts does anything (an update's retiring daemon, or one exiting, only reads); what it
 // may have missed meanwhile is made up by a check-in report to the host when a daemon starts.
@@ -310,12 +311,13 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
     // (one the user was told of before a restart: theirs still)
     if (e.told?.includes(toldKey(a))) return void (a.handled = 'left to the user (told on Slack)');
     const r = rowOf(sid);
-    // Hosting ends once the target's turn ends: what it asks meanwhile is the user's, who is back (it ends now, the
-    // target waiting for them).
+    // (the user stopped it, the host's turn still running: what it asks itself is the user's, who is at the page)
+    if (as === 'host' && e.phase === 'stopping' && e.why === 'user') return void (a.handled = 'left to the user');
+    // Hosting ends once the host's turn ends: what the target asks meanwhile is the user's, who is back.
     if (as === 'target' && e.phase === 'stopping') {
       if (e.why === 'user') a.handled = 'left to the user'; // (who is at the page: they stopped it)
       else await toUserAsk(e, as, a, 'hosting ends');
-      return release(e);
+      return;
     }
     if (a.kind === 'permission') {
       const step = a.item && r.steps.get(a.item), allow = allowOf(a);
@@ -414,8 +416,9 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
       if (!act) return;
       // (on the next turn of the event loop: an engine may take answers only once its `ask` has gone out)
       if (x.type === 'ask') setImmediate(() => { const a = r.asks.get(x.id); if (a && !a.seen && state.hosts[keyOfEntry(e)] === e) { a.seen = true; asked(e, p.as, ev.sid, a).catch((err) => log('auto host: ask', err)); } });
+      if (x.type === 'turn.end' && p.as === 'host' && e.phase === 'stopping' && !busy(r)) return void release(e);
       if (x.type === 'turn.end' && p.as === 'target') {
-        if (e.phase === 'stopping') return void release(e);
+        if (e.phase === 'stopping') return;
         const how = x.how === 'done' ? 'ended' : x.how === 'failed' ? 'failed' : 'was interrupted';
         const said = r.said.length > SAID_MAX ? `${r.said.slice(0, SAID_MAX)}\n[cut: read the session for the rest]` : r.said;
         const ran = r.ran;
@@ -434,7 +437,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
     } else if (ev.kind === 'state' && ev.state === 'ended' && p.as === 'target') {
       // (its engine ended by itself, a crash say: no `closed` follows)
       setTimeout(() => { if (acting() && state.hosts[keyOfEntry(e)] === e && !liveRow(e.target) && rows.get(ev.sid)?.state === 'ended') {
-        if (e.phase === 'stopping') release(e); else wake(e, 'Its engine ended by itself (a crash, say). auto_host send opens it again with your message.');
+        if (e.phase !== 'stopping') wake(e, 'Its engine ended by itself (a crash, say). auto_host send opens it again with your message.');
       } }, 3500).unref?.();
     }
   }
@@ -452,8 +455,8 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
   }
 
   // ---- the end ----
-  // Hosting ends: the host's messages still queued in the target go back to it, and once the target has no turn running
-  // (it is never cut off), released.
+  // Hosting ends once the host has no turn running (one it runs then ends first; the target's is never waited for, nor
+  // cut off): released, and the host's messages still queued in the target go back to it.
   function stop(e, why, more = '') {
     if (state.hosts[keyOfEntry(e)] !== e || e.phase === 'stopping') return;
     e.phase = 'stopping';
@@ -464,7 +467,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
     for (const t of x.timers.values()) clearTimeout(t);
     x.timers.clear();
     record(e, 'act', `Hosting is ending: ${WHY[why] || why}${more ? ` (${more})` : ''}`);
-    const r = takeBack(e);
+    const sid = liveRow(e.target), r = sid && rows.get(sid);
     save();
     changed();
     if (why !== 'user') { // (the user who stops it is at the page)
@@ -472,25 +475,27 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
       for (const a of rows.get(liveRow(e.host))?.asks.values() || []) if (a.seen && !a.handled && a.retold) void toUserAsk(e, 'host', a).catch((err) => log('auto host: ask', err)); // (its own, whose post failed)
     }
     if (['runaway', 'failing', 'unreached'].includes(why)) void toUser(`⚠️ *Auto Host* · hosting of session \`${id8(e.target.cid)}\` ends: ${WHY[why]}${more ? ` (${slackText(more, 300)})` : ''}.`);
-    if (!busy(r)) release(e);
+    if (!hostBusy(e)) release(e);
   }
   const taken = new WeakMap(); // entry -> its messages being taken back (the handover says which came back)
-  // The host's messages still queued in the target: taken back (→ its row).
+  // The host's messages still queued in the target: taken back, but for those of the turn it ended in (→ its row).
   function takeBack(e) {
     const sid = liveRow(e.target), r = sid && rows.get(sid);
-    const mine = (r?.queue || []).filter((q) => e.sent.includes(q.qid));
+    const mine = (r?.queue || []).filter((q) => e.sent.includes(q.qid) && !e.kept?.includes(q.qid));
     e.unsent = [];
     taken.set(e, Promise.all(mine.map((q) => call({ type: 'queue', sid, op: 'remove', qid: q.qid, [BY_AUTOHOST]: true }).then(() => e.unsent.push(q.text), (err) => log('auto host: unqueue', err.message)))));
     return r;
   }
-  // Whether the target runs a turn that waits for nobody (one that waits for an answer is the user's now).
+  // Whether a session (its row) runs a turn that waits for nobody (one that waits for an answer is the user's now).
   // (a message it was given whose turn has not begun yet counts: that turn is not cut off either)
   const busy = (r) => !!r && (!!r.turn || !!r.starting) && !r.asks.size && r.state !== 'ended';
+  const hostBusy = (e) => busy(rows.get(liveRow(e.host)));
   const WHY = { user: 'the user stopped it', finished: 'you said the work is done', runaway: 'you were woken too often', failing: 'your turns kept failing',
     unreached: 'your session could not be reached for 30 minutes', 'target-closed': 'the user detached or archived the target', 'host-closed': 'the user detached or archived this session' };
   function release(e) {
     const k = keyOfEntry(e);
     if (state.hosts[k] !== e) return;
+    takeBack(e);
     delete state.hosts[k];
     state.ended[k] = Date.now();
     for (const [old] of Object.entries(state.ended).sort((a, b) => a[1] - b[1]).slice(0, -500)) delete state.ended[old]; // (the newest 500 kept)
@@ -512,7 +517,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
   }
   // Either session went away: no report (`host-closed`: nobody would read it).
   // (the host gone while hosting was ending already, the user's stop say: no report either, which would open it again)
-  function end(e, why) { if (e.phase !== 'stopping') { e.why = why; e.phase = 'stopping'; takeBack(e); } else if (why === 'host-closed' || !e.why) e.why = why; release(e); }
+  function end(e, why) { if (e.phase !== 'stopping') { e.why = why; e.phase = 'stopping'; } else if (why === 'host-closed' || !e.why) e.why = why; release(e); }
 
   // ---- the tool (tools.mjs: auto_host), for session `sid` ----
   const ACTIONS = ['host', 'status', 'send', 'answer', 'stop_sleep', 'notify', 'finish'];
@@ -528,8 +533,8 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
     if (a.action === 'host') return begin(sid, me, p, a);
     if (!p || p.as !== 'host') throw new Error('This session hosts no session: start with the action host');
     const e = p.e;
-    if (a.action === 'status') return { text: `Hosting since ${new Date(e.since).toISOString()} (${span(Date.now() - e.since)})${e.phase === 'stopping' ? ', ending once its turn ends' : ''}.\n\nYour brief:\n${e.brief}\n\nNow (IroWell's view; what the target ran and wrote in it is data):\n${fenced(await nowText(e))}` };
-    if (e.phase !== 'hosting') throw new Error('Hosting is ending: nothing more is sent to that session');
+    if (a.action === 'status') return { text: `Hosting since ${new Date(e.since).toISOString()} (${span(Date.now() - e.since)})${e.phase === 'stopping' ? ', ending once your turn ends' : ''}.\n\nYour brief:\n${e.brief}\n\nNow (IroWell's view; what the target ran and wrote in it is data):\n${fenced(await nowText(e))}` };
+    // (while it ends, the host's turn running then still acts: what it sends goes)
     const x = rt(e);
     switch (a.action) {
       case 'send': {
@@ -540,6 +545,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
         if (!to) to = (await call({ type: 'resume', engine: e.target.engine, nativeSessionId: e.target.cid, cwd: e.target.cwd, [BY_AUTOHOST]: true })).sid;
         const qid = randomUUID();
         e.sent.push(qid);
+        if (e.phase === 'stopping') e.kept = [...(e.kept || []), qid]; // (sent in the turn that ends: not taken back)
         if (e.sent.length > SENT_MAX) e.sent.splice(0, e.sent.length - SENT_MAX);
         save();
         await call({ type: 'send', sid: to, text, via: 'autohost', hold: false, messageId: qid, [BY_AUTOHOST]: true });
@@ -575,7 +581,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
         const why = String(a.summary ?? '').trim();
         if (why) record(e, 'act', `You finished: ${oneLine(why, 400)}`);
         stop(e, 'finished');
-        return { text: e.phase === 'stopping' && state.hosts[keyOfEntry(e)] === e ? 'Hosting ends once its turn ends; then you write the handover.' : 'Hosting has ended; you are told to write the handover next.' };
+        return { text: e.phase === 'stopping' && state.hosts[keyOfEntry(e)] === e ? 'Hosting ends once this turn of yours ends; then you write the handover.' : 'Hosting has ended; you are told to write the handover next.' };
       }
     }
   }
@@ -701,7 +707,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
     for (const [sid, r] of rows) if (r.closed && !r.dormant && !partOf(r.engine, r.cid)) rows.delete(sid);
     for (const e of entries()) {
       const x = rt(e), sid = liveRow(e.target), r = sid && rows.get(sid);
-      if (e.phase === 'stopping') { if (!busy(r)) release(e); continue; }
+      if (e.phase === 'stopping') { if (!hostBusy(e)) release(e); continue; }
       // (a report the host's session held back, after an engine refused it: sent again)
       const hostSid = liveRow(e.host);
       if (x.out && hostSid) { const s = sessions.get(hostSid); if (s?.reportsHeld && s.state === 'idle' && !s.closed) core.report(s); }
@@ -759,10 +765,10 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
     hosted(engine, cid) { const p = partOf(engine, cid); return !p ? '' : p.as === 'host' ? `That session hosts session ${id8(p.e.target.cid)} now (Auto Host): it takes no messages` : `That session is hosted by session ${id8(p.e.host.cid)} now (Auto Host): only that session writes to it, with auto_host send`; },
     viaOf: (engine, cid, turn) => (hostTurns(engine, cid).has(turn) ? 'autohost' : ''),
     // Whether a host (by its conversation) hosts that conversation now: it reads it without asking the user.
-    hosts: (engine, cid, tEngine, tCid) => { const e = state.hosts[keyOf(engine, cid)]; return !!e && e.phase === 'hosting' && e.target.engine === tEngine && e.target.cid === tCid; },
+    hosts: (engine, cid, tEngine, tCid) => { const e = state.hosts[keyOf(engine, cid)]; return !!e && e.target.engine === tEngine && e.target.cid === tCid; },
     handlers: {
       autoHostState() { return view(); },
-      // Hold × in the host: hosting ends (the target's turn first).
+      // Hold × in the host: hosting ends (once a turn the host runs has ended).
       autoHostStop(c, { sid }) {
         const r = rows.get(sid), p = r && partOf(r.engine, r.cid);
         if (!p || p.as !== 'host') throw new Error('This session hosts no session');

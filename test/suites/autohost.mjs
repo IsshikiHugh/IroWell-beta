@@ -141,16 +141,19 @@ async function daemonOnly() {
     check(users.find((x) => x.ev.text === 'Reply with just: done 42')?.ev.via === 'autohost' && !users.find((x) => x.ev.text === 'Reply with just: target ready')?.ev.via,
       `read again, the host's messages are its own, the user's the user's (${users.map((x) => `${x.ev.text.slice(0, 20)}:${x.ev.via || '-'}`).join(', ')})`);
 
-    // ---- stopped while the target works: it finishes its turn; the host's queued message is taken back; then the handover ----
+    // ---- stopped while the target works and the host waits: hosting ends at once; the target finishes its turn; the
+    // host's queued message is taken back; then the handover ----
     await tool(L.sid, { action: 'send', text: 'Work for 2500' });
     await until(() => of(T.sid).at(-1) && evs.some((e) => e.sid === T.sid && e.kind === 'state' && e.state === 'running'), 3000, 'the target works');
     await tool(L.sid, { action: 'send', text: 'Reply with just: never sent' });
     await until(() => of(T.sid).findLast((e) => e.kind === 'queue')?.items.some((q) => q.text === 'Reply with just: never sent' && q.via === 'autohost'), 3000, 'it is queued, as the host\'s');
+    await until(() => of(L.sid).findLast((e) => e.kind === 'state')?.state === 'idle', 10000, 'the host waits');
     const stopping = (await ask({ type: 'autoHostStop', sid: L.sid })).data;
-    check(stopping?.hosts[0]?.phase === 'stopping', `held ×: hosting ends once the target's turn ends (${JSON.stringify(stopping)})`);
+    check(stopping && !stopping.hosts.length && of(T.sid).findLast((e) => e.kind === 'state')?.state === 'running', `held × while the host waits: hosting ends at once, the target still working (${JSON.stringify(stopping)})`);
     await until(() => !of(T.sid).findLast((e) => e.kind === 'queue')?.items.length, 3000, 'the queued message is taken back');
-    await until(async () => !(await ask({ type: 'autoHostState' })).data.hosts.length, 10000, 'hosting ends');
-    check(said(T.sid).includes('Finished.') && !said(T.sid).includes('never sent'), 'the target was not cut off, and the queued message never went');
+    await until(() => said(T.sid).includes('Finished.'), 10000, 'the target finishes its turn');
+    await wait(300);
+    check(ends(T.sid).at(-1)?.ev.how === 'done' && !said(T.sid).includes('never sent'), `the target was not cut off, and the queued message never went (${ends(T.sid).at(-1)?.ev.how})`);
     await until(() => reports(L.sid).some((n) => /^Hosting of .* ended/.test(n.title)), 10000, 'the host is told to write the handover');
     const hand = reports(L.sid).find((n) => /^Hosting of .* ended/.test(n.title)).body;
     check(/the user stopped it/.test(hand) && /taken back: “Reply with just: never sent”/.test(hand) && /newest first/.test(hand) && /You sent: Reply with just: done 42/.test(hand) && /:::log/.test(hand),
@@ -178,6 +181,25 @@ async function daemonOnly() {
     const mine = await ask({ type: 'answer', sid: T.sid, rid: waiting.ev.id, answers: { colour: ['red'] } });
     await until(() => said(T.sid).includes('You chose red.'), 5000, 'the user answers it');
     check(!mine.error, `the question left waiting is the user's (${mine.error || ''})`);
+
+    // ---- stopped while the host's turn runs: that turn ends first (what it sends goes), then hosting ends ----
+    await ask({ type: 'send', sid: L.sid, text: `Host ${T8} a third time` });
+    await until(() => ends(L.sid).at(-1)?.seq > of(L.sid).findLast((e) => e.kind === 'user_text')?.seq, 10000, 'the host answers the user a third time');
+    check(!(await tool(L.sid, { action: 'host', session: T8, brief: 'A third time' })).error, 'hosted a third time');
+    await tool(L.sid, { action: 'send', text: 'Reply with just: HOST-SLOW' });
+    await until(() => said(L.sid).at(-1) === 'Looking.', 10000, 'the host\'s turn runs');
+    const hands = () => of(L.sid).filter((e) => e.kind === 'notify' && /^Hosting of/.test(e.title)), h0 = hands().length;
+    await tool(L.sid, { action: 'send', text: 'Work for 4000' });
+    const slow = (await ask({ type: 'autoHostStop', sid: L.sid })).data;
+    check(slow?.hosts[0]?.phase === 'stopping', `held × while the host's turn runs: hosting ends once it ends (${JSON.stringify(slow)})`);
+    const late = await tool(L.sid, { action: 'status' }), lateSend = await tool(L.sid, { action: 'send', text: 'Reply with just: sent while ending' });
+    check(/ending once your turn ends/.test(late.data?.text || '') && /queued/.test(lateSend.data?.text || ''), `meanwhile the host still acts (${late.error || late.data?.text.split('\n')[0]} / ${lateSend.error || lateSend.data?.text})`);
+    await until(async () => !(await ask({ type: 'autoHostState' })).data.hosts.length, 10000, 'hosting ends');
+    const lookedAt = of(L.sid).find((e) => e.kind === 'ev' && e.ev.type === 'item' && e.ev.kind === 'text' && e.ev.phase === 'end' && e.ev.text === 'Looked.')?.seq;
+    await until(() => hands().length > h0, 10000, 'the handover comes');
+    check(lookedAt && hands().at(-1).seq > lookedAt && !ends(L.sid).some((e) => e.ev.how === 'interrupted'), 'the host\'s turn was not cut off, and the handover came after it');
+    await until(() => said(T.sid).includes('sent while ending'), 10000, 'what it sent in that turn goes');
+    check(!/taken back/.test(hands().at(-1).body), 'and is not taken back');
 
   } finally { await close(); slack.close?.(); }
 }

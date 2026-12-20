@@ -59,7 +59,7 @@ export function createAutoHost({ sessions, current, connected, call, select, ren
     $('send').disabled = true;
     const e = p.e;
     if (p.as === 'host') {
-      text.replaceChildren(e.phase === 'stopping' ? `Stopping when ${short(e.target.cid)}’s turn ends` : `Hosting session ${short(e.target.cid)} · running for ${span(Date.now() - e.since)}`);
+      text.replaceChildren(e.phase === 'stopping' ? 'Stopping when this turn ends' : `Hosting session ${short(e.target.cid)} · running for ${span(Date.now() - e.since)}`);
       stopBtn.hidden = false;
       stopBtn.disabled = e.phase === 'stopping' || !connected();
     } else {

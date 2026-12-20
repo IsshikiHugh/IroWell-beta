@@ -40,7 +40,7 @@ Each report (a turn of yours) says what happened in the target — a turn ended 
 
 ## 3. After hosting: the handover
 
-When hosting ends (the user held × in this session, you called `finish`, or a session was closed) you get one last report with IroWell's record of it. Write the handover, in the user's language:
+When hosting ends (the user held × in this session, you called `finish`, or a session was closed) you get one last report with IroWell's record of it (a turn of yours running when the user holds × ends first, and what you send in it still goes). Write the handover, in the user's language:
 
 1. A `:::log` block: the timeline in prose, newest first (the page shows it folded).
 2. A `:::reply` block: where the work stands against the bar, what is unsolved or doubtful, and what you suggest next. This matters most.
