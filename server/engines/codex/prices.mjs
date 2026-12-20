@@ -1,6 +1,6 @@
 // OpenAI's API prices (Standard), $ per million tokens, in the table format of ../../pricing.mjs (which says what each
 // field is). From https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true
-// (checked 2026-12-11; the update-prices skill in .claude/skills keeps it current). A prompt over 272k tokens is billed
+// (checked 2026-12-20; the update-prices skill in .claude/skills keeps it current). A prompt over 272k tokens is billed
 // at twice the input prices and 1.5× the output price. A cache write is kept 30 minutes; a model with no write price
 // doesn't price an answer that wrote to the cache. Each pattern is one model id, with or without its date (-2026-01-01).
 import { priceTable } from '../../pricing.mjs';
@@ -8,6 +8,7 @@ import { priceTable } from '../../pricing.mjs';
 const id = (name) => `^${name.replace(/\./g, '\\.')}(-\\d{4}-\\d{2}-\\d{2})?$`;
 const long = (r) => ({ ...r, long: { over: 272000, input: r.input * 2, cached: r.cached * 2, ...(r.written ? { written: { '30m': r.written['30m'] * 2 } } : {}), output: r.output * 1.5 } });
 export const PRICE_ROWS = [
+  long({ model: id('gpt-6.3-astra'), input: 8, cached: 0.4, written: { '30m': 10 }, output: 40 }),
   long({ model: id('gpt-6.2-astra'), input: 8, cached: 0.4, written: { '30m': 10 }, output: 40 }),
   long({ model: id('gpt-6.2-sol'), input: 2, cached: 0.1, written: { '30m': 2.5 }, output: 10 }),
   long({ model: id('gpt-6-astra'), input: 10, cached: 1, written: { '30m': 12.5 }, output: 50 }),
