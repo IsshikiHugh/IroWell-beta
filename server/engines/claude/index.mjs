@@ -45,8 +45,10 @@ const accessIn = (cwd) => ({ groups: [{ id: 'mode', label: 'Permissions', option
 // force "default"), Stop sparing background tasks (they are stopped one by one), and Bypass permissions allowed.
 // A side question's CLI is started with the same: the API's cache of the conversation only serves a request that
 // begins exactly alike.
+// IroWell's skills, as the plugins they are in.
+const pluginsOf = (skills) => [...new Set(skills.map((s) => path.dirname(path.dirname(s.path))))].filter((d) => fs.existsSync(path.join(d, '.claude-plugin'))).map((d) => ({ type: 'local', path: d }));
 function baseOptions(a, { model, effort, mode } = {}) {
-  const plugins = [...new Set(a.skills.map((s) => path.dirname(path.dirname(s.path))))].filter((d) => fs.existsSync(path.join(d, '.claude-plugin'))).map((d) => ({ type: 'local', path: d }));
+  const plugins = pluginsOf(a.skills);
   return {
     cwd: a.cwd,
     systemPrompt: { type: 'preset', preset: 'claude_code', ...(a.instructions ? { append: a.instructions } : {}) },
@@ -604,14 +606,16 @@ function create(host) {
   }
 
   // ---- the engine itself ----
-  // A CLI started only to ask (the models, MCP servers, commands) when none of this folder runs: closed at once.
+  // A CLI started only to ask (the models, MCP servers, commands) when none of this folder runs: closed at once. It has
+  // IroWell's skills, as a conversation's CLI has (its commands list them).
+  const probeOptions = (cwd) => { const plugins = pluginsOf(host.skills()); return { cwd: cwd || os.homedir(), persistSession: false, ...(plugins.length ? { plugins } : {}) }; };
   const probes = new Map(); // what -> { at, answer }
   async function ask(what, cwd, fn) {
     const S = [...all].find((x) => x.q && !x.over && (!cwd || x.cwd === cwd));
     if (S) return fn(S.q);
     const key = `${what}\n${cwd || ''}`, hit = probes.get(key);
     if (hit && Date.now() - hit.at < 60000) return hit.answer;
-    const answer = oneShot({ prompt: inbox(), options: { cwd: cwd || os.homedir(), persistSession: false } }, fn, 30000);
+    const answer = oneShot({ prompt: inbox(), options: probeOptions(cwd) }, fn, 30000);
     probes.set(key, { at: Date.now(), answer });
     answer.catch(() => probes.delete(key));
     return answer;
@@ -621,7 +625,7 @@ function create(host) {
   const serversChanged = () => { for (const k of probes.keys()) if (k.startsWith('mcp\n')) probes.delete(k); };
   async function onServers(cwd, id, fn) {
     const S = (id && live.get(id)) || [...all].find((x) => x.q && !x.over && (!cwd || x.cwd === cwd));
-    try { return S?.q && !S.over ? await fn(S.q) : await oneShot({ prompt: inbox(), options: { cwd: cwd || os.homedir(), persistSession: false } }, fn, 30000); } finally { serversChanged(); }
+    try { return S?.q && !S.over ? await fn(S.q) : await oneShot({ prompt: inbox(), options: probeOptions(cwd) }, fn, 30000); } finally { serversChanged(); }
   }
   // `claude mcp …` in `cwd`: what adds servers to Claude Code's own configuration and takes them out. What went wrong is
   // the last line it said.

@@ -47,8 +47,11 @@ export function chipOf(label, { quote, src }) {
   return c;
 }
 export const mergeSkills = (a = [], b = []) => [...new Map([...a, ...b].map(s => [s.path, s])).values()];
+// (a skill is named with $, anywhere in the text; one of IroWell's also as /irowell:<name>, the text's start)
 export function mentionedSkills(text, skills) {
   const names = new Set([...text.matchAll(/(?:^|[^\p{L}\p{N}_$])\$([\p{L}\p{N}_:.-]+)/gu)].map(m => m[1]));
+  const own = /^\s*\/(irowell:[\p{L}\p{N}_.-]+)(?=\s|$)/u.exec(text);
+  if (own) names.add(own[1]);
   return skills.filter(s => names.has(s.name));
 }
 export const IMAGE_ONLY = 'See the attached image.'; // what an image sent with no text goes with

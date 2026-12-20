@@ -43,6 +43,7 @@ const active = () => page.locator('.sess.active').getAttribute('data-sid');
 {
   const listed = (await cmd({ type: 'engine', engine: 'codex', op: 'commands', args: { cwd: work } })).data?.commands || [];
   check(listed.some((c) => c.name === 'irowell:auto-host' && c.kind === 'skill' && c.path), `IroWell's skills are listed before a thread opens (${listed.map((c) => c.name).join(', ')})`);
+  check(!listed.some((c) => c.name === 'irowell:mermaid'), 'but not one the user doesn’t pick (user-invocable: false), as Claude Code leaves it out');
 }
 await addFolder(page, work);
 const row = page.locator('.sess', { hasText: 'Old Codex session' });
@@ -154,6 +155,19 @@ await page.keyboard.press('Enter');
 await answered();
 const skill = calls('turn/start').at(-1).params.input[1];
 check(skill?.type === 'skill' && skill.path === path.join(work, '.agents/skills/fixture/SKILL.md'), `the one picked goes to Codex by its path (${JSON.stringify(skill)})`);
+
+// /: IroWell's skills are among the commands here too, as in every engine, and the one picked goes as a skill.
+await page.locator('#input').fill('');
+await page.locator('#input').pressSequentially('/irowell:auto');
+await until(async () => (await page.locator('#popup').innerText().catch(() => '')).includes('/irowell:auto-host'), 5000, 'IroWell\'s skill under /');
+await page.keyboard.press('Enter');
+check(await page.evaluate(() => document.querySelector('#input').value) === '/irowell:auto-host ', 'Enter puts it in, and sends nothing');
+await page.locator('#input').pressSequentially('host it');
+turnsBefore = await page.locator('#feed .turn').count();
+await page.keyboard.press('Enter');
+await answered();
+const own = calls('turn/start').at(-1).params.input;
+check(own[0]?.text === '/irowell:auto-host host it' && own[1]?.type === 'skill' && own[1].name === 'irowell:auto-host' && own[1].path === path.join(REPO, 'skills/auto-host/SKILL.md'), `and goes to Codex with the skill (${JSON.stringify(own)})`);
 
 // A name of your own goes to Codex too.
 await page.fill('#input', '/rename Named here');

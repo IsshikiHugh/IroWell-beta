@@ -403,7 +403,14 @@ export function createComposer(context) {
     const local = Object.entries(context.LOCAL_COMMANDS).map(([name, c]) => ({ name, description: c.desc, argumentHint: c.hint || '', off: context.lacking(context.sessions[sid], c) }));
     local.push({ name: 'compact', description: 'Sum up the conversation so far, to free the context', argumentHint: '[what to keep]', off: context.engines.missing(context.sessions[sid], 'compact') });
     if (context.engines.skills(context.sessions[sid])) local.push({ name: 'skills', description: `Choose a skill of ${context.engines.of(context.sessions[sid])?.label || 'this engine'}` });
-    return [...local, ...(await commandsFor(sid)).filter((c) => !local.some((l) => l.name === c.name))];
+    return [...local, ...(await commandsFor(sid)).filter((c) => !local.some((l) => l.name === c.name)), ...(await ownSkills(sid))];
+  }
+  // IroWell's skills, as /irowell:<name> in every engine: one whose skills are named with $ lists them with its skills,
+  // not its commands, so they are added here, the skill going with the message (an engine with no $ lists them itself).
+  async function ownSkills(sid) {
+    const s = context.sessions[sid];
+    if (!context.engines.skills(s)) return [];
+    return (await context.engines.commands(s)).filter((c) => c.path && c.name.startsWith('irowell:')).map((c) => ({ ...c, skill: { name: c.name, path: c.path } }));
   }
 
   let dismissed = null; // input text when the popup was closed with Esc; stays closed until it changes
@@ -432,7 +439,7 @@ export function createComposer(context) {
         .filter((c) => c.name.toLowerCase().startsWith(q) || c.aliases?.some((a) => a.toLowerCase().startsWith(q)))
         .sort((a, b) => exact(b) - exact(a)) // "/usage" must not pick "/usage-credits"
         .slice(0, 50)
-        .map((c) => ({ label: '/' + c.name + (c.argumentHint ? ' ' + c.argumentHint : ''), desc: c.off || c.description, off: !!c.off, insert: '/' + c.name + ' ', run: !c.argumentHint }));
+        .map((c) => ({ label: '/' + c.name + (c.argumentHint ? ' ' + c.argumentHint : ''), desc: c.off || c.description, off: !!c.off, insert: '/' + c.name + ' ', run: !c.argumentHint && !c.skill, ...(c.skill ? { skill: c.skill, title: c.path } : {}) }));
       if (!stale()) showPopup(cmds, 0, caret);
       return;
     }

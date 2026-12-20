@@ -188,7 +188,7 @@ const core = createCore({ dir: DIR, hostName: os.hostname(), sessions, remote: (
   onAccount: (engine, a, key) => usages.get(engine)?.know(key), resolveDir, addFolder: (d) => folderStore.add(d), saveMedia: (im) => media.save(im), shownOf, defaultsOf: (engine) => preferences.defaultsOf(engine),
   engines: ALL_ENGINES,
   resetEvents: (sid, seqs) => forgetEvents(seqs), workOf: (s) => workplace(s),
-  instructions: () => uiPrompt(), skills: () => skillList(),
+  instructions: () => uiPrompt(), skills: () => skillList(), unpicked: () => skillList(true).map((x) => x.path),
   // (a message goes: from here on, another worktree is said again, once each, until the next one: workplaceNote)
   turnNotes: (s) => { s.workplaceAsked?.clear(); return [progressNews(s.nativeSessionId)].filter(Boolean); },
   toolRan: (s, e) => workplaceNote(s, e),
@@ -202,13 +202,18 @@ function forgetEvents(seqs) {
   for (const e of keep) events.push(e);
   toSubscribers(line({ type: 'compact', removed: seqs, replaced: [] }));
 }
-// IroWell's skills, as an engine is told of them: { name, description, path } of each skills/<name>/SKILL.md.
-function skillList() {
+// IroWell's skills, as an engine is told of them: { name, description, path } of each skills/<name>/SKILL.md. With
+// `unpicked`, only those the user doesn't pick (user-invocable: false).
+function skillList(unpicked = false) {
   let names = [];
   try { names = fs.readdirSync(SKILLS_DIR); } catch {}
   return names.flatMap((n) => {
     const file = path.join(path.resolve(SKILLS_DIR), n, 'SKILL.md');
-    try { return [{ name: n, description: /^description:\s*(.+)$/m.exec(fs.readFileSync(file, 'utf8'))?.[1].trim().replace(/^(["'])([\s\S]*)\1$/, '$2') || '', path: file }]; } catch { return []; }
+    try {
+      const text = fs.readFileSync(file, 'utf8'), head = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] || '';
+      if (unpicked && !/^user-invocable:\s*false\s*$/m.test(head)) return [];
+      return [{ name: n, description: /^description:\s*(.+)$/m.exec(head)?.[1].trim().replace(/^(["'])([\s\S]*)\1$/, '$2') || '', path: file }];
+    } catch { return []; }
   });
 }
 const processes = createProcesses({

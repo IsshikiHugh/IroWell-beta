@@ -33,6 +33,7 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //   resetEvents(sid, seqs)                        takes events out of the log
 //   resolveDir, addFolder, saveMedia, shownOf, workOf
 //   instructions(), skills()                      what every conversation is told, IroWell's skills
+//   unpicked()                                    the paths of IroWell's skills the user doesn't pick (user-invocable: false)
 //   toolsOf(sid)                                  IroWell's tools for that session, or for an agent of IroWell's (the contract's TOOLS_SERVER)
 //   turnNotes(s)                                  [text] to go with a message (the user's changes to the progress list…)
 //   toolRan(s, item)                              what there is to say about a tool that ran ('' for nothing)
@@ -45,7 +46,7 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //                                                 was not the user ('autohost': Auto Host, ../autohost.mjs), else ''
 export function createCore({ dir, hostName = '', engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, signinMs = 15000, onAccount = () => {}, resetEvents, resolveDir, addFolder = () => {},
   saveMedia = () => ({}), shownOf = () => undefined, workOf = () => null, instructions = () => '', skills = () => [], toolsOf = () => null, turnNotes = () => [], toolRan = () => '', suggests = () => false,
-  procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [], defaultsOf = () => null, viaOf = () => '' }) {
+  procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [], defaultsOf = () => null, viaOf = () => '', unpicked = () => [] }) {
   const declared = new Map(engines.map((e) => [e.id, e]));
   const running = new Map(); // engine id -> its operations
   const helpers = new Map(); // id of an agent of IroWell's own that runs -> { engine, cwd, title } (agent below)
@@ -495,7 +496,11 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       if (!ASKABLE.includes(op)) throw new Error(`no such operation: ${op}`);
       const run = api(engine)[op];
       if (!run) throw new Error(OPS[op].for.map((f) => api(engine).missing(f)).find(Boolean));
-      return run(args);
+      if (op !== 'commands') return run(args);
+      // (IroWell's skills that are not for the user to pick, user-invocable: false, are left out for every engine, as
+      // Claude Code leaves them out itself)
+      const r = await run(args), hidden = new Set(unpicked());
+      return { ...r, commands: r.commands.filter((c) => !c.path || !hidden.has(c.path)) };
     },
     async new(_c, args) {
       if (!args.blank && !String(args.text || '').trim() && !args.images?.length) throw new Error('First message is empty');
