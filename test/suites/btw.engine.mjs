@@ -14,6 +14,7 @@ export default [
     fs.writeFileSync(ASKED, '');
     const t = ctx.message.text, q = t.split('Next question: ').pop(); // (the question, past any recap)
     const before = [...t.matchAll(/^A: (.*)$/gm)].pop()?.[1] || '';
+    if (/say nothing/i.test(q)) return [{ text: '' }];
     if (/backwards/i.test(q)) return [{ text: [...before].reverse().join('') }];
     if (/previous side question/i.test(q)) return [{ text: before }];
     if (/codeword/i.test(q)) return [{ text: userTexts(ctx).flatMap((x) => [...x.matchAll(/codeword ([A-Z]{3,})/g)].map((c) => c[1])).pop() || 'none' }];

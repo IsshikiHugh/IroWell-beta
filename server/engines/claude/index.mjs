@@ -15,7 +15,7 @@ import support from './support.mjs';
 import { AUTH_BIN, CLAUDE_BIN, CLAUDE_DIR, HAIKU_TURN, checkCli, newerSdk, defaultMode, getSessionMessages, inbox, listSessions, oneShot, query, renameSession, setting, thinkingArgs } from './cli.mjs';
 import { PROJECTS, transcriptEntries, transcriptEntry, transcriptIndex, transcriptMeta, withSchedules } from './transcripts.mjs';
 import { PRICES_VERSION, answerUse, fromApi, fromMessage, spendRows, windowsOf as limitWindows } from './usage.mjs';
-import { byOf, commandOutput, createReader, endOf, limitNotice, noticeOf, originNote, parseNotifications, placeImages, pointOf, readEvents, sumTokens, taskNote, textOf, toolItem } from './translate.mjs';
+import { byOf, commandOutput, createReader, endOf, limitNotice, noticeOf, originNote, parseNotifications, placeImages, pointOf, readEvents, sidePoint, sumTokens, taskNote, textOf, toolItem } from './translate.mjs';
 
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 function writeJson(file, value) {
@@ -582,10 +582,22 @@ function create(host) {
         const base = S.id || S.from.resume;
         if (!base) throw new Error('/btw needs a conversation to ask about: send a message first');
         const no = 'A side question runs no tools: answer from the conversation.';
+        // (asked while a tool call runs: the fork stops at the last message before it, and is told what runs)
+        let at = S.resumeAt;
+        const messages = await getSessionMessages(base, { dir: S.cwd }).catch(() => []);
+        const busy = sidePoint(at ? messages.slice(0, messages.findIndex((x) => x.uuid === at) + 1 || messages.length) : messages);
+        if (busy) {
+          at = busy.at || at;
+          const what = (b) => [b.name, b.input?.description || b.input?.file_path || b.input?.pattern, b.input?.command]
+            .filter((x) => typeof x === 'string' && x).map((x) => (x.length > 200 ? `${x.slice(0, 200)}…` : x)).join(': ');
+          const since = busy.at ? busy.since.slice(-20) : [];
+          prompt += `\n\n(The session went on working after the last message you see here.${since.length ? ` Its tool calls since then, the last ${since.length}: ${since.map(what).join('; ')}.` : ''}`
+            + ` Running now: ${busy.running.map(what).join('; ')}.)`;
+        }
         let said = '', answer = null;
         await oneShot({ prompt: (() => { const b = inbox(); b.push({ type: 'user', message: { role: 'user', content: prompt }, parent_tool_use_id: null }); return b; })(),
           options: { ...baseOptions(S.args, { model: S.model, effort: S.effort, mode: S.mode }), extraArgs: thinkingArgs(S.cwd), resume: base, forkSession: true, persistSession: false, maxTurns: 5,
-            ...(S.resumeAt ? { resumeSessionAt: S.resumeAt } : {}),
+            ...(at ? { resumeSessionAt: at } : {}),
             canUseTool: async () => ({ behavior: 'deny', message: no }),
             hooks: { PreToolUse: [{ hooks: [async () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: no } })] }] },
             stderr: (d) => host.log(`[${S.sid} btw] stderr ${d.trimEnd()}`) } }, async (q) => {

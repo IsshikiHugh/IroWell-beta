@@ -78,6 +78,7 @@ export default [
   // a side question: written down with what its CLI was started with
   { match: (t, ctx) => ctx.oneShot && t.startsWith('(Side question.'), steps: (m, ctx) => {
     fs.writeFileSync(ASKED, JSON.stringify(process.argv.slice(2)));
+    fs.writeFileSync(`${ASKED}-prompt`, ctx.text);
     const word = ctx.chain().filter((e) => e.type === 'user').flatMap((e) => [...textOf(e.message?.content).matchAll(/codeword ([A-Z]{3,})/g)].map((x) => x[1])).pop() || 'none';
     return [{ text: word }];
   } },
@@ -92,6 +93,17 @@ export default [
       yield { sleep: 1200 };
       yield { text: lines.slice(20).join('\n') };
     })();
+  } },
+
+  // the main turn that runs a tool call while a side question is asked (the call ends once it has been)
+  { match: /^Take the long step\./, steps: () => {
+    fs.rmSync(ASKED, { force: true });
+    return [
+      { text: 'Starting the long step.' },
+      { tool: 'Bash', input: { command: 'echo prepared', description: 'Prepare the long step' }, ask: false },
+      { tool: 'Bash', input: { command: `for i in $(seq 200); do [ -e '${ASKED}' ] && break; sleep 0.1; done`, description: 'Wait for the long step' }, ask: false },
+      { text: 'done' },
+    ];
   } },
 
   // ---- an edit (a rewind to before it leaves the file) ----

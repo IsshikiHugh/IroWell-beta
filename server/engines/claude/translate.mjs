@@ -292,6 +292,22 @@ export function readEvents(messages, { users = new Map(), until } = {}) {
   return out;
 }
 
+// Where a side question's fork goes on from when the conversation ends in tool calls still running (a fork that ends on
+// a call with no result gets no answer): the last of its messages that says something with every call before it
+// answered (null: none); the calls made after it (`since`, ended) and those that run. Null when none runs.
+export function sidePoint(messages) {
+  const blocks = (m) => (Array.isArray(m.message?.content) ? m.message.content : []);
+  const calls = new Map(); // tool_use id -> its block, until its result
+  let at = null, since = [];
+  for (const m of messages) {
+    if (m.parent_tool_use_id) continue;
+    if (m.type === 'assistant') for (const b of blocks(m)) if (b.type === 'tool_use') { calls.set(b.id, b); since.push(b); }
+    if (m.type === 'user') for (const b of blocks(m)) if (b.type === 'tool_result') calls.delete(b.tool_use_id);
+    if (!calls.size && m.type === 'assistant' && blocks(m).some((b) => b.type === 'text' && b.text.trim())) { at = m.uuid; since = []; }
+  }
+  return calls.size ? { at, since: since.filter((b) => !calls.has(b.id)), running: [...calls.values()] } : null;
+}
+
 // The uuid of the last answer of the conversation's path before message `uuid` (where a rewind to it goes on from), or
 // null when none comes before it; `after`: of the turn that begins with it, up to the next turn (where a branch at it ends).
 export function pointOf(messages, uuid, { after = false } = {}) {

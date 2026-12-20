@@ -179,6 +179,21 @@ check(side.some((a) => a.startsWith('--fork-session')) && toolArgs(side) === too
 check(shared(main).split(' ').every((a) => shared(side).includes(a)), `… started with what the session was\n  ${shared(main)}\n  ${shared(side)}`);
 const forks = () => daemonPids().flatMap((pid) => { try { return execFileSync('pgrep', ['-f', '-P', pid, 'fork-session']).toString().trim().split('\n').filter(Boolean); } catch { return []; } });
 check(await until(() => !forks().length, 10000), 'its CLI has ended with its answer');
+// asked while a tool call runs: the fork goes on from the last message before it (one that ends on a call with no
+// result gets no answer from the real CLI), and is told what runs
+await cmd({ type: 'send', sid: Q, text: 'Take the long step.' });
+await until(() => items(Q, (ev) => ev.kind === 'tool' && ev.phase === 'start' && /Wait for the long step/.test(JSON.stringify(ev))).length, 10000, 'the long tool call is under way');
+const { data: { bid: bid2 } } = await cmd({ type: 'btw', sid: Q, text: 'what codeword did I give you?' });
+const said2 = () => T.msgs.find((m) => m.bid === bid2 && m.op === 'btw-done');
+await until(said2, 15000, 'the side answer during the tool call');
+const sideAt = startedWith('btw-asked').find((a) => a.startsWith('--resume-session-at='))?.split('=')[1];
+const entry = fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', fs.realpathSync(BTW).replace(/[^a-zA-Z0-9]/g, '-'), `${claudeId(Q)}.jsonl`), 'utf8')
+  .split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.uuid === sideAt);
+check(said2().text === 'PELICAN' && entry?.message?.content?.[0]?.text === 'Starting the long step.',
+  `a side question asked during a tool call goes on from the last message before it (${said2().text}; ${JSON.stringify(entry?.message?.content)})`);
+const sidePrompt = fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'btw-asked-prompt'), 'utf8');
+check(/Its tool calls since then, the last 1: Bash: Prepare the long step: echo prepared\. Running now: Bash: Wait for the long step: for i/.test(sidePrompt), `… told what it did since then and what runs (${sidePrompt})`);
+await until(() => results(Q).length >= 4, 30000, 'the long step');
 
 // ---- background work (background.mjs) ----
 // a job its Bash leaves running is the session's (by the session id in its environment); units started elsewhere are

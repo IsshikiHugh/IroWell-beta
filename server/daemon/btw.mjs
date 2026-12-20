@@ -54,6 +54,9 @@ export function createBtw({ DIR, core, sessions, partial }) {
       : '';
     const s = sessions.get(t.sid);
     core.side(s && same(s) ? s : null, PREFIX + recap + text, (x) => out({ op: 'btw', text: x })).then((answer) => {
+      if (!String(answer ?? '').trim()) throw new Error('No answer came back: ask again'); // (no empty answer in the thread)
+      return answer;
+    }).then((answer) => {
       t.messages.push({ role: 'assistant', text: answer, at: Date.now() });
       t.busy = false;
       saveBtw(t);

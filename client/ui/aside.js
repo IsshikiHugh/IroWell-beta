@@ -103,19 +103,26 @@ export function createAside(context) {
   }
   // The window shows an answer coming that may have come (or failed) while nothing told this page: before the window
   // was there to take it, or over a dropped connection (its end is not replayed). Asked again, a finished one shows as
-  // it is. One that failed has lost its question (the server drops it, and keeps no error): the question stays here
-  // with the failure under it, as a live one shows.
+  // it is. One that failed has lost its question (the server drops it, and keeps no error): failed() shows it, as for a
+  // live one.
   function recheckBtw() {
     const mine = btw;
     if (!mine?.bid || mine.streaming == null) return;
     context.call('btwList', btwWhom(mine.sid), { quiet: true }).then((list) => {
       const t = list?.find((x) => x.bid === mine.bid);
       if (btw !== mine || mine.streaming == null || !t || t.busy) return;
-      if (t.messages.length < mine.messages.length || t.messages.at(-1)?.role === 'user') mine.error = 'The side conversation stopped before answering';
-      else mine.messages = [...t.messages];
       mine.streaming = null;
-      drawBtw();
+      if (t.messages.length < mine.messages.length || t.messages.at(-1)?.role === 'user') failed(mine, 'The side conversation stopped before answering');
+      else { mine.messages = [...t.messages]; drawBtw(); }
     });
+  }
+  // A question with no answer: the failure in the window, the question back in the box to send again (unless something
+  // else is typed there by now).
+  function failed(mine, error) {
+    mine.error = error;
+    const q = mine.messages.at(-1)?.role === 'user' ? mine.messages.pop().text : '';
+    if (btw === mine) drawBtw();
+    if (q && btw === mine && !mine.els.follow.value.trim()) { mine.els.follow.value = q; fitArea(mine.els.follow); }
   }
 
   function drawBtw() {
@@ -218,10 +225,9 @@ export function createAside(context) {
       });
       return;
     }
-    if (d.error) btw.error = d.error;
-    else btw.messages.push({ role: 'assistant', text: d.text });
     btw.streaming = null;
-    drawBtw();
+    if (d.error) failed(btw, d.error);
+    else { btw.messages.push({ role: 'assistant', text: d.text }); drawBtw(); }
     // Back to the follow-up box, unless you went on typing elsewhere (the main input) meanwhile.
     const f = document.activeElement;
     if (!f || f === document.body || f.closest('#btw')) btw.els.follow.focus();

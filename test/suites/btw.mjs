@@ -65,6 +65,13 @@ await expectSoon(async () => await answers().count() === 1 && await lastAnswer()
 await page.fill('#btw .btw-input', 'Spell it backwards, letters only.');
 await page.press('#btw .btw-input', 'Enter');
 await expectSoon(async () => await answers().count() === 2 && await lastAnswer() === 'NACILEP', 'a follow-up keeps the thread');
+// an answer that comes back empty is a failure: said so, with the question back in the box to send again
+await page.fill('#btw .btw-input', 'Say nothing at all.');
+await page.press('#btw .btw-input', 'Enter');
+await expectSoon(async () => await page.locator('#btw .err', { hasText: 'No answer came back' }).count() === 1, 'an empty answer shows as a failure');
+check(await answers().count() === 2 && await page.locator('#btw .btw-user').count() === 2 && await page.$eval('#btw .btw-input', (e) => e.value) === 'Say nothing at all.',
+  '… the question goes back into the box, out of the thread');
+await page.fill('#btw .btw-input', '');
 check(await turns() === 4, 'the side thread stays out of the conversation');
 await page.locator('#btw .btw-close').click();
 check(await page.locator('#btw').count() === 0, 'the btw card closes');
