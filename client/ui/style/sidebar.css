@@ -274,12 +274,12 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
 .uc-time { position: relative; height: 4px; margin-top: -3px; }
 .uc-tick { position: absolute; top: 0; width: 0; height: 0; transform: translateX(-50%);
   border-left: 3px solid transparent; border-right: 3px solid transparent; border-bottom: 4px solid var(--muted); }
-/* Auto Loop: a session that hosts another shows a robot in its dot's place (centred on the dots' column), and the one it
-   hosts sits under it, a corner arrow coming down from the robot (ui/autoloop.js, sidebar.js). */
-.loop-robot { position: relative; flex: none; width: 7px; height: 12px; margin-right: 6px; color: var(--accent); }
-.loop-robot svg { position: absolute; left: 50%; top: 50%; width: 13px; height: 13px; transform: translate(-50%, -50%); }
-.loop-robot.st-ask { animation: dot-breathe 1.8s ease-in-out infinite; color: var(--ask); }
-.sess.active .loop-robot { color: #fff; }
+/* Auto Host: a session that hosts another shows a robot in its dot's place (centred on the dots' column), and the one it
+   hosts sits under it, a corner arrow coming down from the robot (ui/autohost.js, sidebar.js). */
+.host-robot { position: relative; flex: none; width: 7px; height: 12px; margin-right: 6px; color: var(--accent); }
+.host-robot svg { position: absolute; left: 50%; top: 50%; width: 13px; height: 13px; transform: translate(-50%, -50%); }
+.host-robot.st-ask { animation: dot-breathe 1.8s ease-in-out infinite; color: var(--ask); }
+.sess.active .host-robot { color: #fff; }
 .sess.child { position: relative; margin-left: 46px; }
-.loop-arrow { position: absolute; left: -15px; top: -4px; color: var(--faint); pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { .loop-robot.st-ask { animation: none; } }
+.host-arrow { position: absolute; left: -15px; top: -4px; color: var(--faint); pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .host-robot.st-ask { animation: none; } }

@@ -46,8 +46,8 @@ footer .row { display: flex; max-width: 860px; }
 #queue[hidden] { display: none; }
 .q-item { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 12px; border: 1px dashed var(--line3); border-radius: 12px; background: var(--raise); font-size: 13px; }
 .q-tag { flex: none; font-size: 11px; color: var(--muted); }
-.q-tag:has(.q-loop) { display: inline-flex; align-items: center; gap: 4px; }
-.q-loop svg { display: block; width: 12px; height: 12px; color: var(--accent); }
+.q-tag:has(.q-host) { display: inline-flex; align-items: center; gap: 4px; }
+.q-host svg { display: block; width: 12px; height: 12px; color: var(--accent); }
 .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-now { flex: none; font-size: 12px; padding: 1px 10px; border-color: var(--accent); color: var(--accent-text); }
 .q-x { flex: none; font-size: 11px; padding: 5px 8px; margin: -4px -1px; border: none; background: transparent; color: var(--muted); }
@@ -169,13 +169,13 @@ select { font: inherit; font-size: 12px; color: inherit; background: var(--card)
 .pop-desc { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop-skill .pop-main { max-width: 55%; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
 .pop-note { padding: 7px 12px; color: var(--muted); font-size: 12px; }
-/* Auto Loop (ui/autoloop.js): one line in place of the input, in a session that hosts another (with × held to stop) or is hosted */
+/* Auto Host (ui/autohost.js): one line in place of the input, in a session that hosts another (with × held to stop) or is hosted */
 #composer.hosted .row, #composer.hosted #attach, #composer.hosted #popup { display: none; }
-#loopbar { max-width: 860px; display: flex; align-items: center; gap: 12px; padding: 6px 6px 6px 20px; border-radius: 24px; font-size: 13.5px;
+#hostbar { max-width: 860px; display: flex; align-items: center; gap: 12px; padding: 6px 6px 6px 20px; border-radius: 24px; font-size: 13.5px;
            background: var(--card); border: 1px solid var(--line2); box-shadow: 0 6px 20px var(--shadow); }
-#loopbar[hidden] { display: none; }
-#loopbar.target { color: var(--muted); }
-.loopbar-text { flex: 1; min-width: 0; padding: 8px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.loopbar-link { font-family: var(--mono); font-size: 13px; color: var(--accent-text); }
-.loopbar-stop { flex: none; width: 36px; height: 36px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 0; }
-.loopbar-stop[hidden] { display: none; }
+#hostbar[hidden] { display: none; }
+#hostbar.target { color: var(--muted); }
+.hostbar-text { flex: 1; min-width: 0; padding: 8px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hostbar-link { font-family: var(--mono); font-size: 13px; color: var(--accent-text); }
+.hostbar-stop { flex: none; width: 36px; height: 36px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 0; }
+.hostbar-stop[hidden] { display: none; }

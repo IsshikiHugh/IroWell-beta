@@ -22,7 +22,7 @@ import { createTheme } from './theme.js';
 import { createLink } from './link.js';
 import { sessionStatus, countWaits, recountWaits, createSidebar } from './sidebar.js';
 import { createForward } from './forward.js';
-import { createAutoLoop } from './autoloop.js';
+import { createAutoHost } from './autohost.js';
 import { createAside } from './aside.js';
 import { createApprovals } from './approvals.js';
 import { createLive } from './live.js';
@@ -166,7 +166,7 @@ function onStream(d) {
     // Only as it comes up: a status comes for every step of a deploy, a port change and more, and the
     // progress list drawn again would drop an item being reworded or dragged. (What every session runs in the
     // background is asked at once: the log is in, and a dot would show idle until the answer.)
-    if (up && !was) { engines.load(); recheckBtw(); loadOverview(); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadForward(); autoLoop.load(); }
+    if (up && !was) { engines.load(); recheckBtw(); loadOverview(); loadFolders(); loadLimits(); loadSettings(); progress.sync(true); todo.sync(true); loadLeftRunning(); loadForward(); autoHost.load(); }
     // (the log replayed meanwhile: the open session is drawn now, once, from its last turns)
     if (replaying) { replaying = false; if (current && sessions[current]) opened(current); else renderFeed(); }
   } else if (d.type === 'log') { // the server's log as the client replays it, many events to a message (asked for: link.js)
@@ -192,7 +192,7 @@ function onStream(d) {
     else if (d.op === 'cleared' || d.op === 'branched') queuedRan(d);
     else if (d.op === 'unsent-input' && sessions[d.sid]) putBackInto(d.sid, d.text, [], [], d.parts, d.skills);
     else if (d.op === 'forward') gotForward(d.forward);
-    else if (d.op === 'autoloop') autoLoop.got(d.autoloop);
+    else if (d.op === 'autohost') autoHost.got(d.autohost);
     else if (d.op === 'text') itemText(d);
   } else if (d.type === 'error') {
     tell(d.text);
@@ -246,7 +246,7 @@ function forgetServer() {
   // Forward mode is the old server's: until the new one says otherwise (loadForward), none. Kept, the page stayed
   // dimmed over a server that never came up.
   forgetForward();
-  autoLoop.forget(); // (Auto Loop's too)
+  autoHost.forget(); // (Auto Host's too)
   gotLeftRunning([]);
   clearComposer();
   progress.reset();
@@ -449,12 +449,12 @@ function flushUi() {
 
 // ---------------------------------------------------------------- sidebar / header
 
-// Auto Loop: which session hosts which (the line in place of their input, the rows nested in the list).
-const autoLoop = createAutoLoop({ sessions: () => sessions, current: () => current, connected, call, select: (sid) => select(sid),
+// Auto Host: which session hosts which (the line in place of their input, the rows nested in the list).
+const autoHost = createAutoHost({ sessions: () => sessions, current: () => current, connected, call, select: (sid) => select(sid),
   renderControls: () => renderControls(), renderList: () => renderList() });
 // The sessions' list, by folder, and the page's minute clock.
 const { renderList, gotSeen, setFolders, loadFolders, openHistory, folders, now: clockNow, forgetSeen, unfold } = createSidebar({
-  sessions: () => sessions, current: () => current, call, post, engines, forwarded: (s) => forwarded(s), loopPart: (s) => autoLoop.partOf(s), tilde, skew: () => activity.skew, brandLogo, updateTabTitle,
+  sessions: () => sessions, current: () => current, call, post, engines, forwarded: (s) => forwarded(s), hostPart: (s) => autoHost.partOf(s), tilde, skew: () => activity.skew, brandLogo, updateTabTitle,
   renderUsageCard, schedule, select, newDraft, addSession, dropFolder, openModal, closeModal });
 // Forward mode: the open session's conversation goes on in a Slack thread.
 const { forwarded, loadForward, gotForward, canForward, renderForward, toggleForward, forget: forgetForward } = createForward({
@@ -571,7 +571,7 @@ const sessionControls = createSessionControls({
   get engines() { return engines; },
   get INPUT_PLACEHOLDER() { return INPUT_PLACEHOLDER; },
   get renderForward() { return renderForward; },
-  renderAutoLoop: (s) => autoLoop.render(s),
+  renderAutoHost: (s) => autoHost.render(s),
   renderActivity,
   updateGhost,
   get serverBar() { return serverBar; },

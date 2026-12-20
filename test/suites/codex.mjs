@@ -39,10 +39,10 @@ const active = () => page.locator('.sess.active').getAttribute('data-sid');
     `its Codex defaults are the contract's now (${JSON.stringify(settings.engineDefaults)})`);
   check(!('codexDefaults' in saved) && JSON.stringify(saved.engineDefaults) === JSON.stringify(settings.engineDefaults), `and settings.json is saved so (${JSON.stringify(saved)})`);
 }
-// IroWell's skills are among Codex's before any of its threads has opened here (Auto Loop is started with one)
+// IroWell's skills are among Codex's before any of its threads has opened here (Auto Host is started with one)
 {
   const listed = (await cmd({ type: 'engine', engine: 'codex', op: 'commands', args: { cwd: work } })).data?.commands || [];
-  check(listed.some((c) => c.name === 'irowell:auto-loop' && c.kind === 'skill' && c.path), `IroWell's skills are listed before a thread opens (${listed.map((c) => c.name).join(', ')})`);
+  check(listed.some((c) => c.name === 'irowell:auto-host' && c.kind === 'skill' && c.path), `IroWell's skills are listed before a thread opens (${listed.map((c) => c.name).join(', ')})`);
 }
 await addFolder(page, work);
 const row = page.locator('.sess', { hasText: 'Old Codex session' });

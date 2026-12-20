@@ -61,7 +61,7 @@ const RULES = [
   { match: /^Show a notice/, steps: () => [{ event: { type: 'notice', code: 'retry', level: 'warn', text: 'Overloaded; trying again' } }, { text: 'It worked the second time.' }] },
   // (all the engine was given, for the tests that want to know whether it arrived)
   { match: /^What were you given/, steps: (m, ctx) => [{ text: JSON.stringify({ instructions: ctx.instructions, skills: ctx.skills, tools: ctx.tools, env: ctx.env, notes: ctx.message.notes, images: (ctx.message.images || []).map((i) => i.type), named: ctx.message.skills, model: ctx.model, effort: ctx.effort, access: ctx.access }) }] },
-  { match: /^Use (list_servers|list_sessions|read_session|send_to_session|auto_loop)\b\s*([^]*)$/, steps: (m) => [{ use: { tool: m[1], args: m[2].trim() ? JSON.parse(m[2]) : {} } }, { text: 'Used it.' }] },
+  { match: /^Use (list_servers|list_sessions|read_session|send_to_session|auto_host)\b\s*([^]*)$/, steps: (m) => [{ use: { tool: m[1], args: m[2].trim() ? JSON.parse(m[2]) : {} } }, { text: 'Used it.' }] },
   { match: /^How many turns/, steps: (m, ctx) => [{ text: `${ctx.turns.length} before this one` }] },
   { match: /./s, steps: () => [{ text: 'OK' }] },
 ];
@@ -411,7 +411,7 @@ function create(host, can, { script, pace }) {
     async agent({ prompt, tools = [], approve, system, sessionTools, signal }) {
       if (/^This is the end of a session between a user and a coding assistant/.test(prompt)) return { text: 'And now the tests' }; // (IroWell's guess at the next message)
       if (/^What were you given/.test(prompt)) return { text: JSON.stringify({ instructions: system, skills: [], tools: sessionTools, images: [] }) }; // (as a session says it)
-      const use = sessionTools && prompt.match(/^Use (list_servers|list_sessions|read_session|send_to_session|auto_loop)\b\s*([^]*)$/);
+      const use = sessionTools && prompt.match(/^Use (list_servers|list_sessions|read_session|send_to_session|auto_host)\b\s*([^]*)$/);
       if (use) return { text: (await callTool(sessionTools, use[1], use[2].trim() ? JSON.parse(use[2]) : {}, signal)).text };
       const said = [];
       for (const name of tools) {

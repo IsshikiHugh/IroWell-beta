@@ -98,7 +98,7 @@ export function createPeers(context) {
         return { text: r.servers.map((x) => `${x.name.padEnd(w)}  ${x.self ? 'this server' : x.up ? 'connected' : 'not connected right now'}${x.host ? `  (the user's computer: ${x.host})` : ''}`).join('\n') };
       }
       if (server) return viaClients({ op: 'tool', server, tool, args: a, from }, ASK_MS + (a.wait === true ? SEND_WAIT_MS : 0));
-      // (the session a loop hosts is read without asking: the user named it to that loop, Auto Loop)
+      // (the session a host hosts is read without asking: the user named it to that host, Auto Host)
       return toolHere(tool, a, { self: { engine: s.engine, id: s.nativeSessionId }, from, allow: (x, text) => (x.cwd === s.cwd || (tool === 'read_session' && context.hosts(s.engine, s.nativeSessionId, x.engine, x.id)) ? null
         : viaClients({ op: 'grant', from, to: { folder: x.cwd }, what: tool === 'read_session' ? `read “${x.title}”` : `send “${x.title}” a message:\n${text}` }, ASK_MS)) });
     },

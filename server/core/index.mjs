@@ -42,7 +42,7 @@ const ASKABLE = Object.entries(OPS).filter(([name, o]) => o.scope === 'engine' &
 //   notesOf(text)                                 the notes of a report that IroWell sent as a message ([]: it is the user's)
 //   defaultsOf(engine)                            what its new sessions start with here (Settings): for one reopened that chose nothing
 //   viaOf(engine, id, turn)                       who sent the message that began a past turn of that conversation, when it
-//                                                 was not the user ('autoloop': Auto Loop, ../autoloop.mjs), else ''
+//                                                 was not the user ('autohost': Auto Host, ../autohost.mjs), else ''
 export function createCore({ dir, hostName = '', engines, sessions, remote = () => new Map(), emit, partial, log = () => {}, holdMs = 0, signinMs = 15000, onAccount = () => {}, resetEvents, resolveDir, addFolder = () => {},
   saveMedia = () => ({}), shownOf = () => undefined, workOf = () => null, instructions = () => '', skills = () => [], toolsOf = () => null, turnNotes = () => [], toolRan = () => '', suggests = () => false,
   procsOf = () => [], commandRan = () => {}, ended = () => {}, notesOf = () => [], defaultsOf = () => null, viaOf = () => '' }) {

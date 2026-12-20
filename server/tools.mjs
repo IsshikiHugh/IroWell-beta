@@ -27,7 +27,7 @@ export const TOOLS = [
       tools: { type: 'string', enum: ['none', 'brief', 'full'] }, pattern: { type: 'string' } }, required: ['session'], additionalProperties: false } },
   { name: 'send_to_session', description: `Send a message to another session, as if the user had typed it there: it runs a turn with it (once the turn it is running, if any, is over), and its page shows it as a message from this session. With wait true, the answer it gives in that turn comes back (it waits up to 10 minutes); else it comes back at once, and the answer is read later with read_session. A session that is not open in IroWell is opened. ${ASKED}`,
     inputSchema: { type: 'object', properties: { session: SESSION, server: SERVER, text: { type: 'string', description: 'The message.' }, wait: { type: 'boolean', description: 'Wait for its answer and return it.' } }, required: ['session', 'text'], additionalProperties: false } },
-  { name: 'auto_loop', description: 'Host another session for the user: only as the skill irowell:auto-loop says, and only once the user has named that session.',
+  { name: 'auto_host', description: 'Host another session for the user: only as the skill irowell:auto-host says, and only once the user has named that session.',
     inputSchema: { type: 'object', properties: {
       action: { type: 'string', enum: ['host', 'status', 'send', 'answer', 'stop_sleep', 'notify', 'finish'] },
       session: SESSION, brief: { type: 'string', description: 'host: the goal, how a delivery is accepted, what to watch for.' },

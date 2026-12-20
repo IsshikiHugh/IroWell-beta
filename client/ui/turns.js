@@ -6,7 +6,7 @@ import { REF } from "./richinput.js";
 import { chipOf, OBJ, isCommand, requestTitle } from "./message.js";
 import { createFeed } from "./feed.js";
 import { tell } from "./dialog.js";
-import { robotIcon } from "./autoloop.js";
+import { robotIcon } from "./autohost.js";
 
 export function createTurns(context) {
   let thinkingEl = null, thinkingLogo = null, thinkingFor = null; // the logo under the latest message while Claude works (syncThinking)
@@ -388,10 +388,10 @@ export function createTurns(context) {
       const mark = h('span', 'turn-q-slack');
       mark.title = 'Sent from Slack';
       qText.prepend(mark);
-    } else if (e.via === 'autoloop') { // (sent by the session that hosts this one: a robot)
-      q.classList.add('loop');
-      const mark = robotIcon('turn-q-loop');
-      mark.title = 'Sent by Auto Loop';
+    } else if (e.via === 'autohost') { // (sent by the session that hosts this one: a robot)
+      q.classList.add('autohost');
+      const mark = robotIcon('turn-q-host');
+      mark.title = 'Sent by Auto Host';
       qText.prepend(mark);
     }
     // The images the text doesn't place come first, as they went to Claude.

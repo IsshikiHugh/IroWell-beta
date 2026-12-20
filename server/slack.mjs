@@ -281,7 +281,7 @@ export function createSlackLink({ DIR, log, retiring, hooks = {} }) {
       return { ok: true };
     },
   };
-  // A message in the user's DM, outside any thread (Auto Loop, ./autoloop.mjs): the Web API alone, no connection needed.
+  // A message in the user's DM, outside any thread (Auto Host, ./autohost.mjs): the Web API alone, no connection needed.
   async function post(text) {
     const k = secrets();
     if (!whole(k)) throw new Error('Slack is not set up (Settings → Slack)');

@@ -122,7 +122,7 @@
 .md.live::after { content: "▍"; color: var(--accent); animation: pulse 1s steps(2) infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 @keyframes spin { to { transform: rotate(360deg); } }
-/* A message sent by the session that hosts this one (Auto Loop): a robot in place of your initial. */
-.turn-q.loop .turn-q-text::before { content: none; }
-.turn-q-loop { position: absolute; left: 0; top: 1px; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff; }
-.turn-q-loop svg { width: 14px; height: 14px; }
+/* A message sent by the session that hosts this one (Auto Host): a robot in place of your initial. */
+.turn-q.autohost .turn-q-text::before { content: none; }
+.turn-q-host { position: absolute; left: 0; top: 1px; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff; }
+.turn-q-host svg { width: 14px; height: 14px; }

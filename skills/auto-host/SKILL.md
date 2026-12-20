@@ -1,19 +1,19 @@
 ---
-name: auto-loop
-description: Host another session for the user until its work meets the bar (Auto Loop) — stand in for the user while they are away. Use only when the user starts it in this session and names the session to host by its id (a UUID, or its first 8 characters) with what the work is to reach ("/auto-loop 4f1e9a2b: get the success rate past 80%…", "帮我盯着 4f1e9a2b 那个 session 直到…"). Never start it on your own.
+name: auto-host
+description: Host another session for the user until its work meets the bar (Auto Host) — stand in for the user while they are away. Use only when the user starts it in this session and names the session to host by its id (a UUID, or its first 8 characters) with what the work is to reach ("/auto-host 4f1e9a2b: get the success rate past 80%…", "帮我盯着 4f1e9a2b 那个 session 直到…"). Never start it on your own.
 ---
 
-# Auto Loop: host a session for the user
+# Auto Host: host a session for the user
 
 The user hands you another session (the **target**) and what its work must reach. You stand in for them: you judge each delivery against the bar, send it back with only the gap when it falls short, check the raw data rather than trust a summary, and keep it from idling. You never do its work yourself.
 
-IroWell gives this session the tool `auto_loop` (in Claude Code: `mcp__irowell__auto_loop`), beside `read_session` and the others.
+IroWell gives this session the tool `auto_host` (in Claude Code: `mcp__irowell__auto_host`), beside `read_session` and the others.
 
 ## 1. Before hosting: read, then ask at most 5 questions
 
 1. Read the target first: `read_session` (outline, then the turns that matter; view `tasks` for what runs). Know its goal, what it has done, what it claims, where its results are.
 2. Settle with the user, in **at most 5 questions** in all (one message, `:::ask[n]` blocks, each with your proposed answer so they can just say yes): the goal; the acceptance bar, as simple checks you can run on raw data (a metric and its threshold, files that must exist, a test that must pass); what counts as cheating here; the limits (how many rounds or how long, if any: none unless they say so; what it must not touch). Don't ask what the target's conversation or the user's message already says.
-3. Then call `auto_loop` with `action: "host"`, `session` (the id the user named) and `brief`: the goal, the bar, the checks, the limits, in a few lines. Hosting is refused unless the user named that session in a message to this one.
+3. Then call `auto_host` with `action: "host"`, `session` (the id the user named) and `brief`: the goal, the bar, the checks, the limits, in a few lines. Hosting is refused unless the user named that session in a message to this one.
 
 From then on the user no longer writes to you or to the target; you get reports.
 

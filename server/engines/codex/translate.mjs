@@ -13,7 +13,7 @@ export const picture = (file) => { const type = MIME[path.extname(file || '').to
 // ---- items ----
 // Codex gives the shell it ran a command with around it: /bin/zsh -lc '…'. (Only a shell that reads it as bash would,
 // bash, zsh or sh, from the system's folders, and a bare word only of plain letters: anything else is shown whole, and
-// Auto Loop never takes it for a sleep.)
+// Auto Host never takes it for a sleep.)
 export function bareCommand(command) {
   const m = /^(?:\/(?:usr\/(?:local\/)?)?bin\/|\/opt\/homebrew\/bin\/)?(?:ba|z)?sh\s+-l?c\s+(?:'((?:[^']|'\\''|'"'"')*)'|"((?:[^"\\]|\\[\s\S])*)"|([\w./-]+))$/.exec(String(command || ''));
   if (!m) return String(command || '');

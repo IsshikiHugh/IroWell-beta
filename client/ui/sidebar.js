@@ -8,7 +8,7 @@ import { logoSvg } from './logo.js';
 import { $, alive, inTurn, isEv, meta, nativeId, identity } from './shared.js';
 import { contextMenu, copyText, pointer } from './modal.js';
 import { sessionColor } from './theme.js';
-import { robotIcon } from './autoloop.js';
+import { robotIcon } from './autohost.js';
 
 // Three states: busy (green: working, or anything still running in the background), idle (yellow:
 // alive with nothing running, safe to detach), detached (grey: no Claude process here any more).
@@ -44,7 +44,7 @@ export function waits(s) {
   return { userSent: w?.userSent ?? null, agentEnd: w?.agentEnd ?? null, working: !!w?.working && inTurn(s) };
 }
 
-export function createSidebar({ sessions, current, call, post, engines, forwarded, loopPart = () => null, tilde, skew, brandLogo, updateTabTitle, renderUsageCard, schedule,
+export function createSidebar({ sessions, current, call, post, engines, forwarded, hostPart = () => null, tilde, skew, brandLogo, updateTabTitle, renderUsageCard, schedule,
   select, newDraft, addSession, dropFolder, openModal, closeModal }) {
   let folders = null; // the sidebar's directories, registered on the server (null until loaded)
   // The turn end you last looked at, per session: a later one is news until you open the session. The
@@ -137,11 +137,11 @@ export function createSidebar({ sessions, current, call, post, engines, forwarde
       rows.push([sid, s]);
     }
     for (const rows of groups.values()) rows.sort(([, a], [, b]) => (b.lastActive || 0) - (a.lastActive || 0));
-    // A session hosted by another (Auto Loop) sits right under that one, wherever its own folder is.
-    const listed = [...groups.values()].flat(), under = new Map(); // loop's sid -> [sid, s] of the session it hosts
+    // A session hosted by another (Auto Host) sits right under that one, wherever its own folder is.
+    const listed = [...groups.values()].flat(), under = new Map(); // host's sid -> [sid, s] of the session it hosts
     for (const [sid, s] of listed) {
-      const p = loopPart(s);
-      const host = p?.as === 'target' && listed.find(([, x]) => loopPart(x)?.as === 'loop' && loopPart(x).e === p.e);
+      const p = hostPart(s);
+      const host = p?.as === 'target' && listed.find(([, x]) => hostPart(x)?.as === 'host' && hostPart(x).e === p.e);
       if (!host) continue;
       under.set(host[0], [sid, s]);
       const rows = groups.get(s.cwd);
@@ -229,12 +229,12 @@ export function createSidebar({ sessions, current, call, post, engines, forwarde
     const ring = !stopped ? '' : unseen(sid, waits(s).agentEnd) ? ' unseen' : st === 'busy' ? ' background' : '';
     return `dot st-${st}${ring}`;
   }
-  // A session's row in the sidebar (`child`: hosted by the row above it, Auto Loop: a corner arrow comes down from that
+  // A session's row in the sidebar (`child`: hosted by the row above it, Auto Host: a corner arrow comes down from that
   // row's robot).
   function sessionRow(sid, s, child = false) {
     const st = sessionStatus(s);
     const row = h('div', `sess ${st}` + (sid === current() ? ' active' : '') + (child ? ' child' : ''));
-    if (child) row.insertAdjacentHTML('afterbegin', '<svg class="loop-arrow" width="12" height="21" viewBox="0 0 12 21" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 0v13a4 4 0 0 0 4 4h3.5M7.5 14.5l2.5 2.5-2.5 2.5"/></svg>');
+    if (child) row.insertAdjacentHTML('afterbegin', '<svg class="host-arrow" width="12" height="21" viewBox="0 0 12 21" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 0v13a4 4 0 0 0 4 4h3.5M7.5 14.5l2.5 2.5-2.5 2.5"/></svg>');
     const color = sessionColor(s.color);
     // its leading bar; the default accent otherwise. A detached row not open goes grey whatever its colour (style/sidebar.css).
     if (color && !(st === 'detached' && sid !== current())) row.style.setProperty('--sc', color);
@@ -252,9 +252,9 @@ export function createSidebar({ sessions, current, call, post, engines, forwarde
     if (engine?.icon) { provider.innerHTML = engine.icon; provider.firstElementChild?.setAttribute('width', '10'); provider.firstElementChild?.setAttribute('height', '10'); }
     else if (engine) provider.append(h('span', 'sess-vendor', engine.vendor[0])); // (a vendor without a mark of its own: its initial)
     provider.title = engine ? `${engine.vendor} · ${engine.label}` : '';
-    // (hosting another session, Auto Loop: a robot in the dot's place, breathing as the dot would while it waits on you)
-    const hosting = loopPart(s)?.as === 'loop';
-    t.append(forwarded(s) ? h('span', 'fwd-logo') : hosting ? robotIcon(`loop-robot${/ st-ask/.test(dot) ? ' st-ask' : ''}`) : h('span', dot), title, provider);
+    // (hosting another session, Auto Host: a robot in the dot's place, breathing as the dot would while it waits on you)
+    const hosting = hostPart(s)?.as === 'host';
+    t.append(forwarded(s) ? h('span', 'fwd-logo') : hosting ? robotIcon(`host-robot${/ st-ask/.test(dot) ? ' st-ask' : ''}`) : h('span', dot), title, provider);
     // Second line, symbols only (the dot already says busy / idle / detached / waiting on you):
     // the waiting times (person: you, robot: the agent) on the left, ⚙ and how many things run in the background on the right.
     const bg = (s.act?.tasks?.length || 0) + (s.act?.procs?.length || 0);
