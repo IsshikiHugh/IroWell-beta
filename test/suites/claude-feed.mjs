@@ -17,7 +17,8 @@ const dotClass = () => page.locator('.sess.active .dot').getAttribute('class');
 const rows = page.locator(`.folder[data-dir="${WORK}"] .sess`);
 // The daemon confirming a mode change (the conversation has no line for it), after `act`.
 const modeSets = (mode) => T.events.filter((e) => e.kind === 'meta' && e.choice?.access?.mode === mode).length;
-const modeSet = async (mode, act) => { const n = modeSets(mode); await act(); return until(() => modeSets(mode) > n, 10000, `the daemon setting mode ${mode}`); };
+// (and the page showing it: it draws it from the same event the stream has, and either may come first)
+const modeSet = async (mode, act) => { const n = modeSets(mode); await act(); return until(async () => modeSets(mode) > n && await page.inputValue(MODE) === mode, 10000, `the daemon setting mode ${mode}, and the page showing it`); };
 // When the first request was sent, as its card says.
 const sentAt = () => page.locator('.turn .turn-time').first().evaluate((t) => Date.parse(t.dateTime));
 

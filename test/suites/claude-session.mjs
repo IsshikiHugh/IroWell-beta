@@ -148,7 +148,9 @@ async function answered(hoursAgo, tokens) {
   fs.appendFileSync(file, JSON.stringify({ ...last, type: 'assistant', parentUuid: last.uuid, uuid: randomUUID(), timestamp: new Date(Date.now() - hoursAgo * 3600e3).toISOString(),
     message: { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'long ago' }], usage: { input_tokens: 2, cache_read_input_tokens: tokens, cache_creation_input_tokens: 0, output_tokens: 0 } } }) + '\n');
   K = (await cmd({ type: 'resume', engine: 'claude', nativeSessionId: id, cwd: COLD })).data.sid;
-  await wait(300);
+  // (once it has started and read how long its context is: before that nothing says it is cold)
+  // (once it has started and read how long its context is, its stats say: before that nothing says it is cold)
+  await until(() => T.of(K).some((e) => e.kind === 'stats' && e.ctx?.used >= tokens), 10000, 'the reattached session, started, with its context read');
   return (await cmd({ type: 'send', sid: K, text: 'Reply with just: again', cold: 'ask' })).data?.cold;
 }
 const within = await answered(0.9, 350_000);

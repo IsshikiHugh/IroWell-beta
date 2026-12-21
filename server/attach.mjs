@@ -58,7 +58,7 @@ function connect(triesLeft, started) {
       process.exit(1);
     }
     if (!started) startDaemon();
-    setTimeout(() => connect(triesLeft - 1, true), 250);
+    setTimeout(() => connect(triesLeft - 1, true), 25); // (often: a daemon just started listens within a tenth of a second)
   };
   sock.on('error', retry);
   sock.on('connect', () => {
@@ -73,4 +73,4 @@ function connect(triesLeft, started) {
   });
 }
 
-connect(40, false);
+connect(400, false); // (10 s)

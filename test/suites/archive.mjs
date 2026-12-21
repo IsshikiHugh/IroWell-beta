@@ -56,8 +56,11 @@ async function archive(word, { open = false } = {}) {
   const order = await bindings(), i = order.indexOf(word);
   if (open) await rows().nth(i).click();
   check(open === (await rows().nth(i).evaluate((r) => r.classList.contains('active'))), `${word}'s row is ${open ? '' : 'not '}the open one`);
+  const n = await rows().count();
   await rows().nth(i).click({ button: 'right' });
   await hold(page, page.locator('.ctx-item', { hasText: 'Archive' }));
+  // (its row gone first: bindings() opens each row, and one on its way out has no conversation to show)
+  await until(async () => await rows().count() < n, 10000);
   await until(async () => !(await bindings()).includes(word), 10000, `${word} leaves the sidebar`);
 }
 

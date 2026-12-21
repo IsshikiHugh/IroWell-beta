@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { PORT, check, startSuite, endSuite } from '../lib.mjs';
+import { PORT, check, until, startSuite, endSuite } from '../lib.mjs';
 import { pluginsDir, openSettings, answered, soon } from './_qb.mjs';
 
 const plugins = pluginsDir();
@@ -93,13 +93,18 @@ await pl('.usage-bar > button').click();
 const keptMarks = () => { try { return JSON.parse(fs.readFileSync(path.join(IRO_DIR, 'plugin-data', 'bookmarks.json'), 'utf8')); } catch { return null; } };
 const bm = (sel) => page.locator(`.modal-body.plugin-bookmarks ${sel}`);
 const sec = (name) => bm(`.bm-sec:has(.bm-name:text-is("${name}"))`);
+// (each one kept by the client before the next is added: the page draws them again once a save is answered, and a form
+// open then would be drawn anew, what was typed in it gone)
+const keptCount = () => (keptMarks()?.sections || []).reduce((n, s) => n + s.items.length, 0);
 const addTo = async (name, title, url) => {
+  const n = keptCount();
   await sec(name).hover();
   await sec(name).locator('.bm-add').click();
   await bm('.bm-form input').first().fill(title);
   await bm('.bm-form input').nth(1).fill(url);
   await page.keyboard.press('Enter');
   await bm('.bm-form').waitFor({ state: 'detached', timeout: 3000 });
+  await until(() => keptCount() > n, 5000, `the client keeping ${url}`);
 };
 // (its page reads them again as it opens: added only once that read is in)
 const read = answered(page, 'pluginData');
@@ -167,17 +172,24 @@ await page.locator('#widgets button.plugin-mindfulness').waitFor({ timeout: 5000
 await pl('.usage-bar > button').click();
 await page.click('#widgets .plugin-mindfulness');
 await page.locator('.modal-body.plugin-mindfulness .mf-circle').waitFor({ timeout: 3000 });
-// (the dark page has come in)
+// (the dark page has come in: its 0.4 s jumped to the end)
+await page.evaluate(() => document.getElementById('modal').getAnimations().forEach((a) => a.finish()));
 await page.waitForFunction(() => getComputedStyle(document.getElementById('modal')).opacity === '1', null, { timeout: 3000 });
-// the dialog's and the dark page's opacity, every frame until it is gone
-await page.evaluate(() => {
-  const back = document.getElementById('modal'), m = back.querySelector('.modal');
-  window.__mf = [];
-  const tick = () => { if (!back.isConnected) return; window.__mf.push([+getComputedStyle(m).opacity, +getComputedStyle(back).opacity]); requestAnimationFrame(tick); };
-  tick();
-});
 await page.locator('#modal .modal-head button').click();
 const stillThere = await page.evaluate(() => !!document.getElementById('modal'));
+// The dialog's and the dark page's opacity on the way out, at points of its time rather than frame by frame: its fades
+// (the page's own animations, to opacity 0) are held still and looked at a third of the way through the circle's, then
+// a third of the way through the dark page's, which follows it; then run to their end, and the dialog goes.
+await page.evaluate(async () => {
+  const back = document.getElementById('modal'), m = back.querySelector('.modal');
+  const outs = () => [...m.getAnimations(), ...back.getAnimations()].filter((a) => a.effect.getKeyframes().at(-1)?.opacity === '0');
+  while (!outs().length) await new Promise(requestAnimationFrame);
+  const anims = outs(), end = Math.max(...anims.map((a) => a.effect.getComputedTiming().endTime));
+  const at = (t) => { for (const a of anims) { a.pause(); a.currentTime = t; } return [+getComputedStyle(m).opacity, +getComputedStyle(back).opacity]; };
+  const circleEnd = Math.min(...anims.map((a) => a.effect.getComputedTiming().endTime));
+  window.__mf = [at(0), at(circleEnd / 3), at(circleEnd + (end - circleEnd) / 3), at(end)];
+  for (const a of anims) a.finish();
+});
 await soon(() => page.evaluate(() => ({ gone: !document.getElementById('modal'), on: document.querySelector('#widgets .plugin-mindfulness').classList.contains('on'),
   circleFading: window.__mf.some(([m, b]) => m > 0.05 && m < 0.95 && b === 1), pageFading: window.__mf.some(([m, b]) => m < 0.05 && b > 0.05 && b < 0.95) })),
 (mf) => stillThere && mf.gone && !mf.on && mf.circleFading && mf.pageFading, 'mindfulness closed with ✕: the circle fades out, then the dark page, then the dialog goes');

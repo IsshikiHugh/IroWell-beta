@@ -72,7 +72,9 @@ const engineGot = (sid) => {
   await rpc({ type: 'send', sid: B, text: 'after the clear' });
   check(await until(() => of(B).some((e) => e.kind === 'queue' && e.items.map((i) => i.text).join() === '/clear,after the clear'), 5000), 'a /clear and the message after it wait in the queue, in order');
   await until(() => has(B, 'archived'), 15000, 'the queued /clear');
-  const next = T.events.find((e) => e.kind === 'created' && e.seq > at(B, isResult) && e.title === 'queue-clear');
+  const fresh = () => T.events.find((e) => e.kind === 'created' && e.seq > at(B, isResult) && e.title === 'queue-clear');
+  await until(() => fresh() && texts(fresh().sid).length > 0, 5000); // (the fresh session's message comes a moment after it)
+  const next = fresh();
   check(at(B, isResult) > 0 && at(B, (e) => e.kind === 'archived') > at(B, isResult) && texts(B).length === 1,
     'the /clear archives the session once the turn is over; the message behind it was not sent there');
   check(next?.cwd === WORK && texts(next.sid).map((e) => e.text).join() === 'after the clear',
@@ -461,12 +463,12 @@ const unmarkedSid = await blankSession(rpc, WORK, 'unmarked', p3);
   // a short window: fewer lines, so the card leaves the conversation its room; opened, it still shows its text
   await p3.setViewportSize({ width: 1400, height: 440 });
   // (the feed shrinks in steps, the input's height easing in last; on a slow machine a step can be read as the
-  // end: wait until its height holds, and the lines shown are those that height gives)
-  let lastH = -1;
+  // end: wait until its height holds for a fifth of a second, and the lines shown are those that height gives)
+  let lastH = -1, since = 0;
   await until(() => p3.evaluate(() => {
     const f = document.getElementById('feed');
     return [f.clientHeight, getComputedStyle(f).getPropertyValue('--q-lines') === String(Math.max(1, Math.min(4, Math.floor((f.clientHeight / 3 - 30) / 24))))];
-  }).then(([h, fits]) => { const held = h === lastH; lastH = h; return held && fits; }), 5000, 'the short window\'s feed settles');
+  }).then(([h, fits]) => { if (h !== lastH) { lastH = h; since = Date.now(); } return Date.now() - since >= 200 && fits; }), 5000, 'the short window\'s feed settles');
   const low = await cards();
   check(low.cards[2].lines < 4 && low.cards[2].button && low.cards[2].h <= low.feed / 3 + 1, `in a short window it shows fewer lines: a third of the conversation at most (${low.cards[2].lines} lines, ${low.cards[2].h} of ${low.feed})`);
   await p3.locator('.turn-q.long .turn-expand').last().click();

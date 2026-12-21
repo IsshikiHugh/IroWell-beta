@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
-import { REPO, check, until, wait, cleanEnv, finish } from '../lib.mjs';
+import { REPO, check, until, wait, cleanEnv, fire, finish } from '../lib.mjs';
 import { CODE_FILES } from '../../server/shared.mjs';
 
 const DAEMON = path.join(REPO, 'server', 'daemon.mjs');
@@ -123,22 +123,23 @@ async function host() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-// ---- idle exit: a daemon with an idle limit of 0.72 s (checked every second) stays while a client is attached,
-// then exits ----
+// ---- idle exit: a daemon with an idle limit of a third of a millisecond stays while a client is attached, then exits.
+// Its checks (every second) are run at once here (fire): the connection that asks for one is not counted as a client ----
 async function idle() {
   const dir = tmp('iro-idle-');
   const sock = path.join(dir, 'daemon.sock');
-  const d = spawn(process.execPath, [DAEMON], { cwd: dir, env: cleanEnv({ IRO_DIR: dir, IRO_IDLE_HOURS: '0.0002' }), stdio: 'ignore' });
+  const d = spawn(process.execPath, [DAEMON], { cwd: dir, env: cleanEnv({ IRO_DIR: dir, IRO_IDLE_HOURS: '0.0000001' }), stdio: 'ignore' });
   let gone = false;
   d.on('exit', () => (gone = true));
   await until(() => fs.existsSync(sock), 10000, 'the idle daemon\'s socket');
   const c = net.connect(sock);
   c.on('error', () => {}); // (no socket: the checks below say so)
   await new Promise((r) => { c.once('data', r); c.once('error', r); }); // hello
-  await wait(2200); // (past the limit, and two checks of it)
+  await fire('idleExit', dir); await fire('idleExit', dir); // (past the limit, and two checks of it)
   check(!gone && fs.existsSync(sock), 'idle exit: the daemon stays while a client is attached');
   c.end();
-  check(await until(() => gone, 5000) && !fs.existsSync(sock), 'idle exit: with no client it exits and removes its socket');
+  // (a check each time round, until the daemon has seen the client go)
+  check(await until(async () => gone || (await fire('idleExit', dir), gone), 5000) && !fs.existsSync(sock), 'idle exit: with no client it exits and removes its socket');
   await stop(d);
   fs.rmSync(dir, { recursive: true, force: true });
 }

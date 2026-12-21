@@ -4,7 +4,7 @@
 // What it answers is a list of steps, found by the first rule that matches the message: `script` (a list of rules, or
 // the path of a module with one as its default export, read afresh each turn), then the built-in ones (RULES). A rule is
 // { match: RegExp or (text, ctx) => bool, steps: [ … ] or (match, ctx) => [ … ] }. The steps (see STEP):
-//   { text }  { thinking }             said in pieces
+//   { text, whole? }  { thinking }     said in pieces (whole: in one, as a long one need not take its time)
 //   { tool: 'command', command, output, name?, ms?, ask?, failed?, steps?, run? }   a card; ask: needs a yes first; steps: a
 //                                      subagent's; run: the command really runs (sh, in the session's folder, with its env)
 //   { question: [ … ] }  { form: { … } }   asks, and goes on with { then: (answer) => [ steps ] }
@@ -59,8 +59,8 @@ const RULES = [
   { match: /^Fail/, steps: () => [{ text: 'Trying.' }, { fail: 'the model is overloaded' }] },
   { match: /^Crash/, steps: () => [{ text: 'Trying.' }, { crash: 'the engine’s process ended' }] },
   { match: /^Show a notice/, steps: () => [{ event: { type: 'notice', code: 'retry', level: 'warn', text: 'Overloaded; trying again' } }, { text: 'It worked the second time.' }] },
-  // (all the engine was given, for the tests that want to know whether it arrived)
-  { match: /^What were you given/, steps: (m, ctx) => [{ text: JSON.stringify({ instructions: ctx.instructions, skills: ctx.skills, tools: ctx.tools, env: ctx.env, notes: ctx.message.notes, images: (ctx.message.images || []).map((i) => i.type), named: ctx.message.skills, model: ctx.model, effort: ctx.effort, access: ctx.access }) }] },
+  // (all the engine was given, for the tests that want to know whether it arrived: tens of kB, said in one piece)
+  { match: /^What were you given/, steps: (m, ctx) => [{ whole: true, text: JSON.stringify({ instructions: ctx.instructions, skills: ctx.skills, tools: ctx.tools, env: ctx.env, notes: ctx.message.notes, images: (ctx.message.images || []).map((i) => i.type), named: ctx.message.skills, model: ctx.model, effort: ctx.effort, access: ctx.access }) }] },
   { match: /^Use (list_servers|list_sessions|read_session|send_to_session|auto_host)\b\s*([^]*)$/, steps: (m) => [{ use: { tool: m[1], args: m[2].trim() ? JSON.parse(m[2]) : {} } }, { text: 'Used it.' }] },
   { match: /^How many turns/, steps: (m, ctx) => [{ text: `${ctx.turns.length} before this one` }] },
   { match: /./s, steps: () => [{ text: 'OK' }] },
@@ -184,8 +184,8 @@ function create(host, can, { script, pace }) {
         S.asks.set(q.id, (answer) => { S.asks.delete(q.id); abort.signal.removeEventListener('abort', gone); emit({ type: 'ask.done', id: q.id, how: 'answered', ...answer }); resolve({ how: 'answered', ...answer }); });
         abort.signal.addEventListener('abort', gone, { once: true });
       });
-      const pieces = async (i, of, field, text) => {
-        for (const part of String(text).match(/[^]{1,12}/g) || []) {
+      const pieces = async (i, of, field, text, whole = false) => {
+        for (const part of whole ? [String(text)].filter(Boolean) : String(text).match(/[^]{1,12}/g) || []) {
           i[field] = (i[field] || '') + part;
           if (emit({ type: 'delta', item: i.id, of, text: part }) || of === 'text') await pause(pace, abort.signal);
         }
@@ -197,7 +197,7 @@ function create(host, can, { script, pace }) {
           if (s.text != null) {
             const i = { id: randomUUID(), kind: 'text', text: '', ...inside };
             item('start', i);
-            await pieces(i, 'text', 'text', s.text);
+            await pieces(i, 'text', 'text', s.text, s.whole);
             run.out += tokens(s.text);
             item('end', i);
           } else if (s.thinking != null) {

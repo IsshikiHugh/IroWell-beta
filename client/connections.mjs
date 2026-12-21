@@ -373,8 +373,9 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
     } catch { return ''; }
   }
   // The local daemon's socket, starting the daemon (detached: it outlives this client) when nothing
-  // listens there. Same steps as server/attach.mjs on a host.
-  function connectLocal(done, triesLeft = 40, started = false) {
+  // listens there. Same steps as server/attach.mjs on a host. (Asked again every 25 ms, for 10 s: a daemon
+  // just started listens within a tenth of a second or so, and the page waits for it.)
+  function connectLocal(done, triesLeft = 400, started = false) {
     const sock = net.connect(LOCAL_SOCK);
     sock.once('connect', () => { sock.removeAllListeners('error'); done(sock); });
     sock.once('error', (e) => {
@@ -387,7 +388,7 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
         spawn(process.execPath, [path.join(SERVER_DIR, 'daemon.mjs')], { detached: true, stdio: ['ignore', out, out], cwd: LOCAL_DIR }).unref();
         fs.closeSync(out);
       }
-      setTimeout(() => connectLocal(done, triesLeft - 1, true), 250);
+      setTimeout(() => connectLocal(done, triesLeft - 1, true), 25);
     });
   }
 

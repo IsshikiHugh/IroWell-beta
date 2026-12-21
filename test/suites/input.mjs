@@ -15,14 +15,19 @@ check(/st-idle/.test(await page.locator('.sess.active .dot').getAttribute('class
 
 // a send that takes a while (a reattach first) clears only what it sent: text typed meanwhile stays
 {
+  // (the send held until the text is typed: `sending` once it is under way, answered once `typed`)
+  let sending, typed;
+  const underWay = new Promise((r) => { sending = r; }), done = new Promise((r) => { typed = r; });
   await page.route('**/cmd', async (route) => {
     if (JSON.parse(route.request().postData() || '{}').type !== 'send') return route.continue();
-    await wait(600);
+    sending();
+    await done;
     route.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: null }) });
   });
   await send(page, 'sent message');
-  await wait(100);
+  await underWay;
   await page.evaluate(() => { const i = document.getElementById('input'); i.value += '\n\ntyped meanwhile'; });
+  typed();
   await expectSoon(async () => await page.$eval('#input', (e) => e.value) === 'typed meanwhile', 'text typed during a send stays in the input', 5000);
   await page.unroute('**/cmd');
   await page.fill('#input', '');

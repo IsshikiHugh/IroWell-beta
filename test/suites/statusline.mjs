@@ -11,10 +11,14 @@ const WORK = workDir('statusline');
 execSync('git init -q -b feature-x && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init', { cwd: WORK });
 const suite = await startSuite(PORT, { clipboard: true });
 const { page, token } = suite;
+// (the page's clock flows as usual; a toast's second and a half is jumped instead: ui/modal.js toast)
+await page.clock.install();
+const toastGone = async () => { await page.clock.fastForward(1400); await page.clock.fastForward(250); };
 const T = eventStream(PORT, token);
 // The daemon confirming a mode change, from now on (the conversation has no line for it).
 const modeSets = (mode) => T.events.filter((e) => e.kind === 'meta' && e.choice?.access?.mode === mode).length;
-const modeSet = async (mode, act) => { const n = modeSets(mode); await act(); return until(() => modeSets(mode) > n, 10000, `the daemon setting mode ${mode}`); };
+// (and the page showing it: it draws it from the same event the stream has, and either may come first)
+const modeSet = async (mode, act) => { const n = modeSets(mode); await act(); return until(async () => modeSets(mode) > n && await page.inputValue(MODE) === mode, 10000, `the daemon setting mode ${mode}, and the page showing it`); };
 const txt = async (id) => ((await page.locator('#' + id).textContent()) || '').trim();
 const tip = async (id) => (await page.locator('#' + id).getAttribute('title')) || '';
 // The effort the model button shows, and the one the daemon last recorded for the next message.
@@ -60,7 +64,8 @@ await page.locator('#modelBtn').click();
 await page.locator('.model-pop').waitFor({ timeout: 3000 });
 await page.keyboard.press('ArrowRight');
 await page.keyboard.press('Enter');
-const raised = await until(() => effortSet(), 10000, 'the daemon recording the effort') && effortSet();
+// (the page draws it from the same event the stream has: either may come first)
+const raised = await until(async () => effortSet() && await effortShown() !== effBefore, 10000, 'the daemon recording the effort, and the page showing it') && effortSet();
 const effAfter = await effortShown();
 check(effAfter !== effBefore && !!raised, `button → panel → → raises the effort, recorded for the next message (${effBefore} → ${effAfter}, ${raised})`);
 
@@ -108,11 +113,13 @@ check(await page.inputValue(MODE) === 'ask' && await page.locator('.dd-menu').co
 check(await page.evaluate(() => document.activeElement.id) === 'input', 'the focus is back in the input');
 
 // ---- copying the session id ----
-await page.locator('.toast').first().waitFor({ state: 'detached', timeout: 10000 }).catch(() => {}); // (⇧Tab's)
+await toastGone(); // (⇧Tab's)
+await page.locator('.toast').first().waitFor({ state: 'detached', timeout: 10000 }).catch(() => {});
 await page.locator('#sb-sid').click();
 check(await page.locator('.toast', { hasText: 'Session ID copied' }).waitFor({ timeout: 3000 }).then(() => true, () => false), 'copying the session id shows a toast');
 const clip = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '');
 check(/^[0-9a-f-]{36}$/.test(clip) && clip.startsWith(await txt('sb-sid')), `the whole id is on the clipboard (${clip})`);
+await toastGone();
 await expectSoon(async () => await page.locator('.toast').count() === 0, 'the toast fades away', 5000);
 
 await endSuite(suite);

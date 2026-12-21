@@ -21,13 +21,14 @@ check(await page.inputValue(MODE) === 'auto', 'the session starts in the mode pi
 
 // ---- mode and model switched from the header ----
 await page.selectOption(MODE, 'ask', { force: true });
-check(await until(() => meta('mode', 'ask'), 10000) && await page.inputValue(MODE) === 'ask', 'the mode switches to Ask');
+// (the page draws it from the same event the stream has: either may come first)
+check(await until(async () => meta('mode', 'ask') && await page.inputValue(MODE) === 'ask', 10000), 'the mode switches to Ask');
 await page.selectOption(MODE, 'auto', { force: true });
 await until(() => meta('mode', 'auto'), 10000);
 await page.click('#modelBtn');
 await page.locator('.model-pop .mp-list .dd-item', { hasText: 'Small' }).first().click();
 await page.keyboard.press('Enter');
-check(await until(() => meta('model', 'small'), 10000) && /Small/.test(await page.locator('#modelBtn .mb-name').innerText()), 'the model switches to Small');
+check(await until(async () => meta('model', 'small') && /Small/.test(await page.locator('#modelBtn .mb-name').innerText()), 10000), 'the model switches to Small');
 
 // ---- / completion ----
 await page.fill('#input', '');
