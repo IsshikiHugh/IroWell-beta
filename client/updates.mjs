@@ -138,13 +138,13 @@ export function createUpdates({ dir: LOCAL_DIR, stateDir: STATE_DIR, serverDir: 
   const ready = (c) => !!state(c).ready && state(c).ready.code === shipCode(c) && (stale(c) || runtimeBehind(c));
   // (IRO_UPDATE_RETRY_MS: the tests make it long, and run the retry's timer when they mean it to come)
   const RETRY_MS = Number(process.env.IRO_UPDATE_RETRY_MS) || AUTO_MS * 20;
-  // A retry is due once its timer has run; that of a failure before is ignored.
+  // A retry is due at its time (by the clock: a computer that slept past it has it due on waking), or once its timer has
+  // run (the tests run it at once); that of a failure before is ignored.
   const failed = (c) => {
-    const u = state(c), mark = u.retryMark = { due: false };
-    u.failures++;
-    later('updateRetry', Math.min(RETRY_MS * 2 ** (u.failures - 1), 30 * 60e3), () => { mark.due = true; }).unref();
+    const u = state(c), ms = Math.min(RETRY_MS * 2 ** u.failures++, 30 * 60e3), mark = u.retryMark = { at: Date.now() + ms };
+    later('updateRetry', ms, () => { mark.at = 0; }).unref();
   };
-  const retryDue = (c) => { const u = state(c); return u.failures > 0 && !!u.retryMark?.due; };
+  const retryDue = (c) => { const u = state(c); return u.failures > 0 && Date.now() >= u.retryMark.at; };
   async function prepare(c) {
     const u = state(c);
     const code = shipCode(c);
