@@ -387,11 +387,10 @@ check(await page.locator('#feed').isVisible(), 'Back returns to the session');
   });
   await lp.click('#usageBtn');
   await lp.clock.fastForward(1200);
-  // the answers come 1.2 s into the turn, and are in the page before its clock moves on
-  const answers = Promise.all(['usageHistory', 'usageForecast'].map((type) => lp.waitForResponse((r) => r.url().endsWith('/cmd') && r.request().postData()?.startsWith(`{"type":"${type}"`) && !r.request().postData().includes('"cached"'), { timeout: 5000 })));
+  // the answers come 1.2 s into the turn, and are in the page before its clock moves on (it keeps them for the next
+  // opening as it gets them: a response seen here may not have been read there yet)
   release();
-  await answers;
-  for (let i = 0; i < 5; i++) await lp.evaluate(() => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }));
+  await until(() => lp.evaluate(() => !!localStorage.getItem('iro-usage-page')), 10000, 'the answers to be in the page');
   await lp.clock.fastForward(2600);
   const mid = await lp.evaluate(() => ({ wait: !!document.querySelector('#usageBody .usage-wait svg'), drawn: !!document.querySelector('.usage-page') }));
   await lp.clock.runFor(300); // (frame by frame over the turn's end)
@@ -399,7 +398,8 @@ check(await page.locator('#feed').isVisible(), 'Back returns to the session');
   check(mid.wait && !mid.drawn && end.drawn && end.ms >= 3950 && end.ms <= 4100,
     `the usage page with nothing to draw: the logo turns in its middle, and the data that came mid-turn is drawn when the turn ends (${JSON.stringify({ mid, end })})`);
   // (the sidebar's turns too while the page's sync bar runs: it stands still on itself once that is over)
-  await lp.waitForFunction(() => !document.getElementById('usageSync').classList.contains('on'), null, { timeout: 10000 });
+  // (asked from here: the page's own frames stand still with its clock)
+  await until(() => lp.evaluate(() => !document.getElementById('usageSync').classList.contains('on')), 10000, 'the sync bar to go');
   await lp.clock.fastForward(4100);
   const stopped = await brand();
   await lp.clock.fastForward(1000);

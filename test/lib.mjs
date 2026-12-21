@@ -342,11 +342,14 @@ function waitsWithoutEval(page) {
         })();
       });`);
     for (;;) {
-      try { return await page.evaluateHandle(look, [arg, Math.max(0, end - Date.now()), late]); } catch (e) {
+      // (given up on from here too: a page whose clock a test has stopped has no frames, and its own end never comes)
+      let timer;
+      const over = new Promise((_, no) => { timer = setTimeout(() => no(new Error(late)), Math.max(0, end - Date.now()) + 1000); });
+      try { return await Promise.race([page.evaluateHandle(look, [arg, Math.max(0, end - Date.now()), late]), over]); } catch (e) {
         if (e.message.includes(late) || Date.now() >= end) throw new Error(`page.waitForFunction: Timeout ${timeout}ms exceeded.`);
         if (!/context was destroyed|navigat|Cannot find context/i.test(e.message)) throw e;
         await wait(20);
-      }
+      } finally { clearTimeout(timer); }
     }
   };
 }
