@@ -748,6 +748,7 @@ async function start() {
   for (const f of fs.readdirSync(DIR)) if (/^old-[0-9a-f]{8}\.sock$/.test(f)) await adoptFrom(path.join(DIR, f));
   core.dormant();
   autohost.started({ update: handover.links.size > 0 }); // (links: the daemons this one took sessions from)
+  compactEvents(); // (a log just adopted, trimmed before a client takes it all)
   ready();
   for (const l of handover.links) l.sock.write(line({ type: 'adopted' }));
   pruneReleases();
@@ -793,16 +794,19 @@ if (IDLE_MS > 0) every('idleExit', Math.max(1000, Math.min(10 * 60e3, IDLE_MS / 
 // A session whose CLI is gone keeps only what draws its sidebar row: its 'created' (turned into a
 // detached row that reads its conversation from the transcript when opened, as after a restart),
 // title changes, its last state and 'closed'. A row superseded by a reattach (same conversation,
-// newer sid) or archived goes entirely. Only deletes, never reorders: a client's `since` stays valid.
+// newer sid) or archived goes entirely. A session an update handed over begins again under its sid ('created', then its
+// conversation read again): what it had before that goes too, or each update would leave one more copy of the whole
+// conversation (the pages empty the row at its 'created'). Only deletes, never reorders: a client's `since` stays valid.
 // Clients that synced earlier keep what they have; client.mjs trims its cache from 'compact'.
 const COMPACT_MS = Number(process.env.IRO_COMPACT_MS) || 60_000;
 // (a conversation, by its engine and the engine's id for it)
 const keyOf = (x) => (x?.engine && x.nativeSessionId ? `${x.engine}:${x.nativeSessionId}` : null);
 function compactEvents() {
-  const info = new Map(); // sid -> { created, cid, archived, state }
+  const info = new Map(); // sid -> { created: its last, cid, archived, state, last: when it was last active }
+  const again = new Set(); // the sids with more than one 'created'
   for (const e of events) {
     const x = info.get(e.sid) || info.set(e.sid, {}).get(e.sid);
-    if (e.kind === 'created') x.created = e;
+    if (e.kind === 'created') { if (x.created) again.add(e.sid); x.created = e; x.last = e.usedAt || x.last; }
     if (e.kind === 'init' || e.kind === 'created') x.cid = keyOf(e) || x.cid;
     if (e.kind === 'archived') x.archived = true;
     if (e.kind === 'state') x.state = e;
@@ -827,10 +831,12 @@ function compactEvents() {
   // `done`; the end is an event of that row, so a later pass gets here again). A command for its sid then finds no
   // such session.
   for (const sid of drop) if (sessions.get(sid)?.state === 'ended') sessions.delete(sid);
-  if (!drop.size && !stub.size) return;
+  if (!drop.size && !stub.size && !again.size) return;
+  // (when it was last active is in what goes: kept with the row, for when it is detached)
+  for (const sid of again) { const x = info.get(sid); if (x.last) x.created.usedAt = x.last; }
   const removed = [], replaced = [];
   const keep = events.filter((e) => {
-    const ok = drop.has(e.sid) ? false
+    const ok = drop.has(e.sid) || (again.has(e.sid) && e.seq < info.get(e.sid).created.seq) ? false
       : !stub.has(e.sid) || e.kind === 'created' || e.kind === 'meta' || e.kind === 'closed' || e === stub.get(e.sid);
     if (!ok) removed.push(e.seq);
     return ok;
@@ -849,7 +855,7 @@ function compactEvents() {
   for (const e of keep) events.push(e); // (not push(...keep): past ~100k arguments that throws, with the log already emptied)
   toSubscribers(line({ type: 'compact', removed, replaced }));
 }
-setInterval(compactEvents, COMPACT_MS);
+every('compact', COMPACT_MS, compactEvents); // (the tests: fire('compact'))
 
 createLocal({
   DIR, liveOwn: () => handover.liveOwn(), quiet: handover.quiet, busy: handover.busy,

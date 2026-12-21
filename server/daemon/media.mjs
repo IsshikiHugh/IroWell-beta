@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { log } from './util.mjs';
+import { every } from '../shared.mjs';
 
 export function createMedia({ DIR, eachEvent, retiring, exiting }) {
   const MEDIA_DIR = path.join(DIR, 'media');
@@ -28,7 +29,8 @@ export function createMedia({ DIR, eachEvent, retiring, exiting }) {
   function pruneMedia() {
     if (retiring() || exiting()) return;
     const used = new Set();
-    for (const e of eachEvent()) if (e.kind === 'user_text') for (const im of e.images || []) if (im.ref) used.add(im.ref);
+    // (a message sent here, or one read again from its conversation)
+    for (const e of eachEvent()) for (const im of (e.kind === 'user_text' ? e : e.kind === 'ev' && e.ev.kind === 'user' ? e.ev : {}).images || []) if (im.ref) used.add(im.ref);
     let names = [];
     try { names = fs.readdirSync(MEDIA_DIR); } catch { return; }
     for (const n of names) {
@@ -36,7 +38,7 @@ export function createMedia({ DIR, eachEvent, retiring, exiting }) {
       try { if (Date.now() - fs.statSync(path.join(MEDIA_DIR, n)).mtimeMs > MEDIA_GRACE) fs.rmSync(path.join(MEDIA_DIR, n), { force: true }); } catch {}
     }
   }
-  setInterval(pruneMedia, 10 * 60e3).unref();
+  every('pruneMedia', 10 * 60e3, pruneMedia).unref();
 
   const handlers = {
     // An image of a sent message, by the ref its event names (base64).

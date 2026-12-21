@@ -1,11 +1,12 @@
 // Rolling updates ("Update server") never interrupt a session. A busy one (a question pending) stays on its
 // daemon, still usable from the page, until it is answered and idle; an idle one moves over at once, keeping
-// its sid and its conversation; what sessions left running goes on. The page sees one daemon and one gapless
-// event log throughout, over several updates in a row. Then Detach from the page: a session that moved, one
+// its sid and its conversation; what sessions left running goes on. The page sees one daemon and one event
+// log with nothing missing or doubled throughout, over several updates in a row. Then Detach from the page: a session that moved, one
 // started on the new daemon, and one after the client restarted under the open page. (The update restarts
 // the daemon from this checkout.)
-import { PORT, log, check, until, startClient, openPage, eventStream, hold, cleanEnv, workDir, seen, endSuite, fire } from '../lib.mjs';
+import { PORT, log, check, until, startClient, openPage, eventStream, hold, cleanEnv, workDir, seen, endSuite, fire, logNow } from '../lib.mjs';
 import { fakeSlack } from '../fakeslack.mjs';
+import { lines } from '../../server/shared.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -79,7 +80,7 @@ async function update(n) {
   cmd({ type: 'deploy' }).then((x) => { r = x; });
   await until(async () => { await cmd({ type: 'testFire', name: 'reconnect' }); return r; }, 30000, `update ${n}: the switch ends`);
   check(r.error == null, `update ${n} goes through${r.error ? ': ' + r.error : ''}`);
-  await until(() => T.resets > resets && T.up && question(C) && results(B).length, 20000, `update ${n}: the page is on the new daemon`);
+  await until(() => T.resets > resets && T.up && question(C) && of(B).some((e) => e.kind === 'ev' && e.ev.type === 'turn.end'), 20000, `update ${n}: the page is on the new daemon`);
 }
 
 // B is forwarded to Slack. An update replays the old daemon's log in the new one: that is the past, and none of B's
@@ -126,6 +127,18 @@ check(!!thread && await until(() => inThread().some((x) => /PELICAN/.test(x)), 1
   `over three updates B stays forwarded, and its thread has its one new turn once: the replayed logs are not news (${JSON.stringify(inThread())})`);
 await cmd({ type: 'forwardStop', cid: cidB });
 
+// ---- each update reads the conversations it hands over again: the log keeps only the last of the copies, and so does
+// the client's (a connection used to take the whole history once for every update there had been) ----
+await fire('compact');
+let whole = [];
+const rowOf = (sid) => whole.filter((e) => e.sid === sid);
+const oneCopy = (sid) => rowOf(sid)[0]?.kind === 'created' && rowOf(sid).filter((e) => e.kind === 'created').length === 1;
+await until(async () => { whole = await logNow(PORT, token); return oneCopy(A) && oneCopy(B); }, 5000);
+check(oneCopy(A) && oneCopy(B), `after three updates the log has one copy of A and of B (${rowOf(A).filter((e) => e.kind === 'created').length}, ${rowOf(B).filter((e) => e.kind === 'created').length})`);
+const saidIn = (sid) => rowOf(sid).filter((e) => e.kind === 'ev' && e.ev.type === 'item' && e.ev.kind === 'text' && e.ev.phase === 'end').map((e) => e.ev.text);
+check(saidIn(B).join('|') === 'ok|PELICAN' && saidIn(A).join('|') === 'Blue|Blue', `… and it is the whole conversation (${saidIn(B).join('|')}; ${saidIn(A).join('|')})`);
+check(rowOf(C).filter((e) => e.kind === 'created').length === 1 && !!question(C), 'C, never handed over, keeps its row and its question');
+
 // The link to C's daemon breaks while that daemon runs on (something else adopts it): the main daemon takes
 // it back, and C neither shows as detached nor gets its conversation twice.
 const created = () => of(C).filter((e) => e.kind === 'created').length;
@@ -153,7 +166,20 @@ const rc = await cmd({ type: 'resume', engine: 'claude', nativeSessionId: cidC, 
 const C2 = rc.data?.sid;
 check(rc.error == null && C2 && C2 !== C && !rc.data.existing, `C reattaches under a new sid (${JSON.stringify(rc.data ?? rc.error)})`);
 await until(() => of(C2).some((e) => e.kind === 'created'), 10000, 'the reattached C is listed');
-check(T.dupes === 0 && T.events.every((e, i) => !i || e.seq === T.events[i - 1].seq + 1), 'one gapless event log throughout');
+// (seqs alone don't say it: an update leaves gaps where the copies went. So: all the daemon has in its log, the page has.)
+const daemonLogNow = () => new Promise((resolve) => {
+  const conn = net.connect(path.join(DIR, 'daemon.sock')), evs = [];
+  conn.setEncoding('utf8');
+  conn.on('data', lines((l) => {
+    const m = JSON.parse(l);
+    if (m.type === 'hello') conn.write(JSON.stringify({ type: 'sync', since: 0 }) + '\n' + JSON.stringify({ type: 'ping', id: 1 }) + '\n');
+    else if (m.type === 'event') evs.push(m);
+    else if (m.type === 'reply' && m.id === 1) { conn.destroy(); resolve(evs); }
+  }));
+});
+const inLog = await daemonLogNow(), has = () => { const got = new Set(T.events.map((e) => e.seq)); return inLog.filter((e) => !got.has(e.seq)); };
+await until(() => !has().length, 5000);
+check(inLog.length > 20 && !has().length && T.dupes === 0 && T.events.every((e, i) => !i || e.seq > T.events[i - 1].seq), `one event log throughout, nothing missing or doubled (${inLog.length} in it, ${has().length} missing, ${T.dupes} doubled)`);
 check(!closed(A) && !closed(B), 'A and B were never detached');
 
 // ---- Detach from the page, in a browser that has stopped the page's own dialogs (every native confirm()

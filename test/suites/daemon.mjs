@@ -1,13 +1,14 @@
 // The daemon by itself (no client, no browser), each case in a state dir of its own, all at once: two started
 // over a dead one's socket; --check-engines and a release whose Claude Code doesn't run; one folder shared by two
-// machines (daemon.host); the idle exit.
+// machines (daemon.host); the idle exit; which images of messages are kept (server/daemon/media.mjs).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { REPO, check, until, wait, cleanEnv, fire, finish } from '../lib.mjs';
-import { CODE_FILES } from '../../server/shared.mjs';
+import { CODE_FILES, fireTimers } from '../../server/shared.mjs';
+import { createMedia } from '../../server/daemon/media.mjs';
 
 const DAEMON = path.join(REPO, 'server', 'daemon.mjs');
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -144,5 +145,20 @@ async function idle() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-await Promise.all([race(), checkCli(), host(), idle()]);
+// ---- images: one the log names stays, in a message sent here or in one read again from its conversation (all that is
+// left of it after an update); one nothing names goes ----
+async function images() {
+  const dir = tmp('iro-media-'), events = [];
+  const media = createMedia({ DIR: dir, eachEvent: () => events, retiring: () => false, exiting: () => false });
+  const [sent, read, none] = ['sent', 'read', 'none'].map((t) => media.save({ data: Buffer.from(t).toString('base64') }).ref);
+  events.push({ kind: 'user_text', images: [{ ref: sent }] }, { kind: 'ev', past: true, ev: { type: 'item', kind: 'user', images: [{ ref: read }] } }, { kind: 'ev', ev: { type: 'turn.end' } });
+  const old = new Date(Date.now() - 3600e3);
+  for (const ref of [sent, read, none]) fs.utimesSync(path.join(dir, 'media', ref), old, old);
+  fireTimers('pruneMedia');
+  const there = fs.readdirSync(path.join(dir, 'media'));
+  check(there.includes(sent) && there.includes(read) && !there.includes(none), 'images: those the log names are kept, sent here or read again');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+await Promise.all([race(), checkCli(), host(), idle(), images()]);
 finish();

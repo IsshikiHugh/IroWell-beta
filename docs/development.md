@@ -69,7 +69,8 @@ Which suites: the comment at the top of each says what it covers, so `grep -l "s
 | the engine contract, the fake engine | engines conformance features |
 | `server/engines/claude` | claude-session claude-feed claude-sidebar conformance |
 | `server/engines/codex` | see [codex.md](codex.md) |
-| updates, releases, connections | update update2 update3 handover sharedhome |
+| updates, releases | update update2 update3 handover sharedhome |
+| connections (`client/connections.mjs`) | connections delivery update |
 | usage, prices | usage usage-engines usagesync prices |
 | Auto Host, forward mode, Slack | autohost, forward, slack |
 | the feed, how replies are drawn | feed render cards layout |

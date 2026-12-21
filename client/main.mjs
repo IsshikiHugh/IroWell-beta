@@ -51,7 +51,8 @@ const port = Number(flag('port', 4777));
 const remoteNode = ((n) => (n.startsWith('~/') ? `~/${shq(n.slice(2))}` : shq(n)))(flag('remote-node', 'node'));
 // The ssh command that runs attach.mjs on the host (exit NOT_INSTALLED when there is none). The part
 // for the login shell is quoted once more: the sh around it reads it first.
-const attachCmd = (args = '') => onHost(`test -f "$IRO_ROOT/attach.mjs" || exit ${NOT_INSTALLED}; exec "$SHELL" -lc ${shq(`cd "$IRO_ROOT" && exec ${remoteNode} attach.mjs${args}`)}`);
+// (`echo`: an empty line as soon as ssh is through, so that a login that hangs is told from an ssh that does: ./connections.mjs)
+const attachCmd = (args = '') => onHost(`echo; test -f "$IRO_ROOT/attach.mjs" || exit ${NOT_INSTALLED}; exec "$SHELL" -lc ${shq(`cd "$IRO_ROOT" && exec ${remoteNode} attach.mjs${args}`)}`);
 if (!Number.isInteger(port) || (argv.includes('--stop') && !host && !local)) {
   console.error('usage: node client.mjs [--host <ssh-host> | --local] [--port 4777] [--remote-node node] [--stop]');
   process.exit(1);
@@ -167,7 +168,7 @@ const server = http.createServer((req, res) => {
 // The page's commands this client answers itself, not a daemon: (cmd, the tab's server) -> the data. Before any server is
 // looked up (the picker's, the Plugins page's), and then those of the tab's server, (it, cmd) -> the data.
 const OWN = new Map(Object.entries({
-  targets: (cmd, tab) => picker.targets(tab), forgetTarget: (cmd, tab) => { picker.forgetTarget(String(cmd.target)); return picker.targets(tab); },
+  targets: (cmd, tab) => picker.targets(tab), forgetTarget: (cmd, tab) => { picker.forgetTarget(String(cmd.target)); conns.forget(String(cmd.target)); return picker.targets(tab); },
   plugins: (cmd, tab) => plugins.listPlugins().filter((p) => showsOn(p.where, tab)), pluginPage: (cmd, tab) => plugins.pluginPage(tab),
   pluginSet: (cmd, tab) => { plugins.setPluginWhere(cmd); return plugins.pluginPage(tab); }, pluginOrder: (cmd, tab) => { plugins.setPluginOrder(cmd); return plugins.pluginPage(tab); },
   siteIcon: plugins.siteIcon, pluginFile: plugins.pluginFile, pluginData: plugins.pluginData,

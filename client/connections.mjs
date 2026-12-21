@@ -10,7 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { lines, parseLine, PROTOCOL, later } from '../server/shared.mjs';
+import { lines, parseLine, PROTOCOL, later, every, clock } from '../server/shared.mjs';
 import { writeAtomic } from './skills.mjs';
 import { SSH_ATTACH, NOT_INSTALLED, ensurePackages } from './run.mjs';
 import { textFrame } from './web.mjs';
@@ -35,7 +35,10 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
   // a local copy of its server's event log so tabs can (re)load instantly and never have to reconcile
   // replayed vs live events themselves. One that no tab has shown for DROP_MS is let go, except the
   // server picked last: a tab opened without ?server= starts on it, and it stays connected with no tab open.
+  // The log of one let go is kept (`left`): a tab back on it shows that at once, and its daemon sends only what is new.
   const conns = new Map(); // target id ('local' | 'ssh:<host>') -> connection
+  const left = new Map();  // target id -> what is kept of a connection let go (KEPT)
+  const KEPT = ['boot', 'cache', 'lastSeq', 'whole', 'home', 'user', 'loginMs'];
   let lastTarget = null;   // the server picked last (or by the flags)
   const DROP_MS = Number(process.env.IRO_DROP_MS) || 120000;
 
@@ -56,7 +59,8 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
     if (!t) return null;
     c = {
       id, ...t,
-      sse: new Set(), cache: [], boot: null, lastSeq: 0,
+      sse: new Set(), cache: [], boot: null, lastSeq: 0, whole: false, // (whole: the log has come to its end once, not cut off on the way)
+      loginMs: 0, // how long ssh took to get in, the last time it did (see heartbeat)
       pipe: null, up: false, lastError: '', retry: 1000, now: false, reconnectTimer: null, dropTimer: null, gone: false,
       stopped: false, // the daemon was told to stop: don't reconnect (that would start a new one) until Start server
       runtimes: {}, // { engine: { name, version, newer } }: an engine that comes with the server's packages, when its update brings a newer one (server/daemon.mjs, checkRuntimes)
@@ -64,7 +68,9 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
       lastHello: null, forwarded: new Set(), // what the page may ask its daemon: the commands its hello lists
       pending: new Map(), // request id -> { done, timer, part }
       packaged: false, // (this machine) its config.json and the packages of server/ are in place: see connect
+      ...left.get(id),
     };
+    left.delete(id);
     conns.set(id, c);
     targets.rememberTarget(id);
     console.log(`connecting to ${c.host || 'this machine'}`);
@@ -75,6 +81,7 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
   function dropConn(c) {
     c.gone = true;
     conns.delete(c.id);
+    if (c.local || targets.picked(c.id)) left.set(c.id, Object.fromEntries(KEPT.map((k) => [k, c[k]]))); // (not one taken off the list)
     clearTimeout(c.reconnectTimer); clearTimeout(c.dropTimer);
     const p = c.pipe;
     c.pipe = null;
@@ -88,7 +95,7 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
   function idleCheck(c) {
     clearTimeout(c.dropTimer);
     if (c.gone || c.sse.size || c.id === lastTarget) return;
-    c.dropTimer = setTimeout(() => (updates.busy(c) ? idleCheck(c) : dropConn(c)), DROP_MS);
+    c.dropTimer = later('drop', DROP_MS, () => (updates.busy(c) ? idleCheck(c) : dropConn(c)));
   }
   // The picker in a tab picked `id` (or the flags did at start): the tab then reopens its stream on it.
   function selectTarget(id) {
@@ -138,8 +145,11 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
   // nor the HELLO_MS of an attempt that hangs (a login or node start held up by a slow NFS home).
   function reconnectNow(c) {
     if (c.up || c.stopped || updates.deploying(c)) return;
-    c.retry = 1000;
     console.log(`reconnecting to ${c.host || 'this machine'} now (asked in the page)`);
+    tryNow(c);
+  }
+  function tryNow(c) {
+    c.retry = 1000;
     if (c.reconnectTimer) { clearTimeout(c.reconnectTimer); c.reconnectTimer = null; connect(c); }
     else if (c.pipe) { c.now = true; c.pipe.drop(); } // (ended connects again, at once)
   }
@@ -177,8 +187,10 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
         c.boot = m.boot;
         c.cache = [];
         c.lastSeq = 0;
-        broadcast(c, { type: 'reset' });
+        c.whole = false;
       }
+      // (one cut off while its log came goes on from there; its pages, which took that for all of it, begin again)
+      if (!c.whole) for (const res of c.sse) { send(res, { type: 'reset' }); sendEvents(res, c); }
       if (older(c)) { setUp(c, true); return; } // (no history, no sessions: the update is prepared, see `stale`)
       c.pipe.write(JSON.stringify({ type: 'sync', since: c.lastSeq, boot: c.boot }) + '\n');
       // How the user reaches this daemon: its sessions are told (skills/remote/prompt.md), and one of them
@@ -187,8 +199,8 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
       // A new daemon's whole history comes after the reset: the pages hear it is up once it is in (the daemon
       // answers in order, so a ping's answer follows the last of it), not before, or they take the history
       // for news as it arrives. (Back on the same daemon only what came meanwhile follows: up at once.)
-      if (!fresh) setUp(c, true);
-      else { const me = c.pipe; request(c, { type: 'ping' }).then(() => { if (c.pipe === me && !c.gone) setUp(c, true); }); }
+      if (c.whole) setUp(c, true);
+      else { const me = c.pipe; request(c, { type: 'ping' }).then(() => { if (c.pipe === me && !c.gone) { c.whole = true; setUp(c, true); } }); }
       // Whose usage it has is asked again (it may be logged in to another account now), soon.
       usage.forgetAccounts(c.id);
       usage.syncUsageSoon();
@@ -261,17 +273,21 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
   // Only once the daemon has said hello: before that ssh may be waiting for a password, a passphrase or a
   // host key, or the login profile may take its time (conda on NFS), and a dead link is ended by ssh itself
   // (ConnectTimeout, ServerAlive*: SSH_BASE, ./run.mjs). A hello that never comes (a login profile waiting for input)
-  // has a limit of its own, HELLO_MS since connecting: then it is dropped with an error, and made again.
+  // has a limit of its own, HELLO_MS since connecting: then it is dropped with an error, and made again. An ssh that
+  // isn't even in (nothing has come of attachCmd's first line) far beyond the time it took before is stuck on a network
+  // that went away under it, and doesn't get that long: ten times as long, SSH_MS at least (a password typed takes a while).
   const PING_MS = Number(process.env.IRO_PING_MS) || 15000;
-  const HELLO_MS = Number(process.env.IRO_HELLO_MS) || 180000;
+  const HELLO_MS = Number(process.env.IRO_HELLO_MS) || 180000, SSH_MS = 30000;
   function heartbeat(c, me) {
-    const t0 = me.heard = Date.now();
-    const beat = setInterval(() => {
+    const t0 = me.since = me.heard = clock();
+    const beat = every('beat', Math.min(PING_MS, 5000), () => { // (the tests: fireTimers('beat'))
       if (c.gone || c.pipe !== me) return clearInterval(beat);
+      if (look()) return; // (back from sleep, the silence is the computer's: see there)
       if (!me.hello) {
-        if (Date.now() - t0 < HELLO_MS) return;
+        const stuck = !c.local && !me.in && c.loginMs, limit = stuck ? Math.min(HELLO_MS, Math.max(SSH_MS, c.loginMs * 10)) : HELLO_MS;
+        if (clock() - t0 < limit) return;
         const where = c.host || 'the local daemon';
-        me.why = `No answer from ${where} in the ${Math.round(HELLO_MS / 1000)}s since connecting${c.local ? '' : ' (a login profile waiting for input?)'}`;
+        me.why = `No answer from ${where} in the ${Math.round(limit / 1000)}s since connecting${c.local || stuck ? '' : ' (a login profile waiting for input?)'}`;
         console.error(`${me.why}: reconnecting`);
         clearInterval(beat);
         return me.drop();
@@ -279,15 +295,36 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
       // (what we sent still going out, and moving, counts as heard: a big message on a slow uplink takes its time,
       // and the ping waits behind it. Stuck there, it is silence as any other.)
       const out = me.out;
-      if (out?.writableLength > 0 && out.bytesWritten !== me.sent) { me.sent = out.bytesWritten; me.heard = Date.now(); }
-      const silent = Date.now() - me.heard;
+      if (out?.writableLength > 0 && out.bytesWritten !== me.sent) { me.sent = out.bytesWritten; me.heard = clock(); }
+      const silent = clock() - me.heard;
       if (silent >= PING_MS * 3) {
         console.error(`no answer from ${c.host || 'the local daemon'} for ${Math.round(silent / 1000)}s: reconnecting`);
         clearInterval(beat);
         me.drop();
-      } else if (silent >= PING_MS) me.write(JSON.stringify({ type: 'ping', id: 0 }) + '\n');
-    }, Math.min(PING_MS, 5000));
+      } else if (silent >= PING_MS) ping(me);
+    });
   }
+  const ping = (me) => me.write(JSON.stringify({ type: 'ping', id: 0 }) + '\n');
+
+  // The computer slept, or is on another network now: every connection is looked at again at once. One that was up may
+  // well have lived through it: it is asked, and dropped only when no answer comes in WAKE_MS. One being made, or waiting
+  // for its next attempt, is tried anew now, not after what is left of its wait.
+  const LOOK_MS = 2000, SLEPT_MS = 15000, WAKE_MS = 5000;
+  // (IPv4 only: a computer changes its temporary IPv6 addresses by itself)
+  const addresses = () => Object.values(os.networkInterfaces()).flat().filter((a) => !a.internal && a.family === 'IPv4').map((a) => a.address).sort().join();
+  let looked = clock(), network = addresses();
+  function look() { // (whether it was so)
+    const now = clock(), slept = now - looked > SLEPT_MS, at = addresses(), moved = at !== network;
+    looked = now; network = at;
+    if (!slept && !(moved && at)) return false;
+    for (const c of [...conns.values()]) {
+      const me = c.pipe;
+      if (me?.hello) { me.heard = now - PING_MS * 3 + WAKE_MS; ping(me); } // (the heartbeat drops it at PING_MS * 3)
+      else if (slept || !c.local) tryNow(c);
+    }
+    return true;
+  }
+  every('look', LOOK_MS, look).unref(); // (the tests: fireTimers('look'), after moveClock)
 
   // One connection to a daemon: an ssh process running attach.mjs on the host, or (local) the daemon's
   // socket itself. Lines go to onLine; when it ends we reconnect with backoff.
@@ -296,7 +333,10 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
     // Output still buffered from a connection that was dropped is not ours any more.
     const onLines = lines((l) => { if (!c.gone && c.pipe === me) onLine(c, l); },
       (n) => { if (n && c.arriving && !c.gone && c.pipe === me) c.pending.get(c.arriving.id)?.part?.(n, c.arriving.size); });
-    const onData = (d) => { if (me) me.heard = Date.now(); onLines(d); };
+    const onData = (d) => {
+      if (me) { me.heard = clock(); if (!me.in) { me.in = true; c.loginMs = me.heard - me.since; } } // (in: ssh is through, or the socket)
+      onLines(d);
+    };
     const ended = (code) => {
       if (c.gone || c.pipe !== me) return;
       if (me?.why) c.lastError = me.why; // (not what ssh printed as it was killed)
@@ -424,6 +464,10 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
   // Our copy of the server's log, to a page after its 'reset': how far each session has been looked at (ahead
   // of the log, as the daemon sends it on sync), the events, then the status that ends the replay.
   function sendLog(res, c) {
+    sendEvents(res, c);
+    send(res, status(c));
+  }
+  function sendEvents(res, c) {
     const ends = {};
     for (const e of c.cache) if (e.kind === 'seen') ends[e.sid] = e.end;
     if (Object.keys(ends).length) send(res, { type: 'seen', ends });
@@ -436,7 +480,6 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
       for (const e of c.cache) { part.push(e.json); if ((size += e.json.length) >= LOG_PART) flush(); }
       flush();
     }
-    send(res, status(c));
   }
   // A page's stream `out` on `c` (its log sent already): it gets what comes, until `onClose` says it has ended.
   function watch(c, out, onClose) {
@@ -448,6 +491,8 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
   const toPages = (obj) => { for (const o of conns.values()) broadcast(o, obj); };
 
   // What the other parts do to a connection besides asking its daemon:
+  // The user took the server off the list: what is kept of it goes too.
+  const forget = (id) => { left.delete(id); };
   // IroWell was just installed on its host (./updates.mjs, deploy): it is connected to at once.
   const connectFresh = (c) => { c.retry = 1000; if (!c.pipe && !c.gone) connect(c); };
   // The fingerprint its daemon says it runs now (asked again: serverCode), in place of its hello's.
@@ -457,6 +502,6 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
     setParts: (p) => ({ updates, ports, peers, usage, settings } = p),
     all: () => [...conns.values()], get: (id) => conns.get(id), lastTarget: () => lastTarget,
     connFor, getConn, selectTarget, idleCheck, request, broadcast, tellStatus, toPages, pagesOpen, sendLog, watch,
-    start, reconnectNow, connectFresh, setCode,
+    start, reconnectNow, connectFresh, setCode, forget,
   };
 }
