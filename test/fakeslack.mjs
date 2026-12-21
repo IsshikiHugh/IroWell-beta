@@ -7,7 +7,7 @@ const { WebSocketServer } = createRequire(import.meta.url)('../server/node_modul
 
 export async function fakeSlack() {
   const calls = [], acks = new Set(), socks = [], uploads = new Map(); // file id -> the bytes sent to its address
-  let ts = 1000, fileNo = 0, down = false;
+  let ts = 1000, fileNo = 0, down = false, refused = 0;
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (d) => chunks.push(d));
@@ -19,7 +19,7 @@ export async function fakeSlack() {
         return res.end('OK');
       }
       // (Slack out of reach: every call fails, as a server error)
-      if (down) { res.writeHead(503); return res.end('down'); }
+      if (down) { refused++; res.writeHead(503); return res.end('down'); }
       const body = Buffer.concat(chunks).toString('utf8');
       const method = req.url.replace(/^\/api\//, '');
       let json = {};
@@ -75,6 +75,7 @@ export async function fakeSlack() {
     drop() { for (const s of live()) s.close(); },
     // Every Web API call fails (HTTP 503) until outage(false).
     outage(on) { down = !!on; },
+    refused: () => refused, // (the calls that failed so)
     close() { for (const s of socks) s.terminate(); wss.close(); server.close(); },
   };
 }

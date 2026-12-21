@@ -1,7 +1,7 @@
 // What a Codex session leaves running on its own (nohup … &), told by the CODEX_THREAD_ID it carries: in its Tasks tab
 // (a subagent's too), reported to Codex when it ends, stopped with the session, and under the ghost by the server's
 // name when it got away. No model calls.
-import { addFolder, check, cleanEnv, codexFixture, eventStream, finish, hold, isGuess, outDir, PORT, reloadPage, startSuite, until, wait, workDir } from '../lib.mjs';
+import { addFolder, check, cleanEnv, codexFixture, eventStream, finish, fire, hold, isGuess, outDir, PORT, reloadPage, startSuite, until, workDir } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -48,15 +48,19 @@ try {
   check(!(await ghost(thread)), 'a live session\'s are not under the ghost');
 
   // Stopped from there: Codex is not told.
+  const daemonLog = () => { try { return fs.readFileSync(path.join(process.env.IRO_DIR, 'daemon.log'), 'utf8'); } catch { return ''; } };
   await hold(page, '#runlist .run-item:has-text("other.cjs") .run-stop');
   check(await until(() => !runs(other), 5000, 'the job stops').catch(() => false), 'Stop (held) stops one');
-  await wait(2500); // (a report would go 1.5 s after the scan that misses it)
-  check(!notes(sid).length, 'and Codex is not told of one stopped from here');
+  // (the scan that misses it, now; a report would then wait its moment, 1.5 s: none waits)
+  await until(() => { void fire('procScan'); return /proc:\d+@\d+ ended \(stopped on purpose: not reported\)/.test(daemonLog()); }, 5000, 'the daemon saw it end');
+  const pending = await fire('report');
+  check(!notes(sid).length && pending === 0, `and Codex is not told of one stopped from here (${pending} reports waiting)`);
 
   // It ends by itself: Codex refuses the turn that tells it, then is told after the next one.
   fs.writeFileSync(path.join(state, 'refuse-turns'), '');
   train.end();
-  await until(() => stream.of(sid).some((e) => e.kind === 'error' && /not told that a background job has ended/.test(e.text)), 8000, 'the refused report');
+  // (its end seen at the next scan, and told a moment later: both now)
+  await until(() => { void fire('procScan'); void fire('report'); return stream.of(sid).some((e) => e.kind === 'error' && /not told that a background job has ended/.test(e.text)); }, 8000, 'the refused report');
   fs.rmSync(path.join(state, 'refuse-turns'));
   check(stream.state(sid) === 'idle' && await page.locator('#feed .trig').count() === 0, 'a report Codex refuses leaves no turn behind');
   const n = turns(sid);

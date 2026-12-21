@@ -1,10 +1,10 @@
 // What a Codex session shows and takes when something goes wrong under it: a disk that takes no write (a full
 // quota), a turn Codex refuses, one it never answers for, its runtime stopping. No model calls.
-import { addFolder, check, codexFixture, eventStream, finish, PORT, startSuite, until, workDir } from '../lib.mjs';
+import { addFolder, check, codexFixture, eventStream, finish, fire, PORT, startSuite, until, workDir } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const { work, state, wire, dispatched } = codexFixture(workDir('codex-trouble'), { IRO_CODEX_ANSWER_MS: '3000' });
+const { work, state, wire, dispatched } = codexFixture(workDir('codex-trouble'));
 const { client, must, token, browser, page, pageErrors } = await startSuite(PORT);
 const stream = eventStream(PORT, token);
 const ask = (type, args = {}) => must({ type, engine: 'codex', ...args });
@@ -48,7 +48,10 @@ try {
   check(turns(sid) === 6 && dispatched('refused') === 2 && dispatched('after the refusal') === 1, 'the next message sends the kept one, then itself');
 
   // No answer: whether the turn runs is not known, so the row shows as detached; a reattach finds the turn.
-  await ask('send', { sid, text: 'no answer' }).catch(() => {});
+  const sent = ask('send', { sid, text: 'no answer' }).catch(() => {});
+  // (Codex is given up on once it has had its time, 25 s: now)
+  await until(async () => (await fire('codex turn/start')) > 0, 5000, 'the turn asked for');
+  await sent;
   await until(() => stream.state(sid) === 'ended', 8000, 'the session ends');
   await page.getByRole('button', { name: 'Reattach' }).first().waitFor();
   check(await page.locator('#closeSess').textContent() === 'Reattach', 'with no answer from Codex the session shows as detached');

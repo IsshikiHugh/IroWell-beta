@@ -1,15 +1,18 @@
-// Around a turn: the event log's trim; /clear and /detach waiting in the queue; the moment (1 s) a message is held
-// before the engine gets it, and what Stop, a rewind, Detach and Ctrl+C do in it; where a dialog opens, and press and
-// hold; a new session and a branch shown before the server answers; streamed text typed out; text with no marker;
-// request cards. On the fake engine (turns.engine.mjs: the codeword it was told, if it was).
+// Around a turn: the event log's trim; /clear and /detach waiting in the queue; the moment (5 s) a message is held
+// before the engine gets it (over here when the suite fires it: fire('hold')), and what Stop, a rewind, Detach and
+// Ctrl+C do in it; where a dialog opens, and press and hold; a new session and a branch shown before the server
+// answers; streamed text typed out; text with no marker; request cards. On the fake engine (turns.engine.mjs: the
+// codeword it was told, if it was).
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, check, until, wait, startSuite, addFolder, eventStream, workDir, logNow, routeCmd, endSuite, onFakes, send } from '../lib.mjs';
+import { PORT, check, until, fire, startSuite, addFolder, eventStream, workDir, logNow, routeCmd, endSuite, onFakes, send } from '../lib.mjs';
 import { stageFeed, sidePage, blankSession, openSession } from './_qc.mjs';
 
 onFakes();
 
 delete process.env.IRO_HOLD_MS; // the held moment as the daemon has it (5 s): the other suites send at once (test/lib.mjs)
+// A message held goes now: the suite need not sit out the moment where it is not what is tested (server/core hold).
+const go = () => fire('hold');
 process.env.IRO_COMPACT_MS = '500'; // the event log is trimmed every half second (else every minute)
 const WORK = workDir('turns-work');
 const FOLDER = `.folder[data-dir="${WORK}"]`;
@@ -40,6 +43,7 @@ const engineGot = (sid) => {
   const kept = (await rpc({ type: 'new', cwd: WORK, blank: true })).data.sid;
   const gone = (await rpc({ type: 'new', cwd: WORK, blank: true })).data.sid;
   await rpc({ type: 'send', sid: kept, text: 'hello' });
+  await go();
   await until(() => results(kept).length === 1, 15000, 'the answer to hello');
   const before = (await logOf(kept)).length;
   await rpc({ type: 'close', sid: kept });
@@ -61,6 +65,7 @@ const engineGot = (sid) => {
   await rpc({ type: 'queue', sid: A, op: 'add', text: '/detach' });
   check(await until(() => of(A).some((e) => e.kind === 'queue' && e.items.length === 1 && e.items[0].text === '/detach'), 5000) && !has(A, 'closed'),
     'a /detach sent during a turn is listed in the queue, and the session runs on');
+  await go();
   await until(() => has(A, 'closed'), 15000, 'the queued /detach');
   check(at(A, isResult) > 0 && at(A, (e) => e.kind === 'closed') > at(A, isResult), 'it detaches the session once the turn is over');
 
@@ -83,12 +88,14 @@ const engineGot = (sid) => {
   check(await active() === 'queue-clear' && await page.$eval('#input', (e) => e.value) === 'half typed' && await page.locator(`.sess[data-sid="${B}"]`).count() === 0,
     `the page that had it open shows the fresh session, with what was typed (${await active()}, ${JSON.stringify(await page.$eval('#input', (e) => e.value))})`);
   await page.fill('#input', '');
+  await go();
   await until(() => results(next.sid).length === 1, 15000, 'the fresh session\'s answer');
 
   // /clear with nothing behind it: a draft in the folder, as an unqueued /clear gives
   const C = await blankSession(rpc, WORK, 'queue-clear2', page);
   await rpc({ type: 'send', sid: C, text: 'a turn' });
   await rpc({ type: 'queue', sid: C, op: 'add', text: '/clear' });
+  await go();
   await until(() => has(C, 'archived'), 15000, 'the second queued /clear');
   await page.waitForFunction(() => document.querySelector('.draft-intro') && ![...document.querySelectorAll('.sess-title')].some((t) => t.textContent.includes('queue-clear2')), null, { timeout: 5000 }).catch(() => {});
   check(await page.locator('.draft-intro').count() === 1 && await page.locator('#title').textContent() === 'queue-clear2'
@@ -117,12 +124,13 @@ const engineGot = (sid) => {
     'the pages are told it is gone, and the session is idle again');
   check(!(await logOf(A)).some((e) => e.kind === 'user_text'), 'the log no longer has it');
 
-  // not stopped: it goes after the moment, and the engine answers it (and never heard the one taken back)
+  // not stopped: it goes once the moment is over (here when fired), and the engine answers it (and never heard the one taken back)
   await rpc({ type: 'send', sid: A, text: 'What is the codeword?' });
+  const early = !results(A).length && !engineGot(A).includes('What is the codeword?');
+  const firedAt = Date.now(), held = await go();
   await until(() => results(A).length === 1, 15000, 'the answer to the codeword question');
-  const sent = texts(A).at(-1);
-  check(results(A).length === 1 && results(A)[0].ts - sent.ts >= 4950 && of(A).filter((e) => e.kind === 'unsent').length === 1,
-    `a message not stopped goes to the engine a moment later (answered ${results(A)[0]?.ts - sent.ts} ms after it was sent)`);
+  check(early && held === 1 && results(A).length === 1 && results(A)[0].ts >= firedAt && of(A).filter((e) => e.kind === 'unsent').length === 1,
+    `a message not stopped is held until the moment is over, then goes to the engine (${held} held; answered ${results(A)[0]?.ts - firedAt} ms after the moment ended)`);
   check(T.lastText(A) === 'I don\'t know the codeword.', `the message taken back never reached the engine (${T.lastText(A)})`);
 
   // a second message in the moment: the first goes at once, the second waits its turn in the queue
@@ -245,9 +253,10 @@ const engineGot = (sid) => {
     document.body.append(b);
   });
   const n = () => page.evaluate(() => [window.__held, window.__clicked]);
+  // (no hold under way: the half second's timer is what runs it, and it goes with the hold)
+  const underWay = () => page.evaluate(async () => (await import('/ui/hold.js')).holding());
   await page.click('#holdTest');
-  await wait(700); // (past the half second a hold takes)
-  check((await n())[0] === 0, 'a plain click on a held control does nothing');
+  check((await n())[0] === 0 && !(await underWay()), 'a plain click on a held control does nothing');
   await page.hover('#holdTest');
   await page.mouse.down();
   // (the fill read at its middle, its transition paused there: read by the clock, a slow machine reads it
@@ -269,20 +278,21 @@ const engineGot = (sid) => {
   await page.mouse.down();
   await page.locator('#holdTest.holding').waitFor({ timeout: 5000 }).catch(() => {}); // (and off at once: a fixed wait can outlast the half second)
   await page.mouse.move(600, 600);
-  await wait(600);
+  const left = !(await underWay());
   await page.mouse.up();
-  check((await n())[0] === 1, 'sliding off before the half second is up drops it');
+  check((await n())[0] === 1 && left, 'sliding off before the half second is up drops it');
   await page.evaluate(() => document.getElementById('holdTest').remove());
 }
 
-// ---- a new session and a branch show at once, before a slow server answers (here 1 s) ----
+// ---- a new session and a branch show at once, before a slow server answers (here once the suite has looked: answer()) ----
 {
   // `as`: what the server is sent instead
-  const slow = (type, refuse, as) => routeCmd(page, type, async (route, body) => {
-    await wait(1000);
+  let answer;
+  const slow = (type, refuse, as) => { const answered = new Promise((r) => { answer = r; }); return routeCmd(page, type, async (route, body) => {
+    await answered;
     if (refuse) route.fulfill({ contentType: 'application/json', body: JSON.stringify({ error: 'refused for the test' }) });
     else route.continue(as ? { postData: JSON.stringify({ ...body, ...as }) } : undefined);
-  });
+  }); };
   const look = () => page.evaluate(() => ({
     q: document.querySelector('#feed .turn-q-text')?.textContent, note: document.querySelector('#feed .pending-note')?.textContent,
     intro: !!document.querySelector('.draft-intro'), input: document.getElementById('input').value,
@@ -300,6 +310,7 @@ const engineGot = (sid) => {
   await send(page, 'shown at once');
   await pending();
   const early = await look();
+  answer();
   check(early.q === 'shown at once' && /starting/.test(early.note || '') && early.input === '' && early.row === 'shown at once' && early.dot === 'dot st-busy',
     `a new session shows at once: its message, its row, an empty input (${JSON.stringify(early)})`);
   await settled();
@@ -311,6 +322,7 @@ const engineGot = (sid) => {
   await send(page, 'shown then real');
   await pending();
   const ok = await look();
+  answer();
   check(ok.row === 'shown then real' && ok.q === 'shown then real' && /starting/.test(ok.note || ''), `again, shown at once (${JSON.stringify(ok)})`);
   await settled();
   // (the row is redrawn on the next frame)
@@ -321,6 +333,7 @@ const engineGot = (sid) => {
     && await page.locator('.sess-title', { hasText: 'shown then real' }).count() === 0,
   `then the server's session takes its place: one row, open (${JSON.stringify(real)})`);
   await unroute();
+  await go();
 
   // (typed during a turn it would wait in the queue: the turn is over first. Its result line, not only a dot that isn't
   // green: right after the session takes the stand-in's place its turn may not have begun yet)
@@ -330,6 +343,7 @@ const engineGot = (sid) => {
   await page.click('#send');
   await pending();
   const br = await look();
+  answer();
   check(br.row === 'the server\'s one (branch)' && br.branched && /starting the branch/.test(br.note || ''), `a branch shows at once, with the conversation copied (${JSON.stringify(br)})`);
   await settled();
   const brBack = await look();

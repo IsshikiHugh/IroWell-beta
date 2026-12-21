@@ -3,7 +3,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import { readJson, writeFileAtomic, readRange } from "../shared.mjs";
+import { readJson, writeFileAtomic, readRange, later, every } from "../shared.mjs";
 import os from "node:os";
 
 export function createUnits(context) {
@@ -187,7 +187,7 @@ export function createUnits(context) {
       if (context.processes.lastScan) sendLeftBehind(context.processes.lastScan);
     } finally { unitScanning = false; }
   }
-  setInterval(unitScan, context.processes.SCAN_MS);
+  every('unitScan', context.processes.SCAN_MS, unitScan); // (the tests: fire('unitScan'))
   // Units bound to sessions that run nowhere here: cid -> [jobs], for Left running. (Not those of the conversation that
   // started this daemon: none of ours, startedUs.)
   function unitsLeft() {
@@ -199,7 +199,7 @@ export function createUnits(context) {
     }
     return by;
   }
-  const stopUnit = async (unit) => { await runSd('systemctl', ['--user', 'stop', '--no-block', '--', unit]); setTimeout(unitScan, 1500); };
+  const stopUnit = async (unit) => { await runSd('systemctl', ['--user', 'stop', '--no-block', '--', unit]); later('unitScan', 1500, unitScan); };
   // The session was detached or archived: the units it started stop too (systemctl stop: SIGTERM, then SIGKILL past
   // the unit's stop timeout). The engine is not told: its session is gone.
   function stopUnitsOf(cid) {

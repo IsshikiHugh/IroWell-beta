@@ -8,15 +8,15 @@
 // Triggers: turns you didn't send have a bubble at the head saying what started each (a background task, another
 // session's message, a schedule firing); a subagent's report read mid-turn sits inside that turn; the same heads come
 // back when the conversation is read again from the engine.
-import { PORT, onFakes, startSuite, startSession, check, until, expectSoon, waitResults, turn, eventStream, hold, wait, workDir, reloadPage, killDaemon, daemonPids, endSuite, send } from '../lib.mjs';
+import { PORT, onFakes, startSuite, startSession, check, until, expectSoon, waitResults, turn, eventStream, hold, fire, reconnectNow, workDir, reloadPage, killDaemon, daemonPids, endSuite, send } from '../lib.mjs';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 onFakes();
 
-// (the daemon scans for processes and units every 500 ms, not 10 s; a unit counts as a Bash call's for 1.5 s after
-// the call, not 5 s: past the second it may show as started, a Mac's uptime being whole seconds)
+// (the daemon scans for processes and units every 500 ms, not 10 s, and as the suite fires its scans; a unit counts as a
+// Bash call's for 1.5 s after the call, not 5 s: past the second it may show as started, a Mac's uptime being whole seconds)
 const BIND_MS = 1500;
 Object.assign(process.env, { IRO_SCAN_MS: '500', IRO_UNIT_BIND_MS: String(BIND_MS) });
 // (the daemon asks systemctl and journalctl on its PATH; the session's commands name the fake systemd-run by its path)
@@ -52,7 +52,7 @@ const U1 = `iro-e2e-${tag}`, U2 = `iro-e2e2-${tag}`, BF1 = `iro-bf-a-${tag}`, BF
 await startSession(page, W, `Start the units: ${JSON.stringify({ sr: SR, u1: U1, u2: U2 })}`);
 await waitResults(page, 1, { timeout: 20000, what: 'the session launched the units and the job' });
 const sid = (await cmd({ type: 'overview' })).data[0]?.sid;
-const procs = async () => { await cmd({ type: 'overview' }); return (await cmd({ type: 'activity', sid })).data?.procs || []; }; // (overview: a scan now)
+const procs = async (of = sid) => { await fire('unitScan'); await cmd({ type: 'overview' }); return (await cmd({ type: 'activity', sid: of })).data?.procs || []; }; // (overview: a scan now; the units' by the next look)
 const has = async (unit) => (await procs()).some((p) => p.unit === `${unit}.service`);
 const job = async () => (await procs()).find((p) => !p.unit && /job\.js/.test(p.cmd));
 check(await until(async () => (await has(U1)) && (await has(U2)) && !!(await job()), 10000), `the units and the job are the session's background processes (${JSON.stringify(await procs())})`);
@@ -61,7 +61,11 @@ const row = (name) => page.locator('#runlist .run-item').filter({ hasText: name 
 check(await until(async () => (await row(U1).count()) === 1, 5000), 'the Tasks tab lists a unit by its name');
 
 // 2. both units end together: one turn, headed by a bubble for each (exit code, what it printed)
+const daemonLog = () => { try { return fs.readFileSync(path.join(process.env.IRO_DIR, 'daemon.log'), 'utf8'); } catch { return ''; } };
 touch('go-units');
+// (the report goes a moment after the scan that saw them end, with all that ended in it: here once both are in it)
+await until(() => { void fire('unitScan'); return [U1, U2].every((u) => new RegExp(`unit:\\w+ ended: Background command "${u}"`).test(daemonLog())); }, 10000, 'the daemon saw both units end');
+await fire('report');
 await waitResults(page, 2, { timeout: 15000, what: 'the units ended and the engine answered the report' });
 const heads = turns.last().locator('.trig-head .trig');
 const texts = await heads.locator('.trig-btn').allTextContents();
@@ -93,12 +97,13 @@ check(/^Background tasknode job\.js/.test(t2) && /ended$/.test(t2), `a bubble sa
 
 // 5. stopped from the Tasks tab: it stops, and the engine is told nothing
 const m = await results(), k = await turns.count();
-const daemonLog = () => { try { return fs.readFileSync(path.join(process.env.IRO_DIR, 'daemon.log'), 'utf8'); } catch { return ''; } };
+await fire('report'); // (the job's moment above may still be running: its report went once the turn was over)
 await hold(page, `#runlist .run-item:has-text("${BF1}") .run-stop`);
 check(await until(async () => !(await has(BF1)), 5000), 'Stop (held) stops the unit');
-await until(() => /unit:\w+ ended \(stopped on purpose: not reported\)/.test(daemonLog()), 5000, 'the daemon saw the unit end');
-await wait(1600); // (a report would go 1.5 s after the end)
-check(await results() === m && await turns.count() === k, 'no turn for a unit stopped from here');
+await until(() => { void fire('unitScan'); return /unit:\w+ ended \(stopped on purpose: not reported\)/.test(daemonLog()); }, 5000, 'the daemon saw the unit end');
+// (a report would wait its moment, 1.5 s: none waits)
+const pending = await fire('report');
+check(pending === 0 && await results() === m && await turns.count() === k, `no turn for a unit stopped from here (${pending} reports waiting)`);
 
 // 6. the session detached: its unit stops with it; one of a session that ended by itself shows in Left running and
 // stops there (one started after a detach, by hand, is bound by the transcript: claude-session.mjs)
@@ -110,6 +115,10 @@ check(fakeEnd(BF2) === null, 'its unit runs before the detach');
 await cmd({ type: 'close', sid });
 check(await until(() => fakeEnd(BF2) === 'stopped 15', 5000), `detaching the session stops its unit (${fakeEnd(BF2)})`);
 await startSession(page, L, `Start a unit, then crash: ${JSON.stringify({ sr: SR, unit: LEFT })}`);
+// (it ends by itself once its unit is bound to it)
+const crashing = () => T.events.filter((e) => e.kind === 'created' && e.cwd === L).pop()?.sid;
+await until(async () => crashing() && (await procs(crashing())).some((p) => p.unit === `${LEFT}.service`), 10000, 'its unit bound to it');
+await until(async () => (await fire('crash')) > 0, 10000, 'its crash let go'); // (bound while its command still ran, it may not wait there yet)
 await until(() => T.events.some((e) => e.kind === 'state' && e.state === 'ended' && T.claudeId(e.sid) && e.sid !== sid), 15000, 'the session ended by itself');
 const cid = T.events.filter((e) => e.kind === 'state' && e.state === 'ended').map((e) => T.claudeId(e.sid)).filter(Boolean).pop();
 const lr = async () => ((await cmd({ type: 'leftRunning' })).data || []).find((g) => g.cid === cid)?.procs || [];
@@ -170,6 +179,7 @@ check(/^Wakeup/.test(wakeText) && /TICK-9/.test(wakeText), `a turn headed by the
 // 5. Read back (a daemon restart: the conversation is read again from what the engine kept).
 killDaemon();
 await until(() => !daemonPids().length, 5000, 'the daemon stopped');
+await reconnectNow(PORT);
 await reloadPage(page);
 await page.click(`.folder[data-dir="${A}"] .sess`);
 const heads2 = async () => Object.fromEntries(await Promise.all(['task', 'session', 'wakeup'].map(async (src) => [src, await bubble(src).count()])));

@@ -6,8 +6,8 @@ const write = (file, text) => ({ tool: 'command', command: `printf %s '${text}' 
 export default [
   { match: /^Ask me which color I prefer/, steps: () => [
     { question: [{ id: 'color', title: 'Color', text: 'Which color do you prefer?', own: true, options: [{ id: 'Red', label: 'Red', description: 'Warm' }, { id: 'Blue', label: 'Blue', description: 'Cool' }] }],
-      // (nothing waits on the user for a moment: the page's bell goes before the edit asks)
-      then: (a) => { const color = a.answers?.color?.[0] || ''; return [{ wait: 2000 }, { ...asks, files: [{ path: 'color.txt', how: 'add', added: 1, removed: 0 }] }, write('color.txt', color), { text: 'ok' }]; } },
+      // (nothing waits on the user until the suite has seen the page's bell go: fire('asked'); then the edit asks)
+      then: (a) => { const color = a.answers?.color?.[0] || ''; return [{ wait: 60000, gate: 'asked' }, { ...asks, files: [{ path: 'color.txt', how: 'add', added: 1, removed: 0 }] }, write('color.txt', color), { text: 'ok' }]; } },
   ] },
   // (an MCP server's form, as an engine passes it on: the answers come back by field)
   { match: /^Fill in the tracker's form/, steps: () => [

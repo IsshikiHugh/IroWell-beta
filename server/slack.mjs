@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import WebSocket from 'ws';
+import { later } from './shared.mjs';
 
 export const SLACK_MANIFEST = `display_information:
   name: IroWell
@@ -112,7 +113,7 @@ export function createSlack({ appToken, botToken, log, onMessage, onAction, onSt
   function again() {
     if (stopped) return;
     clearTimeout(timer);
-    timer = setTimeout(connect, Math.min(60_000, 1000 * 2 ** tries++));
+    timer = later('slackReconnect', Math.min(60_000, 1000 * 2 ** tries++), connect); // (the tests: fire('slackReconnect'))
     timer.unref?.();
   }
   // A file from this host into `channel` (in the thread `thread_ts`), with `comment` above it: Slack's three steps

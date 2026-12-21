@@ -315,7 +315,7 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
       const wait = c.now ? 0 : c.retry; // (Reconnect now: at once)
       c.now = false;
       console.error(`transport to ${c.host || 'this machine'} exited (${code}); reconnecting in ${wait / 1000}s`);
-      c.reconnectTimer = later('reconnect', wait, () => { c.reconnectTimer = null; if (!c.gone) connect(c); });
+      c.reconnectTimer = later('reconnect', wait, () => { c.reconnectTimer = null; if (!c.gone) connect(c); }); // (the tests: fireClient(port, 'reconnect'))
       c.retry = Math.min(c.retry * 2, 15000);
     };
     if (c.local) {

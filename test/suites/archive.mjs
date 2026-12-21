@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { PORT, check, until, wait, startSuite, addFolder, killDaemon, openFolderHistory, hold, workDir, reloadPage, endSuite, onFakes } from '../lib.mjs';
+import { PORT, check, until, reconnectNow, startSuite, addFolder, killDaemon, openFolderHistory, hold, workDir, reloadPage, endSuite, onFakes } from '../lib.mjs';
 
 onFakes();
 const DIR = workDir('work-archive');
@@ -48,6 +48,8 @@ async function bindings() {
   }
   return out;
 }
+// (the rows from all the page heard before it was up, as the next frames draw them)
+const drawn = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 const before = await bindings();
 check(before.length === 3 && new Set(before).size === 3, `three rows, each with its own conversation (${before})`);
 
@@ -58,7 +60,9 @@ async function archive(word, { open = false } = {}) {
   check(open === (await rows().nth(i).evaluate((r) => r.classList.contains('active'))), `${word}'s row is ${open ? '' : 'not '}the open one`);
   await rows().nth(i).click({ button: 'right' });
   await hold(page, page.locator('.ctx-item', { hasText: 'Archive' }));
-  await until(async () => !(await bindings()).includes(word), 10000, `${word} leaves the sidebar`);
+  // (its row gone first: a row taken away while bindings() goes through them would leave it clicking at nothing)
+  await until(async () => await rows().count() === order.length - 1, 10000, `${word}'s row goes`);
+  check(!(await bindings()).includes(word), `${word} leaves the sidebar`);
 }
 
 // Archive one that is not open, then the open one.
@@ -72,7 +76,7 @@ check(JSON.stringify(now) === JSON.stringify(left), `after archiving ${other} an
 // A reload replays the event log: the archived rows must stay gone, the rest keep their conversations.
 await reloadPage(page);
 await rows().first().waitFor({ timeout: 10000 });
-await wait(300);
+await drawn();
 now = await bindings();
 check(JSON.stringify(now) === JSON.stringify(left), `after a reload: ${now}`);
 
@@ -80,9 +84,10 @@ check(JSON.stringify(now) === JSON.stringify(left), `after a reload: ${now}`);
 // detached row whose transcript is read once the connection is up (the replay comes first).
 killDaemon();
 await page.waitForFunction(() => !document.querySelector('#conn .dot.up'), null, { timeout: 10000 }).catch(() => {});
+await reconnectNow(PORT);
 await reloadPage(page);
 await rows().first().waitFor({ timeout: 10000 });
-await wait(300);
+await drawn();
 now = await bindings();
 check(JSON.stringify([...now].sort()) === JSON.stringify([...left].sort()), `after a daemon restart: ${now}`);
 
@@ -93,7 +98,7 @@ await page.locator('.detached-note button', { hasText: 'Reattach' }).click(); //
 await until(async () => (await bindings()).includes('BRAVO'), 15000, 'BRAVO reopened');
 await reloadPage(page);
 await rows().first().waitFor({ timeout: 10000 });
-await wait(300);
+await drawn();
 now = await bindings();
 check(now.includes('BRAVO') && !now.includes(other) && new Set(now).size === now.length, `reopened from Past sessions, and still there after a reload: ${now}`);
 

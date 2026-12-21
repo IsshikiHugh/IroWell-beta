@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { lines } from '../../shared.mjs';
+import { lines, later } from '../../shared.mjs';
 
 export const CODEX_RUNTIME = JSON.parse(fs.readFileSync(new URL('./runtime.json', import.meta.url), 'utf8'));
 const run = (cmd, args, options = {}) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 120000, maxBuffer: 2 << 20, ...options }, (e, out, err) => e ? reject(new Error(String(err || e.message).trim())) : resolve(out.trim())));
@@ -113,10 +113,11 @@ export class CodexRpc extends EventEmitter {
     if (!this.proc || this.proc.stdin.destroyed) throw new Error('Codex runtime is not connected');
     this.proc.stdin.write(JSON.stringify(message) + '\n');
   }
-  request(method, params = {}, timeout = Number(process.env.IRO_CODEX_ANSWER_MS) || 25000) { // (tests wait less)
+  request(method, params = {}, timeout = 25000) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`Codex ${method} did not answer; its result may be unknown`)); }, timeout);
+      // (the tests: fire('codex turn/start'))
+      const timer = later(`codex ${method}`, timeout, () => { this.pending.delete(id); reject(new Error(`Codex ${method} did not answer; its result may be unknown`)); });
       this.pending.set(id, { resolve, reject, timer, method });
       try { this.write({ id, method, params }); } catch (e) { clearTimeout(timer); this.pending.delete(id); reject(e); }
     });

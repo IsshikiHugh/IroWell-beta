@@ -2,7 +2,7 @@
 // switched from the header; / completion; an image sent and looked at; Auto needs no approval for an edit; rename in
 // place; Esc does not interrupt; after a daemon restart a detached session is renamed, reopened from History under
 // that name, and goes on with its earlier conversation. What reaches Claude of an image and of a rename: claude-session.mjs.
-import { PORT, onFakes, startSuite, startSession, openFolderHistory, killDaemon, workDir, eventStream, check, expectSoon, until, seen, turn, endSuite, MODE, send } from '../lib.mjs';
+import { PORT, onFakes, reconnectNow, startSuite, startSession, openFolderHistory, killDaemon, workDir, eventStream, check, expectSoon, until, seen, turn, endSuite, MODE, send } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -27,7 +27,8 @@ await until(() => meta('mode', 'auto'), 10000);
 await page.click('#modelBtn');
 await page.locator('.model-pop .mp-list .dd-item', { hasText: 'Small' }).first().click();
 await page.keyboard.press('Enter');
-check(await until(() => meta('model', 'small'), 10000) && /Small/.test(await page.locator('#modelBtn .mb-name').innerText()), 'the model switches to Small');
+// (the page draws the button once it has the event too: the suite's own copy of the stream can be ahead of it)
+check(await until(async () => meta('model', 'small') && /Small/.test(await page.locator('#modelBtn .mb-name').innerText()), 10000), 'the model switches to Small');
 
 // ---- / completion ----
 await page.fill('#input', '');
@@ -106,6 +107,7 @@ await until(() => page.locator('.meta.result', { hasText: 'stopped' }).count(), 
 // ---- after a daemon restart: rename while detached, reopen from History, go on ----
 killDaemon();
 await page.waitForFunction(() => /reconnecting/.test(document.getElementById('conn').textContent), null, { timeout: 10000 }).catch(() => {});
+await reconnectNow(PORT);
 await page.locator('#conn .dot.up').waitFor({ timeout: 20000 });
 await page.locator('.sess.detached', { hasText: 'Calc session' }).first().click({ timeout: 10000 });
 await page.waitForFunction(() => document.getElementById('title').textContent === 'Calc session', null, { timeout: 10000 });

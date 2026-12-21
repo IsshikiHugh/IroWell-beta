@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { log, nativeOf } from './util.mjs';
+import { every } from '../shared.mjs';
 
 export function createLocal({ DIR, liveOwn, quiet, busy, btwBusy, forwarded, close, retiring }) {
   const CONFIG_FILE = path.join(DIR, 'config.json');
@@ -32,7 +33,7 @@ export function createLocal({ DIR, liveOwn, quiet, busy, btwBusy, forwarded, clo
     }
     return { detachIdleMinutes: 0, keepAwake: false, ...own };
   }
-  setInterval(() => {
+  every('idleCheck', 10e3, () => { // (the tests: fire('idleCheck'))
     const min = Number(config().detachIdleMinutes) || 0;
     if (min <= 0 || retiring()) return;
     for (const s of liveOwn()) {
@@ -42,7 +43,7 @@ export function createLocal({ DIR, liveOwn, quiet, busy, btwBusy, forwarded, clo
       log(`[${s.id}] quiet for ${min} min: detached`);
       Promise.resolve(close(null, { sid: s.id })).catch((e) => log(`[${s.id}] idle detach failed`, e));
     }
-  }, Number(process.env.IRO_IDLE_CHECK_MS) || 10e3); // (tests look more often)
+  });
   let awake = null; // the caffeinate process while one is wanted
   setInterval(() => {
     const want = process.platform === 'darwin' && !!config().keepAwake && (liveOwn().some(busy) || btwBusy());

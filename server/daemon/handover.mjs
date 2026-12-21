@@ -31,12 +31,12 @@ export function createHandover(context) {
   // Its engine is doing something: a turn, a question, a message held or queued, a report to send, a background task.
   const working = (s) => !!s.hold || s.state === 'running' || s.state === 'waiting' || s.pending?.size || s.outbox?.length || s.reports?.length || context.core.tasksOf(s).length;
   // The heartbeat of a session at work (a turn, or tasks it left running): the page says when it stops coming.
-  setInterval(() => {
+  every('heartbeat', 3000, () => { // (the tests: fire('heartbeat'))
     for (const s of context.sessions.values()) {
       if (!context.alive(s) || !(s.state === 'running' || s.state === 'waiting' || context.core.tasksOf(s).length)) continue;
       partial(s.id, { op: 'tick', turnStart: s.turnStart, at: Date.now() });
     }
-  }, 3000);
+  });
   // Something of the session is going on: that, or a process it left running.
   const busy = (s) => working(s) || context.procsOf(s).length;
   const quiet = (s) => !busy(s) && !btwBusy(s);

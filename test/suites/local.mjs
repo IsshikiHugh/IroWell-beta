@@ -4,10 +4,10 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, log, check, until, finish, startClient, eventStream, daemonPids, transcript, workDir } from '../lib.mjs';
+import { PORT, log, check, until, finish, fire, startClient, eventStream, daemonPids, transcript, workDir } from '../lib.mjs';
 
-// (the daemon looks for quiet and busy sessions every 10 s and 5 s: here every half second)
-process.env.IRO_IDLE_CHECK_MS = '500';
+// (the daemon looks for busy sessions every 5 s: here every half second; for quiet ones every 10 s: here when the
+// suite fires it, fire('idleCheck'))
 process.env.IRO_AWAKE_CHECK_MS = '500';
 const DIR = process.env.IRO_DIR;
 const CONFIG = path.join(DIR, 'config.json');
@@ -37,7 +37,8 @@ try {
   const A = (await cmd({ type: 'new', cwd: WORK, text: 'Remember the codeword BLUEJAY and ask me which color I prefer.' })).data.sid;
   await until(() => T.asks(A).length, 10000, 'A asks its question');
   if (mac) check(await until(() => caffeinated(pid), 5000), 'macOS: caffeinate -i runs while a session waits for an answer');
-  fs.writeFileSync(CONFIG, JSON.stringify({ ...cfg, detachIdleMinutes: 0.05 })); // 3 s
+  fs.writeFileSync(CONFIG, JSON.stringify({ ...cfg, detachIdleMinutes: 0.001 })); // 60 ms
+  await until(async () => (await fire('idleCheck')) > 0, 5000, 'a look for quiet sessions while A is busy');
 
   // ---- quiet sessions are detached, and come back ----
   const q = T.asks(A)[0].ev;
@@ -45,7 +46,7 @@ try {
   await until(() => results(A).length >= 1 && state(A) === 'idle', 10000, 'A answers');
   check(!closed(A), 'not detached while it was busy');
   if (mac) check(await until(() => !caffeinated(pid), 5000), 'macOS: caffeinate ends once nothing is busy');
-  check(await until(() => closed(A), 10000), 'a quiet session is detached (detachIdleMinutes)');
+  check(await until(() => { void fire('idleCheck'); return closed(A); }, 10000), 'a quiet session is detached (detachIdleMinutes)');
   const claudeSessionId = T.claudeId(A);
   const back = await cmd({ type: 'resume', engine: 'claude', nativeSessionId: claudeSessionId, cwd: WORK, title: 'A' });
   check(back.data?.sid && !back.data.existing, 'it reattaches');
