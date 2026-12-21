@@ -33,11 +33,13 @@ async function type(text) { // (a send waits for the server; the input clears on
 // another session in the folder, idle, to switch to while the busy one has a queue
 await startSession(page, WORK, 'Reply with just: other');
 await waitResults(page, 1, { timeout: 10000 });
+await until(async () => /other/.test(await active()), 5000, 'the session\'s own title'); // (not the stand-in's "New session")
 const otherTitle = await active();
 
 // ---- queued while busy, in order, one turn each ----
 await startSession(page, WORK, 'Wait for gate1. Then reply with just: first');
 await busy();
+await until(async () => /first/.test(await active()), 5000, 'the busy session\'s own title');
 const busyTitle = await active();
 await type('Reply with just: second');
 await type('Reply with just: third');

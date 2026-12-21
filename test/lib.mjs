@@ -98,9 +98,11 @@ export function check(ok, what) {
   return ok;
 }
 // Polls `pred` (may be async) until it holds or `ms` pass. With `what`, running out of time is a failure.
+// (asked again soon at first, then less and less often, up to every 200 ms: what comes at once is seen at once, and a
+// long wait asks no more often than before)
 export async function until(pred, ms, what) {
   const end = Date.now() + ms;
-  while (Date.now() < end) { if (await pred()) return true; await wait(200); }
+  for (let gap = 10; Date.now() < end; gap = Math.min(200, gap * 1.5)) { if (await pred()) return true; await wait(gap); }
   if (what) { console.log('TIMEOUT', `[${secs()}s]`, 'waiting for', what); failed(`waiting for ${what}`); }
   return false;
 }
@@ -142,12 +144,13 @@ export async function clientApi(port, dir = process.env.IRO_DIR) {
     r.end(body);
   });
   // (the page comes only with the key the client keeps in its state dir: the link it prints carries it)
+  // (asked often: a client starting answers within a tenth of a second, and every suite waits for it)
   let token;
-  for (let i = 0; i < 100 && !token; i++) {
+  for (const end = Date.now() + 20000; !token && Date.now() < end;) {
     try {
       const t = fs.readFileSync(path.join(dir, 'client-token'), 'utf8').trim();
       token = (await req('GET', `/?t=${t}`)).body.match(/name="token" content="([0-9a-f]+)"/)[1];
-    } catch { await wait(200); }
+    } catch { await wait(10); }
   }
   const cmd = (body) => req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify(body) })
     .then((r) => (r.status === 200 ? JSON.parse(r.body) : { status: r.status }));
@@ -262,7 +265,7 @@ export async function answerDialogs(page, how = 'accept') {
 // Presses and holds a control past its half second (ui/hold.js): how Stop, Detach, Archive… are taken.
 // A press that missed (the control moved or was redrawn between the hover and the press, so it shows
 // no `holding`) is let go at once, well before the half second, its click swallowed, and tried again.
-// The last try is held until the page's hold ends (a control that is not held, no `hold` class: let go at once, a plain click).
+// The last try is held through.
 export async function hold(page, target) {
   const l = typeof target === 'string' ? page.locator(target) : target;
   for (let i = 1; ; i++) {
@@ -287,8 +290,14 @@ export async function hold(page, target) {
       }
       await swallow(false);
     }
-    // (let go once the page's hold has ended, done or not: its holdend; a control that is not held, at once)
-    await l.evaluate((el) => new Promise((r) => (el.classList.contains('holding') ? el.addEventListener('holdend', r, { once: true }) : r())), null, { timeout: 1200 }).catch(() => {});
+    // (a press that landed ends by itself at its half second, as holdend says: let go then. One not seen landing, or a
+    // control that is not held, is held for 1.2 s as before.)
+    const done = await l.evaluate((el) => new Promise((ok) => {
+      if (!el.classList.contains('holding')) return ok(false);
+      el.addEventListener('holdend', () => ok(true), { once: true });
+      setTimeout(() => ok(false), 3000);
+    })).catch(() => false);
+    if (!done) await wait(1200 - (Date.now() - t));
     await page.mouse.up();
     return;
   }
@@ -299,7 +308,8 @@ export async function hold(page, target) {
 // client restarted while its daemon runs on). `env` and `stdio` go to the client's process. `host`: a server
 // over ssh instead (--host <host>; see fakeHost); null: neither, the page asks which (the server picker).
 export async function startClient(port, { env = cleanEnv(), stdio = 'inherit', fresh = true, host } = {}) {
-  if (fresh) { killDaemon(); await until(() => !daemonPids().length, 2000); } // (gone, not a moment later: none, at a suite's start)
+  // (the old daemon gone first, not merely signalled: a client started meanwhile would reach its socket while it shuts down)
+  if (fresh) { const pids = killDaemon(); await until(() => pids.every(ended), 10000, 'the old daemon to exit'); }
   const where = host === undefined ? ['--local'] : host === null ? [] : ['--host', host];
   const client = spawn(process.execPath, [CLIENT, ...where, '--port', String(port)], { env, stdio });
   return { client, ...(await clientApi(port)) };
@@ -354,16 +364,22 @@ export async function openPage(port, { viewport = { width: 1400, height: 900 }, 
   // What the page showed when a check failed (no screenshots otherwise).
   onFail((n) => page.screenshot({ path: path.join(outDir(), `fail-${path.basename(SUITE, '.mjs')}-${n}.png`) }).catch(() => {}));
   if (!goto) return { browser, page, errors, pageErrors };
+  await showPage(page, port, connTimeout);
+  return { browser, page, errors, pageErrors };
+}
+// `page` opened on the client on `port`, once its connection is up.
+async function showPage(page, port, connTimeout = 10000) {
   await page.goto(`http://127.0.0.1:${port}/?t=${(await clientApi(port)).token}`); // (the link the client prints; the cookie then has it)
   await page.locator('#conn .dot.up').waitFor({ timeout: connTimeout });
-  return { browser, page, errors, pageErrors };
 }
 
 // The usual start of a browser suite: a fresh daemon, this checkout's client on `port`, and a page open
-// on it (the options of startClient and openPage; what both return).
+// on it (the options of startClient and openPage; what both return). (The browser starts while the client and its
+// daemon do, not after: each takes a few tenths of a second.)
 export async function startSuite(port, opts = {}) {
-  const api = await startClient(port, opts);
-  return { ...api, ...(await openPage(port, opts)) };
+  const [api, opened] = await Promise.all([startClient(port, opts), openPage(port, { ...opts, goto: false })]);
+  if (opts.goto !== false) await showPage(opened.page, port, opts.connTimeout);
+  return { ...api, ...opened };
 }
 
 // ---- turns on a page ----
@@ -490,6 +506,7 @@ export function daemonAsk(dir, cmd, ms = 8000, reach = null) {
       else if (m.type === 'reply' && m.id === 1) end({ hello, ...m });
     });
     sock.on('error', () => end(null));
+    sock.on('close', () => end(null)); // (a daemon that exits as it is asked)
   });
 }
 
@@ -509,18 +526,27 @@ export function daemonPids(dir = process.env.IRO_DIR) {
   let real, pids;
   try { real = fs.realpathSync(dir); } catch { return []; }
   try { pids = execFileSync('pgrep', ['-f', 'server/daemon[.]mjs']).toString().split(/\s+/).filter(Boolean); } catch { return []; }
+  if (!pids.length) return [];
+  // (one lsof for all of them: every daemon of the other suites running beside this one is among them. It says which
+  // pid each cwd is of, and exits 1 for a pid that ended meanwhile, having printed the others.)
+  let out = '';
+  try { out = execFileSync('lsof', ['-a', '-p', pids.join(','), '-d', 'cwd', '-Fpn'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString(); } catch (e) { out = String(e.stdout || ''); }
+  const cwds = new Map([...out.matchAll(/^p(\d+)\n(?:[^pn].*\n)*n(.*)$/gm)].map((m) => [m[1], m[2]]));
   return pids.filter((pid) => {
-    let cwd = '';
-    try { cwd = /^n(.*)$/m.exec(execFileSync('lsof', ['-a', '-p', pid, '-d', 'cwd', '-Fn'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString())?.[1] || ''; } catch {}
+    const cwd = cwds.get(pid);
     try { return !!cwd && fs.realpathSync(cwd) === real; } catch { return false; }
   });
 }
 
-// Stop a suite's daemon: the one whose working directory is its $IRO_DIR.
+// Stop a suite's daemon: the one whose working directory is its $IRO_DIR. Returns the pids it signalled.
 // Never `pkill` every daemon.mjs: that would also kill the daemon you are using, and its sessions.
 export function killDaemon(iroDir = process.env.IRO_DIR) {
-  for (const pid of daemonPids(iroDir)) try { process.kill(Number(pid)); } catch {}
+  const pids = daemonPids(iroDir);
+  for (const pid of pids) try { process.kill(Number(pid)); } catch {}
+  return pids;
 }
+// Whether process `pid` (a real one: never 0, which asks about our own process group) has ended.
+const ended = (pid) => { try { process.kill(Number(pid), 0); return false; } catch (e) { return e.code === 'ESRCH'; } };
 
 // ---- small helpers the suites share ----
 
@@ -549,13 +575,13 @@ export const seen = (locator, ms = 5000) => locator.waitFor({ timeout: ms }).the
 // the same thing: a stall then says what it was waiting for instead of costing its timeout in silence.
 export async function expectSoon(fn, what, ms = 10000, ok = (v) => v) {
   const end = Date.now() + ms;
-  let v, err, good;
+  let v, err, good, gap = 10;
   for (;;) {
     try { v = await fn(); err = null; } catch (e) { v = undefined; err = e; }
     try { good = !!ok(v); } catch { good = false; }
     if (good) { check(true, what); return v; }
     if (Date.now() > end) { check(false, `${what} (got ${err ? String(err?.message ?? err).split('\n')[0] : JSON.stringify(v)?.slice(0, 400)})`); return v; }
-    await wait(100);
+    await wait(gap); gap = Math.min(100, gap * 1.5); // (as in until)
   }
 }
 

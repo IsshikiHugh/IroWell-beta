@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, execFile } from 'node:child_process';
-import { isPort, portList, onLoopback, listenError, portAnswers } from '../server/shared.mjs';
+import { isPort, portList, onLoopback, listenError, portAnswers, later } from '../server/shared.mjs';
 import { SSH_FORWARDS, MUX, run, waitFor } from './run.mjs';
 
 // The forwards ~/.ssh/config gives `host`: whether it has any (LocalForward, RemoteForward, DynamicForward),
@@ -101,7 +101,7 @@ export function createPorts({ request, tellStatus }) {
       fs.rmSync(h.ctl, { force: true });
       if (c.gone) return;
       h.fwdRetry = Date.now() - t0 > 60000 ? 1000 : Math.min(h.fwdRetry * 2, 60000);
-      h.fwdTimer = setTimeout(() => keepForwards(c), h.fwdRetry);
+      h.fwdTimer = later('forwards', h.fwdRetry, () => keepForwards(c));
     };
     p.on('exit', over);
     p.on('error', (e) => { console.error('forwards:', e.message); if (p.pid == null) over(); }); // (not started: no 'exit' follows)

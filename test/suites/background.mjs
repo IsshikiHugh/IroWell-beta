@@ -86,6 +86,8 @@ const bashCmds = () => T.tools(sid, (ev) => ev.tool === 'command').map((e) => e.
 await send(page, 'Hold on until go-turn');
 await until(() => bashCmds().some((c) => c.includes('go-turn')), 10000, 'the turn is busy');
 touch('go-job');
+// (once the page's send of the first is done, as its input emptied says: an Enter while one is under way sends nothing)
+await until(async () => await page.$eval('#input', (e) => e.value) === '', 10000, 'the page done sending the first');
 await send(page, 'Reply with just: second');
 await until(async () => !(await job()), 10000, 'the job\'s end is seen while the turn runs');
 touch('go-turn');

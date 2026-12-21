@@ -89,8 +89,12 @@ await until(async () => /Fixture model/.test(await page.locator('#modelBtn .mb-n
   await tab('OpenAI').click();
   await until(async () => (await items.allInnerTexts()).map((t) => t.split('\n')[0]).join() === 'Fixture model,Fixture mini', 3000, 'clicking OpenAI meanwhile shows Codex’s models at once');
   check(await tab('OpenAI').getAttribute('aria-selected') === 'true', 'with the OpenAI tab marked');
+  // (let go, and once the page has each answer, and a frame to draw it)
+  const isClaudeList = (req) => { try { const b = req.postDataJSON(); return b?.type === 'engine' && b.engine === 'claude' && b.op === 'models'; } catch { return false; } };
+  const landed = new Promise((resolve) => { let k = 0; const on = (req) => { if (isClaudeList(req) && ++k >= claudeHeld) { page.off('requestfinished', on); resolve(); } }; page.on('requestfinished', on); });
   releaseClaude();
-  await page.waitForTimeout(500);
+  await landed;
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))));
   check((await items.allInnerTexts()).map((t) => t.split('\n')[0]).join() === 'Fixture model,Fixture mini' && await tab('OpenAI').getAttribute('aria-selected') === 'true',
     'Claude’s list coming later does not take the panel back');
   await tab('Anthropic').click();

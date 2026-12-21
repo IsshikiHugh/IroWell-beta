@@ -174,7 +174,7 @@ async function daemonOnly() {
 
     // ---- stopped while the target waits for an answer: it is the user's now, and hosting ends at once ----
     await ask({ type: 'send', sid: L.sid, text: `Host ${T8} once more` });
-    await until(() => ends(L.sid).at(-1)?.seq > of(L.sid).findLast((e) => e.kind === 'user_text')?.seq, 10000, 'the host answers the user again');
+    await until(() => { const u = of(L.sid).findLast((e) => e.kind === 'user_text' && e.text === `Host ${T8} once more`); return u && ends(L.sid).at(-1)?.seq > u.seq; }, 10000, 'the host answers the user again'); // (as below)
     check(!(await tool(L.sid, { action: 'host', session: T8, brief: 'Once more' })).error, 'named again, it is hosted again');
     r1 = reports(L.sid).length;
     await tool(L.sid, { action: 'send', text: 'Ask me' });
@@ -195,7 +195,8 @@ async function daemonOnly() {
 
     // ---- stopped while the host's turn runs: that turn ends first (what it sends goes), then hosting ends ----
     await ask({ type: 'send', sid: L.sid, text: `Host ${T8} a third time` });
-    await until(() => ends(L.sid).at(-1)?.seq > of(L.sid).findLast((e) => e.kind === 'user_text')?.seq, 10000, 'the host answers the user a third time');
+    // (that message's own end: the handover's turn may still be running, the message queued behind it)
+    await until(() => { const u = of(L.sid).findLast((e) => e.kind === 'user_text' && e.text === `Host ${T8} a third time`); return u && ends(L.sid).at(-1)?.seq > u.seq; }, 10000, 'the host answers the user a third time');
     check(!(await tool(L.sid, { action: 'host', session: T8, brief: 'A third time' })).error, 'hosted a third time');
     await tool(L.sid, { action: 'send', text: 'Reply with just: HOST-SLOW' });
     await until(() => said(L.sid).at(-1) === 'Looking.', 10000, 'the host\'s turn runs');

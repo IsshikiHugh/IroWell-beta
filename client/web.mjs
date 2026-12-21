@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { PLUGINS_DIR } from './plugins.mjs';
+import { later } from '../server/shared.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const NM = path.join(HERE, 'node_modules');
@@ -84,7 +85,7 @@ export function webSocket(socket, key) {
     socket.off('data', onData);
     socket.resume(); // (what still comes is dropped)
     socket.end();
-    setTimeout(() => socket.destroy(), 3000).unref();
+    later('wsLinger', 3000, () => socket.destroy()).unref();
   };
   // What the page sends: a close, or a ping (a browser sends no data on it). Frames from it are masked. A frame longer
   // than MAX_IN is nobody's ping: the connection is dropped rather than its bytes gathered here.

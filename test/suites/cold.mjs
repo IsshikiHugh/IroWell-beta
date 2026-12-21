@@ -17,6 +17,9 @@ for (const engine of ['fake-a', 'codex']) {
   const WORK = workDir(fake ? 'work-cold' : 'codex-cold'), codex = fake ? null : codexFixture(WORK);
   const suite = await startSuite(PORT, { dialog: () => new Promise(() => {}) }); // (answered below, by its keys)
   const { page, cmd } = suite;
+  // (the page's clock flows as usual; the moment a dialog takes before it hears Enter is jumped: ui/dialog.js SETTLE)
+  await page.clock.install();
+  const settled = () => page.clock.fastForward(350);
   const questions = () => page.locator('.turn-q-text').allTextContents();
   const input = () => page.$eval('#input', (e) => e.value);
   const dialog = page.locator('.dlg');
@@ -46,7 +49,9 @@ for (const engine of ['fake-a', 'codex']) {
     }
     const { data } = await cmd({ type: 'resume', engine, nativeSessionId: id, cwd: WORK });
     await page.locator(`.sess[data-sid="${data.sid}"]`).click();
-    await page.waitForTimeout(300);
+    // (open: what is typed now goes to it)
+    await page.locator(`.sess.active[data-sid="${data.sid}"]`).waitFor({ timeout: 5000 });
+    await page.waitForFunction(() => !document.getElementById('input').disabled, null, { timeout: 5000 });
     sid = data.sid;
   }
 
@@ -73,7 +78,7 @@ for (const engine of ['fake-a', 'codex']) {
   await expectSoon(async () => await dialog.count() === 0 && await input() === say[3] && (fake ? (await questions()).length === 3 : asked() === 'one,two,three'), 'Esc: nothing is sent, the message stays in the input');
   await page.press('#input', 'Enter');
   await seen(dialog);
-  await page.waitForTimeout(350); // (an Enter right as it opens is not an answer)
+  await settled(); // (an Enter right as it opens is not an answer)
   await page.keyboard.press('Enter');
   if (fake) check(await done(4) && /fourth/.test((await questions()).at(-1)) && await input() === '', 'Enter sends it as it is');
   else check(await done(4) && asked() === 'one,two,three,four', 'Enter sends it as it is, once');
@@ -83,7 +88,7 @@ for (const engine of ['fake-a', 'codex']) {
   await send(page, say[4]);
   await seen(dialog);
   if (fake) check(/Idle for 1d/.test(await dialog.textContent()), 'asked again once it has gone cold again');
-  await page.waitForTimeout(350);
+  await settled();
   if (fake) {
     await page.keyboard.press('ArrowDown');
     check(await page.evaluate(() => document.activeElement.textContent) === 'Compact, then send', '↓ goes to the second action');
@@ -102,9 +107,10 @@ for (const engine of ['fake-a', 'codex']) {
 
   // ---- /compact itself is never asked about ----
   await reopen(5, 350_000);
+  const compactions = async () => (await page.locator('#feed').innerText()).toLowerCase().split('compacted').length;
+  const before = fake && await compactions();
   await send(page, '/compact');
-  if (fake) await page.waitForTimeout(500);
-  check((fake || await done(7)) && await dialog.count() === 0, 'a typed /compact just runs');
+  check((fake ? await until(async () => await compactions() > before, 5000) : await done(7)) && await dialog.count() === 0, 'a typed /compact just runs');
 
   // (the fake engine's page showed no errors; its client goes before Codex's starts on the port)
   if (fake) check(suite.errors.length === 0, 'no console/page errors' + (suite.errors.length ? ': ' + suite.errors.join(' | ') : ''));

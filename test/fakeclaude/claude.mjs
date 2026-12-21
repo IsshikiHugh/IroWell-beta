@@ -33,7 +33,7 @@ if (argv[0] === 'auth') {
 // `claude mcp add-json | remove | login`: the servers of its configuration, in $CLAUDE_CONFIG_DIR/.claude.json as Claude
 // Code keeps them (the user's at the top, a folder's own under `projects`, which also has those switched off), and each
 // command written down in mcp-commands.log there. Signing in opens the page through $BROWSER, as Claude Code does, and the
-// server counts as signed in a moment later (`mcpSignedIn`, the stand-in's own).
+// server counts as signed in once the test says the user is done (`mcpSignedIn`, the stand-in's own).
 const MCP_FILE = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), '.claude.json');
 const readMcp = () => { try { return JSON.parse(fs.readFileSync(MCP_FILE, 'utf8')); } catch { return {}; } };
 const writeMcp = (c) => fs.writeFileSync(MCP_FILE, JSON.stringify(c, null, 2));
@@ -58,7 +58,9 @@ if (argv[0] === 'mcp') {
     if (!table('local')[name] && !table('user')[name]) none();
     if (process.env.BROWSER) spawnSync(process.env.BROWSER, [`https://example.com/authorize?server=${encodeURIComponent(name)}&redirect_uri=${encodeURIComponent('http://localhost:45454/callback')}`]);
     console.log('Opening your browser to sign in…');
-    await new Promise((r) => setTimeout(r, 500));
+    // (the user signing in, in the browser: done once the test writes <config>/mcp-signed-in-<name>, or after 10 s)
+    const done = path.join(path.dirname(MCP_FILE), `mcp-signed-in-${name}`);
+    for (const end = Date.now() + 10000; !fs.existsSync(done) && Date.now() < end;) await new Promise((r) => setTimeout(r, 10));
     const now = readMcp();
     now.mcpSignedIn = [...new Set([...(now.mcpSignedIn || []), name])];
     writeMcp(now);

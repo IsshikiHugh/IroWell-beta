@@ -2,7 +2,7 @@
 // machine): added from the page and by a session on the server (skills/remote/port.mjs), listed with the
 // forwards of ~/.ssh/config, dropped again, and brought back when the forwards ssh restarts. And what a
 // session on a server is told about being remote.
-import { REPO, PORT, freePort, check, until, finish, startClient, openPage, eventStream, daemonAsk, fakeHost, killDaemon, workDir } from '../lib.mjs';
+import { REPO, PORT, freePort, check, until, finish, startClient, openPage, eventStream, daemonAsk, fakeHost, killDaemon, workDir, fireClient } from '../lib.mjs';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -174,6 +174,8 @@ try {
   // ---- the forwards ssh ends (the network dropped): its ports come back on the local ports they had ----
   execFileSync('pkill', ['-f', 'fakebin/ssh -T -M .* portbox ']);
   await until(async () => await get(lb) === null, 5000, 'with the forwards ssh gone the ports are down');
+  // (its restart, a second or two later, run at once: client/ports.mjs keepForwards)
+  await until(async () => await fireClient(PORT, 'forwards') > 0, 5000, 'the forwards ssh to be started again');
   await until(async () => await get(lb) === 'hello from B' && await get(la) === 'hello from A', 20000, 'the forwards ssh is started again, and each port is back where it was');
   check(of(a)?.local === la && of(b)?.local === lb && !of(a).error && !of(b).error, 'the page lists them as before');
 

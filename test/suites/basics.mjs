@@ -5,7 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { REPO, PORT, check, finish, startClient, daemonAsk } from '../lib.mjs';
+import { REPO, PORT, check, finish, startClient, daemonAsk, fireClient } from '../lib.mjs';
 import { work } from './_qa.mjs';
 
 // ---- syntax of every source file (checked a few at a time) ----
@@ -54,24 +54,27 @@ check((await Promise.all(['adopt', 'retire', 'toString'].map((type) => post({ ty
 // The event stream's socket takes a ping or a close from the page and nothing long: a frame said to be huge drops the
 // connection (its bytes were gathered in memory), with the key or without it.
 {
-  const big = (key) => new Promise((resolve) => {
+  // (`linger`: the client's grace for a closed one's other end, 3 s, run at once once it is closed: client/web.mjs)
+  const big = (key, linger) => new Promise((resolve) => {
     const c = net.connect({ port: PORT, host: '127.0.0.1', allowHalfOpen: true });
     let sent = 0, got = '';
     const end = (dropped) => { clearInterval(more); c.destroy(); resolve({ dropped, sent, got }); };
     c.on('error', () => end(true));
     c.on('close', () => end(true));
     setTimeout(() => end(false), 8000);
-    const more = setInterval(() => c.write('x'), 300); // (this end stays open: only a write tells it the other has gone)
+    let more; // (this end stays open: only a write tells it the other has gone. From the 101 on: before it, an x would be read as a frame's head)
     c.write(`GET /ws?t=${key} HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
     c.once('data', async (d) => { // (the 101: frames from here)
       got = String(d).split('\r\n')[0];
+      more = setInterval(() => c.write('x'), 20);
+      if (linger) fireClient(PORT, 'wsLinger');
       const head = Buffer.alloc(10); head[0] = 0x82; head[1] = 127; head.writeBigUInt64BE(1n << 40n, 2);
       c.write(head);
       const chunk = Buffer.alloc(1 << 20, 1);
       for (; sent < 32 && !c.destroyed; sent++) if (!c.write(chunk)) await new Promise((r) => { c.once('drain', r); c.once('close', r); });
     });
   });
-  const keyed = await big(token), refused = await big('0'.repeat(32));
+  const keyed = await big(token), refused = await big('0'.repeat(32), true);
   check(/ 101 /.test(keyed.got) && keyed.dropped && keyed.sent < 32, `a page's frame of 2^40 bytes: the connection is dropped, not read (${JSON.stringify(keyed)})`);
   check(refused.dropped, `and one refused for its key is let go of though the other end stays open (${JSON.stringify(refused)})`);
 }
@@ -147,8 +150,9 @@ check(!!sid, 'blank session starts');
   check(said().at(-1)[4] === JSON.stringify({ type: 'http', url: 'https://mcp.example.com/mcp', headers: { 'X-Team': 'a' } }) && (await find(OTHER, 'tickets'))?.state === 'signin', 'one at an address is added, and needs signing in');
   const login = await engine('mcpLogin', { name: 'tickets', cwd: OTHER });
   check(/^https:\/\/example\.com\/authorize\?server=tickets/.test(login.data?.open || '') && said().at(-1).join() === 'login,tickets', `signing in gives the page claude mcp login opens (${login.data?.open || login.error})`);
+  fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'mcp-signed-in-tickets'), ''); // (the user done in the browser: test/fakeclaude)
   let signedIn = false;
-  for (let i = 0; i < 40 && !signedIn; i++) { await new Promise((r) => setTimeout(r, 100)); signedIn = (await find(OTHER, 'tickets'))?.state === 'connected'; }
+  for (let i = 0; i < 200 && !signedIn; i++) { await new Promise((r) => setTimeout(r, 20)); signedIn = (await find(OTHER, 'tickets'))?.state === 'connected'; }
   check(signedIn, 'and once it is done the server is connected');
   check(/No MCP server/.test((await engine('mcpLogin', { name: 'nobody', cwd: OTHER })).error || ''), 'signing in to one it doesn’t have says so');
 
