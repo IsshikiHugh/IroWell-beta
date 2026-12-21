@@ -30,6 +30,34 @@ export const PEER_ALLOW_MS = 90e3, GRANT_MS = 4 * 3600e3;
 // How long send_to_session waits for the answer, when asked to (and how much longer a call that does may take).
 export const SEND_WAIT_MS = 10 * 60e3;
 
+// Timers a test can run at once, so no suite waits out a delay. `later(name, ms, fn)` is setTimeout(fn, ms) (cleared with
+// clearTimeout as usual), `every(name, ms, fn)` setInterval; with IRO_TEST_TIMERS set (test/lib.mjs sets it for every
+// suite), fireTimers(name) runs now each one of that name still pending (an `every` once, and it goes on): the daemon's
+// and the client's `testFire` command. Outside the tests both are the plain ones.
+const testTimers = new Map(); // name -> Set of { t, fn, once }
+const track = (name, fn, once, make) => {
+  if (!process.env.IRO_TEST_TIMERS) return make(fn);
+  let set = testTimers.get(name);
+  if (!set) testTimers.set(name, (set = new Set()));
+  const e = { fn, once };
+  e.t = make(() => { if (once) set.delete(e); fn(); });
+  set.add(e);
+  return e.t;
+};
+export const later = (name, ms, fn) => track(name, fn, true, (f) => setTimeout(f, ms));
+export const every = (name, ms, fn) => track(name, fn, false, (f) => setInterval(f, ms));
+export function fireTimers(name) {
+  if (!process.env.IRO_TEST_TIMERS) throw new Error('testFire: only in the tests');
+  let n = 0;
+  for (const e of [...(testTimers.get(name) ?? [])]) {
+    if (e.t._destroyed) { testTimers.get(name).delete(e); continue; } // (cleared meanwhile: Node marks a Timeout so)
+    if (e.once) { clearTimeout(e.t); testTimers.get(name).delete(e); }
+    n++;
+    e.fn();
+  }
+  return n;
+}
+
 // A message one session sends another (IroWell's send_to_session): the text the engine is given, which says who sent it,
 // and the note it shows as (the page's bubble for another session's message). `from`: { title, folder, server, id }.
 const SM = 'session-message';

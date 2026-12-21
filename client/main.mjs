@@ -12,7 +12,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { listSkills, savePrompt, saveSkill, newSkill, skillFile } from './skills.mjs';
 import { onHost, ownRoot, shq } from './root.mjs';
-import { askDaemon, privateDir } from '../server/shared.mjs';
+import { askDaemon, privateDir, fireTimers } from '../server/shared.mjs';
 import { SSH_OPTS, NOT_INSTALLED, ensurePackages } from './run.mjs';
 import { createRelease } from './release.mjs';
 import { createTargets } from './targets.mjs';
@@ -254,6 +254,7 @@ function handle(req, res) {
       };
       // The tab's server: the picker marks it, the widgets and the Plugins page are its own.
       const tabServer = req.headers['x-target'] || conns.lastTarget();
+      if (cmd?.type === 'testFire') { try { return json({ data: fireTimers(cmd.name) }); } catch (e) { return json({ error: e.message }); } } // (the tests: server/shared.mjs later)
       if (OWN.has(cmd?.type)) return answer(() => OWN.get(cmd.type)(cmd, tabServer));
       // The UI Skills page: this checkout's skills/ (a server gets them from here), and which servers run them.
       if (/^ui(Skill|Style)/.test(cmd?.type || '')) {

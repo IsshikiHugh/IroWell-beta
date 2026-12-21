@@ -29,6 +29,8 @@ process.env.IRO_SHIP_WORKTREE ||= '1';
 // A message goes to Claude at once, not after the daemon's held moment (IRO_HOLD_MS): only test/suites/turns.mjs
 // tests that moment, with the daemon's own value.
 process.env.IRO_HOLD_MS ??= '0';
+// A product delay a suite would wait out is run at once instead: server/shared.mjs later/every, fired with fire()/fireClient().
+process.env.IRO_TEST_TIMERS = '1';
 // The tests never run the Codex installed on this machine (server/engines/codex/rpc.mjs codexInstallation).
 process.env.IRO_NO_LOCAL_CODEX ??= '1';
 // Claude: the suites in test/real/ (and test/remote.mjs) talk to the real one (on Sonnet, to spare plan quota: IRO_TEST_MODEL picks
@@ -487,6 +489,11 @@ export function daemonAsk(dir, cmd, ms = 8000, reach = null) {
     sock.on('error', () => end(null));
   });
 }
+
+// Runs now the daemon's pending timers named `name` (server/shared.mjs later): how many ran.
+export const fire = async (name, dir = process.env.IRO_DIR) => (await daemonAsk(dir, { type: 'testFire', name }))?.data;
+// The same in the client on `port`.
+export const fireClient = async (port, name) => (await (await clientApi(port)).cmd({ type: 'testFire', name })).data;
 
 // The daemons whose working directory is `dir` (attach starts a suite's daemon in its $IRO_DIR): their pids.
 export function daemonPids(dir = process.env.IRO_DIR) {

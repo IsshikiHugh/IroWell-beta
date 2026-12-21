@@ -19,7 +19,7 @@ import { createCore } from './core/index.mjs';
 import { openEngine } from './engines/registry.mjs';
 import { claudeEngine } from './engines/claude/index.mjs';
 import codexEngine from './engines/codex/index.mjs';
-import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, sessionNotes, isSessionMessage, taskNotifications, readRange, writeFileAtomic, isPort, isHostReport, hostNotes } from './shared.mjs';
+import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, fireTimers, sessionNotes, isSessionMessage, taskNotifications, readRange, writeFileAtomic, isPort, isHostReport, hostNotes } from './shared.mjs';
 import { ago, grep, oneLine, outline, show, stamp, turnsOf } from './history.mjs';
 import { KEEP_DAYS, engineUsage } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
@@ -349,6 +349,8 @@ const handlers = {
   // client.mjs's heartbeat: a connection that stops answering is dropped and made again (any reply
   // does; a daemon from before this answers "doesn't know").
   ping() { return null; },
+  // (the tests: run the pending timers of a name now; server/shared.mjs later)
+  testFire(c, { name }) { return fireTimers(name); },
   // Replay history, then start live events. Same tick => no gap, no reordering.
   sync(c, { since = 0, boot }) {
     if (boot !== BOOT) since = 0;
