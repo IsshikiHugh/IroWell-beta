@@ -152,6 +152,21 @@ await until(async () => await page.locator('#input').innerText() === 'Reply with
 check(!/✓ done[^]*later/.test((await drawn()).join('\n')), 'and its turn is gone');
 await page.fill('#input', '');
 
+// ---- a request that came while you were in another session: its folded group opens when you come back ----
+const goAsk = path.join(work, 'go-ask');
+await send(page, `Think, then ask once ${goAsk} is there`);
+await until(async () => /thinking/.test(await text(last.locator('.steps-head').last())), 5000, 'the thinking step');
+check(!await last.locator('.steps.open').count(), 'folded while it only thinks');
+await page.locator(`.sess:not([data-sid="${sid}"])`).first().click();
+await until(async () => await page.locator('.sess.active').getAttribute('data-sid') !== sid, 5000, 'in the other session');
+fs.writeFileSync(goAsk, '');
+await until(async () => (await cmd({ type: 'activity', sid })).data.state === 'waiting', 8000, 'the request, meanwhile');
+await page.locator(`.sess[data-sid="${sid}"]`).click();
+await page.locator('.approval:not(.settled)').waitFor({ timeout: 5000 }).catch(() => {});
+check(await last.locator('.steps.open .tool.open .approval:not(.settled)').isVisible(), 'back in it, the request is open in its group');
+await last.locator('.approval:not(.settled) button.primary').click();
+await over('allowed');
+
 // ---- left running ----
 await turn(page, 'Leave the tests running', quick);
 await until(async () => /1 background task/.test(await text(page.locator('#busy'))), 5000, 'what it left running is listed');

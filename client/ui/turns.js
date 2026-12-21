@@ -87,15 +87,18 @@ export function createTurns(context) {
     const r = readings.get(context.bufKey(sid));
     if (!r || !view) return false;
     readings.delete(context.bufKey(sid));
+    // (what waits for you keeps the opening it got when drawn: a request that came while you were away was not
+    // there when its group or card was last seen folded)
+    const waits = (el) => el.classList.contains('asking') || !!el.querySelector('.tool.asking');
     for (const t of view.turns) {
-      t.sec.querySelectorAll('.steps').forEach((g, i) => { const o = r.folds.get(`${t.seq}:s${i}`); if (o != null && o !== g.classList.contains('open')) g.querySelector(':scope > .steps-head')?.click(); });
+      t.sec.querySelectorAll('.steps').forEach((g, i) => { const o = r.folds.get(`${t.seq}:s${i}`); if (o != null && o !== g.classList.contains('open') && !waits(g)) g.querySelector(':scope > .steps-head')?.click(); });
       t.sec.querySelectorAll('details').forEach((d, i) => { const o = r.folds.get(`${t.seq}:d${i}`); if (o != null) d.open = o; });
       const q = t.sec.querySelector('.turn-q');
       if (r.folds.get(`${t.seq}:q`) && q && !q.classList.contains('open')) q.querySelector('.turn-expand')?.click();
     }
     for (const c of feed().querySelectorAll('.tool[data-id]')) {
       const o = r.folds.get(`t:${c.dataset.id}`);
-      if (o != null && o !== c.classList.contains('open') && !c.querySelector('.q')) c.querySelector('.tool-head')?.click(); // (a question's head folds it instead)
+      if (o != null && o !== c.classList.contains('open') && !c.querySelector('.q') && !waits(c)) c.querySelector('.tool-head')?.click(); // (a question's head folds it instead)
     }
     for (const [rid, d] of r.drafts) {
       const box = view.approvals.get(rid);

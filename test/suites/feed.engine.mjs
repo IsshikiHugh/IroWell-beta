@@ -14,4 +14,11 @@ export default [
     { event: { type: 'ask.done', id: 'late-ask', how: 'answered', choice: 'yes' } },
     { text: 'The helper went on.' },
   ] },
+  // (a request that comes while you are in another session, in a group of steps you saw folded)
+  { match: /^Think, then ask once (.+) is there$/, steps: (m) => [
+    { thinking: 'Let me look first.' },
+    { wait: 15000, until: () => fs.existsSync(m[1]) },
+    { tool: 'command', command: 'rm -r dist', ask: 'Run rm -r dist?', output: '' },
+    { text: 'Removed.' },
+  ] },
 ];
