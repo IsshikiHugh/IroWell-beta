@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { askDaemon, reading, olderReading, weekForecast, readJson } from '../server/shared.mjs';
+import { askDaemon, reading, olderReading, weekForecast, readJson, later, every } from '../server/shared.mjs';
 import { writeAtomic } from './skills.mjs';
 
 export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
@@ -25,7 +25,7 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
   function syncUsageSoon() {
     if (process.env.IRO_NO_USAGE_SYNC) return; // (tests whose usage page must not see a background round; a page's own round still runs)
     clearTimeout(usageSoon);
-    usageSoon = setTimeout(syncUsage, 3000);
+    usageSoon = later('usageSync', 3000, syncUsage);
   }
   // One command for this machine's daemon, over a connection of its own: { hello, reply }, or null when none runs.
   // (`part`: as for `request`.)
@@ -306,6 +306,6 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
       usageSyncing = false;
     }
   }
-  setInterval(syncUsage, USAGE_SYNC_MS).unref();
+  every('usageSync', USAGE_SYNC_MS, syncUsage).unref(); // (the tests run it at once: fireClient(port, 'usageSync'))
   return { syncUsageSoon, forgetAccounts, limitsOf, usageFor, costFor, syncNow };
 }

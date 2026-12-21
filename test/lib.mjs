@@ -494,6 +494,8 @@ export function daemonAsk(dir, cmd, ms = 8000, reach = null) {
 export const fire = async (name, dir = process.env.IRO_DIR) => (await daemonAsk(dir, { type: 'testFire', name }))?.data;
 // The same in the client on `port`.
 export const fireClient = async (port, name) => (await (await clientApi(port)).cmd({ type: 'testFire', name })).data;
+// Moves the daemon's clock on by `ms` (server/shared.mjs clock): how far it is ahead of Date.now() now.
+export const moveClock = async (ms, dir = process.env.IRO_DIR) => (await daemonAsk(dir, { type: 'testClock', ms }))?.data;
 
 // The daemons whose working directory is `dir` (attach starts a suite's daemon in its $IRO_DIR): their pids.
 export function daemonPids(dir = process.env.IRO_DIR) {

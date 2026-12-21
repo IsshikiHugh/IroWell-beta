@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountKey } from '../../server/usage.mjs';
-import { PORT, REPO, addFolder, check, codexFixture, command, daemonAsk, endSuite, eventStream, outDir, startSuite, until, wait, routeCmd } from '../lib.mjs';
+import { PORT, REPO, addFolder, check, codexFixture, command, daemonAsk, endSuite, eventStream, outDir, startSuite, until, wait, routeCmd, reloadPage } from '../lib.mjs';
 import { usageHistory, costTranscripts, soon, FAKE_CLAUDE_ACCOUNT } from './_qb.mjs';
 
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'usage-eng-'));
@@ -33,6 +33,11 @@ fs.writeFileSync(path.join(rollouts, 'rollout-a.jsonl'), [JSON.stringify({ type:
 
 const { client, must, token, browser, page, pageErrors: errors } = await startSuite(PORT);
 const T = eventStream(PORT, token);
+// The logo that turns while a page has nothing to draw finishes its 4-second turn before the page is drawn (test/suites/usage.mjs
+// tests that); here, where only what is drawn counts, it stands still as for a browser that asks for less motion, so the page
+// is drawn the moment its data is in. (Loaded again: a turn the page began before, it would finish.)
+await page.emulateMedia({ reducedMotion: 'reduce' });
+await reloadPage(page);
 const ask = (type, args = {}) => must({ type, ...args });
 await addFolder(page, work);
 // A conversation of each engine with one turn (Fake A's is what its Usage page counts).
@@ -55,11 +60,22 @@ const frame = () => page.evaluate(() => {
 if (await page.locator('#usageView').isHidden()) await page.click('#usageBtn');
 check((await page.locator('#usageProvider button').allInnerTexts()).join() === Object.values(LABELS).join(), `a tab for every engine of the server (${await page.locator('#usageProvider button').allInnerTexts()})`);
 
+// The page has settled: none of its commands is still out, nor sent by what the last answers drew (the cost, asked once the
+// fresh samples are in), and the charts drawn as their boxes are measured (a frame later).
+const out = new Set();
+page.on('request', (r) => { if (r.url().endsWith('/cmd')) out.add(r); });
+for (const ev of ['requestfinished', 'requestfailed']) page.on(ev, (r) => out.delete(r));
+const frameDone = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+async function settled() {
+  const end = Date.now() + 10000;
+  do { while (out.size && Date.now() < end) await wait(10); await frameDone(); } while (out.size && Date.now() < end);
+  if (out.size) check(false, 'the usage page\'s commands are answered');
+}
 const frames = {};
 for (const [engine, name] of Object.entries(LABELS)) {
   await tab(name).click();
   await page.waitForFunction(() => document.querySelector('.usage-page .week-cell') && !document.getElementById('usageSync').classList.contains('on'), null, { timeout: 15000 });
-  await wait(300);
+  await settled();
   frames[engine] = await frame();
   await page.screenshot({ path: path.join(work, `usage-${engine}.png`) });
   check(await page.locator('#usageBtn .uc-head > span').innerText() === `${name} usage`, `${name}: the card beside follows the tab`);

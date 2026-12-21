@@ -40,6 +40,9 @@ const cardBoxes = () => page.evaluate(() => {
 });
 // (the triangles move on the page's minute clock: both looks are taken within one minute, else again)
 let cardShut, cardOpen;
+// (a page with nothing on file draws once its loading logo's turn ends, 4 s: tested on a page of its own at the end. Here
+// the logo stands still, as for a browser that asks for less motion, and the page is drawn the moment its answers are in.)
+await page.emulateMedia({ reducedMotion: 'reduce' });
 // (the round of the usage page a fresh page opened by itself is over)
 await page.waitForFunction(() => !document.getElementById('usageSync').classList.contains('on'), null, { timeout: 10000 });
 for (let i = 0; i < 3; i++) {
@@ -66,6 +69,7 @@ const curves = () => [...document.querySelectorAll('.usage-page .chart-svg')].ma
 const lines = await page.waitForFunction(`(() => { const c = (${curves})(); return c.length === 2 && c.every((n) => n >= 1) && c; })()`, null, { timeout: 8000 })
   .then((r) => r.jsonValue(), () => page.evaluate(curves));
 check(lines.length === 2 && lines[0] >= 1 && lines[1] >= 1, `the usage page is the level curves (${lines})`);
+await page.emulateMedia({ reducedMotion: null });
 check(await page.locator('#feed').isHidden(), 'it replaces the conversation view');
 { // the sync bar: the round of questions the client puts to the machines for the page (here one, this machine), then gone
   // (as it was when the round ended: the next round can start right after)
@@ -80,7 +84,8 @@ check(await page.locator('#feed').isHidden(), 'it replaces the conversation view
   check(levels.length && levels.at(-1) === 100 && levels.every((v, i) => !i || v >= levels[i - 1]) && seen.at(-1).startsWith('off '),
     `the usage page shows the client reading the machines' samples, as far as they have arrived, and then no more (${seen.join(' | ')})`);
   const bar = page.locator('#usageSync');
-  await soon(() => bar.evaluate((el) => getComputedStyle(el).opacity === '0' && !el.title && el.querySelector('.uc-fill').style.width === '100%'), (v) => v, 'a finished round fades, with its bar full');
+  // (its fade, .9 s, run to its end at once)
+  await soon(() => bar.evaluate((el) => { for (const a of el.getAnimations()) a.finish(); return getComputedStyle(el).opacity === '0' && !el.title && el.querySelector('.uc-fill').style.width === '100%'; }), (v) => v, 'a finished round fades, with its bar full');
 }
 check(await page.evaluate(() => { const v = document.getElementById('usageView'); return v.scrollHeight <= v.clientHeight + 1; }), 'the usage page fits without scrolling');
 

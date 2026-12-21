@@ -5,7 +5,7 @@
 // What the work cost goes one way only: each daemon totals its own machine's transcripts by half hour and
 // knows of no other; the client collects the totals and keeps them all on this computer, and the Usage
 // page of either machine shows the sum.
-import { REPO, PORT, outDir, killDaemon, check, until, finish, startClient, eventStream, wait, daemonAsk, fakeHost } from '../lib.mjs';
+import { REPO, PORT, outDir, killDaemon, check, until, finish, startClient, eventStream, wait, daemonAsk, fakeHost, fireClient, moveClock } from '../lib.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -20,7 +20,7 @@ const LCOST = path.join(S, 'syncbox-cost-here'), RCOST = path.join(S, 'syncbox-c
 // Neither daemon samples by itself or asks the usage API; both are logged in to the same account (the fake Claude Code's).
 const ACCT = accountKey(FAKE_CLAUDE_ACCOUNT);
 const { dir: RDIR, env } = fakeHost('syncbox', { shellEnv: { IRO_TEST_PRICES: '', IRO_COST_DIR: RCOST },
-  extra: { IRO_NO_USAGE_RECORD: '1', IRO_USAGE_SYNC_MS: '1500', IRO_COST_DIR: LCOST } });
+  extra: { IRO_NO_USAGE_RECORD: '1', IRO_COST_DIR: LCOST } });
 fs.mkdirSync(LDIR, { recursive: true });
 
 const HALF = 1800e3;
@@ -74,10 +74,13 @@ try {
     return out;
   };
   const syncIdle = () => T.msgs.filter((m) => m.type === 'partial' && m.op === 'usageSync').at(-1)?.sync === null;
-  // `n` rounds of `text` run from start to end from now on (the client's timer: IRO_USAGE_SYNC_MS).
+  // Until `pred`, the client's timer of rounds (IRO_USAGE_SYNC_MS) run at once each time it isn't yet: a round under way
+  // when it is run lets it be (and is waited for).
+  const synced = (pred, ms, what) => until(async () => (await pred()) || ((await fireClient(PORT, 'usageSync')), false), ms, what);
+  // `n` rounds of `text` run from start to end from now on.
   const moreRounds = (text, n, what) => {
     const from = T.msgs.length;
-    return until(() => syncRounds(T.msgs.slice(from)).filter((r) => r.text === text && r.levels[0] === 0 && r.levels.at(-1) === 100).length >= n, 15000, what);
+    return synced(() => syncRounds(T.msgs.slice(from)).filter((r) => r.text === text && r.levels[0] === 0 && r.levels.at(-1) === 100).length >= n, 15000, what);
   };
 
   // ---- no daemon on this machine: nothing to compare the server with, and its file is left alone ----
@@ -88,7 +91,7 @@ try {
   localDaemon = spawn(process.execPath, [path.join(REPO, 'server', 'daemon.mjs')], { cwd: LDIR, env: { ...env, IRO_TEST_PRICES: DATED }, detached: true, stdio: 'ignore' });
   localDaemon.unref();
   const whole = '0,1,2,3,4,5,6,7,8,9,10,11';
-  await until(() => slots(LDIR).join() === whole && slots(RDIR).join() === whole, 20000, 'both machines have all 12 samples, in order');
+  await synced(() => slots(LDIR).join() === whole && slots(RDIR).join() === whole, 20000, 'both machines have all 12 samples, in order');
   check(slots(LDIR).join() === whole, `this machine got the server's samples (${slots(LDIR)})`);
   check(slots(RDIR).join() === whole, `the server got this machine's (${slots(RDIR)})`);
   check(JSON.stringify(read(LDIR)) === JSON.stringify(read(RDIR)) && JSON.stringify(read(LDIR)[3]) === JSON.stringify(sample(3)), 'a copied sample is the same on both, windows and reset times included');
@@ -96,7 +99,7 @@ try {
 
   // ---- the Usage page's sync bar: each round of questions to the machines, as far as their answers have arrived ----
   {
-    // (rounds go on, on the timer: what was sent up to a moment with none under way)
+    // (rounds go on, on the timer: what was sent up to a moment with none under way; the round above copied them)
     let rounds = [];
     const whole = (r) => r.levels[0] === 0 && r.levels.at(-1) === 100;
     const of = (text) => rounds.filter((r) => r.text === text && whole(r));
@@ -113,7 +116,7 @@ try {
 
   // ---- what the work cost: a daemon counts its own machine only; the client keeps every machine's totals here and adds them up ----
   const both = '2:20,3:70,5:20';
-  await until(async () => costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data) === both && costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === both, 20000, 'the client knows what both machines spent');
+  await synced(async () => costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data) === both && costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === both, 20000, 'the client knows what both machines spent');
   check(costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data) === both, `the Usage page of the server shows both machines' cost (${costOf((await cmd({ type: 'usageCost', engine: 'claude' })).data)})`);
   check(costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data) === both, `and so does this machine's (${costOf((await on('local', { type: 'usageCost', engine: 'claude' })).data)})`);
   const own = async (dir) => costOf((await daemonAsk(dir, { type: 'usageCost', engine: 'claude' }))?.data);
@@ -158,7 +161,7 @@ try {
   const older = (k) => ({ ...sample(0), t: sample(0).t - k * HALF });
   add(RDIR, older(1));
   add(LDIR, older(2));
-  await until(() => read(LDIR).length === 14 && read(RDIR).length === 14, 20000, 'a sample only one side has reaches the other, either way');
+  await synced(() => read(LDIR).length === 14 && read(RDIR).length === 14, 20000, 'a sample only one side has reaches the other, either way');
   const sorted = (xs) => xs.every((x, i) => !i || xs[i - 1].t < x.t);
   check(sorted(read(LDIR)) && sorted(read(RDIR)), 'the files stay in time order');
 
@@ -185,7 +188,7 @@ try {
     check(all?.[0]?.t === OLD && all.length === h[0].length + 1 && !h[0].some((x) => x.t === OLD) && acct.samples[OLD]?.week?.pct === 7,
       `the client keeps the samples from before what a daemon keeps for good, and hands them over when all are asked for (${all?.length} of them, ${h[0].length} in the last 35 days)`);
     check(JSON.stringify(oldCost) === JSON.stringify([OLD, 7, 1, 2, 3, 0]) && claudeOf(LID)?.slots?.[OLD] === 7, `and what the work cost then (${JSON.stringify(oldCost)})`);
-    await until(() => read(LDIR).length === 16 && read(RDIR).length === 16, 20000, 'the newer sample reaches this machine\'s daemon too');
+    await synced(() => read(LDIR).length === 16 && read(RDIR).length === 16, 20000, 'the newer sample reaches this machine\'s daemon too');
   }
 
   // ---- what a daemon takes ----
@@ -218,7 +221,7 @@ try {
     fs.appendFileSync(file(RDIR), many.join(''));
     // (the round after the one that first saw it: by then the client knows how much the server sends)
     const big = () => syncRounds().filter((r) => r.text === 'Reading the usage samples' && r.levels.at(-1) === 100 && new Set(r.levels.filter((v) => v > 0 && v < 100)).size >= 3);
-    await until(() => T.msgs.slice(before).some((m) => m.op === 'usageSync') && big().length >= 2, 30000, 'rounds that read the server\'s long answer have been shown');
+    await synced(() => T.msgs.slice(before).some((m) => m.op === 'usageSync') && big().length >= 2, 30000, 'rounds that read the server\'s long answer have been shown');
     const r = big().at(-1);
     check(r && r.levels.every((v, i) => !i || v >= r.levels[i - 1]), `a long answer moves the bar as it arrives, chunk by chunk (${r?.levels.join(' > ')})`);
     const alone = r ? r.levels.filter((v, i) => r.waiting[i] === 'syncbox') : [];
@@ -236,10 +239,14 @@ try {
       const dir = path.join(S, name);
       fs.rmSync(dir, { recursive: true, force: true });
       fs.mkdirSync(dir, { recursive: true });
+      // The daemon's clock (server/shared.mjs clock): moved on by `step(ms)` where the API's times would be waited out. A
+      // call is noted at that clock as the API sees it (an ask made before a step that arrives after it counts as later, never earlier).
+      let ahead = 0;
+      const now = () => Date.now() + ahead;
       const hits = [];
       const api = http.createServer((q, res) => {
         const [status, headers = {}] = plan[hits.length] || [200];
-        hits.push(Date.now());
+        hits.push(now());
         res.writeHead(status, { 'content-type': 'application/json', ...headers });
         res.end(status === 200 ? JSON.stringify({ five_hour: { utilization: 12, resets_at: resets(3).toISOString() }, seven_day: { utilization: 34, resets_at: resets(90).toISOString() } }) : '{}');
       });
@@ -255,7 +262,8 @@ try {
         await until(() => fs.existsSync(path.join(dir, 'daemon.sock')), 10000, `the daemon with a refusing usage API is up (${name})`);
         const said = (re) => fs.readFileSync(logFile, 'utf8').split('\n').filter((l) => re.test(l)).map((l) => l.replace(/^\S+ /, ''));
         // (`sample`: what the sampler does every minute, here on demand; `limits`: a page asking for the level)
-        await fn({ dir, hits, said, limits: () => daemonAsk(dir, { type: 'limits', engine: 'claude' }), sample: (usageInterval = 30) => daemonAsk(dir, { type: 'setSettings', usageInterval }) });
+        await fn({ dir, hits, said, now, step: async (ms) => { ahead = await moveClock(ms, dir); },
+          limits: () => daemonAsk(dir, { type: 'limits', engine: 'claude' }), sample: (usageInterval = 30) => daemonAsk(dir, { type: 'setSettings', usageInterval }) });
       } finally {
         killDaemon(dir);
         api.close();
@@ -264,25 +272,27 @@ try {
     const untilSlot = async (len, room) => { const left = len - (Date.now() % len); if (left < room) await wait(left + 200); }; // (the slot must not end mid-test)
 
     await untilSlot(HALF, 12000);
-    await refusing('refused-dir', [[429, { 'retry-after': '2' }], [200]], 0.005, async ({ dir, hits, limits, sample }) => { // (asked again after 0.3 s)
-      await limits(); await wait(450); // 429, Retry-After: 2
-      await limits(); await wait(450);
-      await sample(); await wait(450);
+    await refusing('refused-dir', [[429, { 'retry-after': '2' }], [200]], 0.005, async ({ dir, hits, said, limits, sample, step }) => { // (asked again after 0.3 s)
+      const refused = () => said(/usage of claude: nothing \(/).length;
+      await limits(); await until(() => refused() === 1, 5000, 'the first ask is refused'); // 429, Retry-After: 2
+      await step(450); await limits();
+      await step(450); await sample();
       check(hits.length === 1 && !read(dir).length, `after a 429 with Retry-After the API is not asked again before that, and no message is sent yet (${hits.length} call)`);
-      await wait(1500);
-      await sample(); await wait(450); // 200
-      check(hits.length === 2 && read(dir).length === 1 && read(dir)[0].five.pct === 12 && read(dir)[0].t % HALF === 0, `once that has passed it is asked, and its answer is the slot's sample (${hits.length} calls, ${JSON.stringify(read(dir)[0])})`);
+      await step(1500);
+      await sample(); await until(() => read(dir).length, 5000, 'the slot has its sample'); // 200
+      check(hits.length === 2 && hits[1] - hits[0] >= 2000 && read(dir).length === 1 && read(dir)[0].five.pct === 12 && read(dir)[0].t % HALF === 0 && refused() === 1,
+        `once that has passed it is asked (${hits[1] - hits[0]} ms on), and its answer is the slot's sample (${hits.length} calls, ${JSON.stringify(read(dir)[0])})`);
     });
 
     await untilSlot(HALF, 12000);
     const GAP = 600; // (IRO_USAGE_GAP_MIN 0.01: where the daemon waits 5, 10 and 15 minutes, here 0.6, 1.2 and 1.8 s)
-    await refusing('retry-dir', Array(20).fill([429]), 0.01, async ({ dir, hits, said, limits, sample }) => {
+    await refusing('retry-dir', Array(20).fill([429]), 0.01, async ({ dir, hits, said, limits, sample, now, step }) => {
       let early = 0; // (a sample before the 4th query: the message went out too soon)
-      const t0 = Date.now();
-      while (Date.now() - t0 < 16 * GAP) {
+      const t0 = now();
+      while (now() - t0 < 16 * GAP) {
         await sample(); await limits();
-        if (read(dir).length) { if (hits.length < 4) early++; if (Date.now() - hits.at(-1) > 2 * GAP) break; }
-        await wait(100);
+        if (read(dir).length) { if (hits.length < 4) early++; if (now() - hits.at(-1) > 2 * GAP) break; }
+        await step(100); // (the sampler and the page ask again 100 ms later, on the daemon's clock)
       }
       const gaps = hits.slice(1).map((t, i) => t - hits[i]);
       check(hits.length === 4 && gaps.every((g, i) => g >= (i + 1) * GAP && g < (i + 1) * GAP + 1500), `an API that keeps refusing is asked 3 more times, 5, 10 and 15 minutes apart (here ${gaps.map((g) => `${g} ms`).join(', ')}), then no more (${hits.length} calls)`);

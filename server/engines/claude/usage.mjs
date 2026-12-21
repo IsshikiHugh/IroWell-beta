@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { PRICES } from './prices.mjs';
 import { tokensOf } from './translate.mjs';
+import { clock } from '../../shared.mjs';
 
 export const PRICES_VERSION = PRICES.version;
 // What an answer used, as the contract's tokens, and what it cost (null: there is no price for it).
@@ -123,7 +124,7 @@ export function windowsOf(r) {
 const USAGE_API = process.env.IRO_TEST_USAGE_API || 'https://api.anthropic.com/api/oauth/usage';
 let retryUntil = 0;
 export async function fromApi(dir) {
-  if (Date.now() < retryUntil) return { windows: [], retry: retryUntil };
+  if (clock() < retryUntil) return { windows: [], retry: retryUntil };
   let oauth = process.env.IRO_TEST_USAGE_API ? { accessToken: 'test' } : null;
   if (!oauth) try { oauth = JSON.parse(fs.readFileSync(path.join(dir, '.credentials.json'), 'utf8')).claudeAiOauth; } catch {}
   if (!oauth?.accessToken && process.platform === 'darwin' && !process.env.CLAUDE_CONFIG_DIR) {
@@ -141,7 +142,7 @@ export async function fromApi(dir) {
   if (r.ok) return { windows: windowsOf(await r.json()) };
   if (r.status === 401) return null;
   const after = r.status === 429 ? Number(r.headers.get('retry-after')) || 0 : 0;
-  if (after > 0) return { windows: [], retry: (retryUntil = Date.now() + Math.min(after * 1000, 6 * 3600e3)) };
+  if (after > 0) return { windows: [], retry: (retryUntil = clock() + Math.min(after * 1000, 6 * 3600e3)) };
   throw new Error(`the usage API answered ${r.status}`);
 }
 // The limits from a message: the answer to any carries them (the CLI passes them on as a rate_limit_event: a fraction,

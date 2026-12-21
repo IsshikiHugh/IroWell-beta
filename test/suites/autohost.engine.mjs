@@ -5,8 +5,8 @@ export default [
   { match: /^<auto-host>(?![^]*Write the handover)[^]*QUESTION-FOR-HOST/, steps: [{ question: [{ id: 'q', text: 'Which way?', options: [{ id: 'a', label: 'A' }] }], then: (a) => [{ text: a.answers ? 'answered' : `skipped: ${a.reason || ''}` }] }] },
   // (the host's own read, asked first: allowed by IroWell)
   { match: /^<auto-host>(?![^]*Write the handover)[^]*HOST-READS/, steps: [{ tool: 'read', path: 'notes.txt', ask: true, output: 'notes\n' }, { text: 'Read it.' }] },
-  // (a turn of the host's that takes a while: a stop waits for it)
-  { match: /^<auto-host>(?![^]*Write the handover)[^]*HOST-SLOW/, steps: [{ text: 'Looking.' }, { wait: 2500 }, { text: 'Looked.' }] },
+  // (a turn of the host's that takes a while, until the suite ends it (fire('hostSlow')): a stop waits for it)
+  { match: /^<auto-host>(?![^]*Write the handover)[^]*HOST-SLOW/, steps: [{ text: 'Looking.' }, { wait: 60000, name: 'hostSlow' }, { text: 'Looked.' }] },
   { match: /^<auto-host>/, steps: [{ text: 'Noted.' }] },
   { match: /^Sleep (\d+)$/, steps: (m) => [{ tool: 'command', command: 'sleep 600', ms: Number(m[1]) }, { text: 'Woke up.' }] },
   { match: /^Sleep then build (\d+)$/, steps: (m) => [{ tool: 'command', command: 'sleep 600 && make', ms: Number(m[1]) }, { text: 'Built.' }] },

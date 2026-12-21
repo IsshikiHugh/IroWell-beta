@@ -9,6 +9,7 @@
 //                                      subagent's; run: the command really runs (sh, in the session's folder, with its env)
 //   { question: [ … ] }  { form: { … } }   asks, and goes on with { then: (answer) => [ steps ] }
 //   { wait: ms, until? }  { event: { … } }   a pause (until: () => bool, over as soon as it says so); any event of the contract
+//                                      (a pause is the tests' timer `name`, 'fakeWait' if none: server/shared.mjs later)
 //   { task: 'text', ms?, run? }        a background task that outlives the turn, and wakes the session when it is done: a
 //                                      turn headed by its note; run: a command that really runs, the task ends with it
 //   { note: { source, title, … } }     what the engine read that you didn't write (the contract's note item)
@@ -31,6 +32,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { FEATURES, OPS, accessValueProblem, featuresOf, no } from '../contract.mjs';
 import { defineEngine, supports } from '../registry.mjs';
+import { later as timer } from '../../shared.mjs';
 
 const MODELS = [
   { id: 'large', label: 'Large', description: 'For hard work', context: 200000, efforts: ['low', 'medium', 'high', 'max'].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) })), effort: 'medium', cacheMs: 3600000 },
@@ -157,9 +159,9 @@ function create(host, can, { script, pace }) {
       signal?.addEventListener('abort', stop, { once: true });
       p.on('close', (code) => { signal?.removeEventListener('abort', stop); resolve({ output, exit: code ?? 1 }); });
     });
-    const pause = (ms, signal) => new Promise((resolve, reject) => {
+    const pause = (ms, signal, name) => new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
-      const t = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
+      const go = () => { signal?.removeEventListener('abort', stop); resolve(); }, t = name ? timer(name, ms, go) : setTimeout(go, ms);
       const stop = () => { clearTimeout(t); reject(signal.reason); };
       signal?.addEventListener('abort', stop, { once: true });
     });
@@ -229,7 +231,7 @@ function create(host, can, { script, pace }) {
             const a = await ask(s.question ? { kind: 'question', questions: s.question } : { kind: 'form', ...s.form });
             await play(s.then?.(a || { how: 'gone' }) || [], parent);
           } else if (s.wait != null) {
-            if (!s.until) await pause(s.wait, abort.signal);
+            if (!s.until) await pause(s.wait, abort.signal, s.name || 'fakeWait');
             else for (const by = Date.now() + s.wait; !s.until() && Date.now() < by;) await pause(50, abort.signal);
           } else if (s.event) emit({ ...(s.event.type === 'notice' ? { turn: t } : {}), ...s.event });
           else if (s.task) background(s.task, s.ms, s.run);

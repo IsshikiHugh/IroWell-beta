@@ -18,12 +18,14 @@ await addFolder(page, WORK);
 const other = await sidePage(page, errors);
 await blankSession(rpc, WORK, 'another task', other);
 
-const sid = await blankSession(rpc, WORK, 'long task', page);
 // The page knows the session's id, and asks for its list (none yet: that answer must not land after the first add's).
-const asked = page.waitForResponse((r) => r.url().endsWith('/cmd') && JSON.parse(r.request().postData() || '{}').type === 'progress', { timeout: 10000 }).catch(() => {});
+// Every answer to such a read is noted from before the session is opened: it may come before the send's, or after.
+const readFor = new Set();
+page.on('requestfinished', (r) => { const b = r.url().endsWith('/cmd') && JSON.parse(r.postData() || '{}'); if (b?.type === 'progress') readFor.add(b.nativeSessionId); });
+const sid = await blankSession(rpc, WORK, 'long task', page);
 await rpc({ type: 'send', sid, text: 'hello' });
 const ID = await expectSoon(async () => (await logNow(PORT, token)).find((e) => e.sid === sid && e.kind === 'init')?.nativeSessionId, 'the session has its id');
-await asked;
+await until(() => readFor.has(ID), 10000);
 
 const cli = (...args) => {
   try { return execFileSync(process.execPath, [path.join(REPO, 'skills', 'progress', 'progress.mjs'), ...args], { env: cleanEnv({ FAKE_SESSION: ID }), stdio: 'pipe' }).toString(); }
