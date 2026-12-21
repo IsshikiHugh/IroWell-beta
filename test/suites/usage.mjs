@@ -43,6 +43,8 @@ let cardShut, cardOpen;
 // (a page with nothing on file draws once its loading logo's turn ends, 4 s: tested on a page of its own at the end. Here
 // the logo stands still, as for a browser that asks for less motion, and the page is drawn the moment its answers are in.)
 await page.emulateMedia({ reducedMotion: 'reduce' });
+// (what the work cost is on the card by then: it comes after the level, and makes the card taller)
+await page.locator('#usageBtn .uc-spent').first().waitFor({ timeout: 10000 });
 // (the round of the usage page a fresh page opened by itself is over)
 await page.waitForFunction(() => !document.getElementById('usageSync').classList.contains('on'), null, { timeout: 10000 });
 for (let i = 0; i < 3; i++) {
@@ -355,6 +357,10 @@ check(await page.locator('#feed').isVisible(), 'Back returns to the session');
   await lp.goto(`${url}${url.includes('?') ? '&' : '?'}t=${token}`); // (a context of its own: no cookie with the page's key yet)
   await lp.locator('#conn .dot.up').waitFor({ timeout: 10000 });
   await lp.locator('#usageView').waitFor({ timeout: 10000 }); // (a fresh page opens on the usage page: back to an empty one)
+  // (once the answers of that opening are in, kept for the next: a page still learning which engines there are would
+  // open its usage page anew later, and the logo's turn with it)
+  const kept = () => lp.evaluate(() => /"claude":/.test(localStorage.getItem('iro-usage-page')));
+  await until(kept, 10000, 'the first opening\'s answers');
   await lp.click('#usageBack');
   await lp.waitForFunction(() => !document.getElementById('usageSync').classList.contains('on'), null, { timeout: 10000 });
   await lp.evaluate(() => localStorage.removeItem('iro-usage-page')); // (nothing this browser drew before)
@@ -390,7 +396,7 @@ check(await page.locator('#feed').isVisible(), 'Back returns to the session');
   // the answers come 1.2 s into the turn, and are in the page before its clock moves on (it keeps them for the next
   // opening as it gets them: a response seen here may not have been read there yet)
   release();
-  await until(() => lp.evaluate(() => !!localStorage.getItem('iro-usage-page')), 10000, 'the answers to be in the page');
+  await until(kept, 10000, 'the answers to be in the page');
   await lp.clock.fastForward(2600);
   const mid = await lp.evaluate(() => ({ wait: !!document.querySelector('#usageBody .usage-wait svg'), drawn: !!document.querySelector('.usage-page') }));
   await lp.clock.runFor(300); // (frame by frame over the turn's end)
