@@ -2,7 +2,7 @@
 // a fork of the session, with follow-ups, listed in the rail's btw tab, asked while the main turn runs, and still
 // there (and able to go on) after a daemon restart. On the fake engine (btw.engine.mjs); what a Claude session's side
 // question runs as: claude-session.mjs.
-import { PORT, onFakes, startSuite, startSession, newDraft, openFolderHistory, killDaemon, hold, check, expectSoon, seen, waitResults, turn, command, workDir, endSuite, send } from '../lib.mjs';
+import { PORT, onFakes, fire, reconnectNow, until, startSuite, startSession, newDraft, openFolderHistory, killDaemon, hold, check, expectSoon, seen, waitResults, turn, command, workDir, endSuite, send } from '../lib.mjs';
 
 onFakes();
 const WORK = workDir('btw');
@@ -92,6 +92,7 @@ check(await seen(page.locator('.turn').nth(4).locator('.md.assistant').first(), 
 await command(page, '/btw what codeword did I ask you to remember?');
 await expectSoon(async () => /PELICAN/.test(await page.locator('#btw .btw-body').textContent()), '/btw answers while the main turn runs');
 check(!(await page.locator('#busy').isHidden()), '… and the main turn is still running then');
+await until(async () => (await fire('btw-main')) > 0, 5000, 'the main turn let go');
 check(await waitResults(page, 5, { timeout: 30000, approve: false }), 'the main turn finished normally');
 check(await turns() === 5 && !/codeword/i.test(await page.locator('.turn').last().textContent()), 'the side question did not get into the conversation');
 await page.locator('#btw .btw-close').click();
@@ -112,6 +113,7 @@ await page.locator('#btw .btw-close').click();
 // ---- after a daemon restart the thread is still there and goes on ----
 killDaemon();
 await page.getByText('reconnecting to local').waitFor({ timeout: 20000 });
+await reconnectNow(PORT);
 await page.locator('#conn .dot.up').waitFor({ timeout: 20000 });
 await openFolderHistory(page, WORK);
 await page.locator('.hrow', { hasText: 'codeword' }).first().click();

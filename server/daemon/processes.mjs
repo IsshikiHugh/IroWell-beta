@@ -1,6 +1,7 @@
 // Track and stop background processes left by sessions.
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
+import { later, every } from "../shared.mjs";
 
 export function createProcesses(context) {
   const { jobEnded, procEndNote, noteJobs, stopUnitsOf, unitsLeft } = context;
@@ -188,7 +189,7 @@ export function createProcesses(context) {
     sendLeftBehind(scan);
   }
   const SCAN_MS = Number(process.env.IRO_SCAN_MS) || 10000; // (IRO_SCAN_MS: tests scan more often)
-  setInterval(procScan, SCAN_MS);
+  every('procScan', SCAN_MS, procScan); // (the tests: fire('procScan'))
 
   // ---- what a session leaves running stops with it ----
   // When a session's CLI is gone for good (detached, archived, the server stopped, or it ended by itself), the
@@ -203,8 +204,11 @@ export function createProcesses(context) {
     for (const p of procs) try { process.kill(p.pid, 'SIGTERM'); } catch {}
     const job = (async () => {
       const left = () => procs.filter((p) => runs(p.pid));
-      const t0 = Date.now(); // (by the clock: on a busy machine each wait takes longer than it asks)
-      while (Date.now() < t0 + GRACE_MS && left().length) await new Promise((r) => setTimeout(r, 250));
+      // (by the clock: on a busy machine each wait takes longer than it asks. The tests: fire('killGrace'))
+      let over = false, wake = () => {};
+      const grace = later('killGrace', GRACE_MS, () => { over = true; wake(); });
+      while (!over && left().length) await new Promise((r) => { wake = r; setTimeout(r, 250); });
+      clearTimeout(grace);
       if (!left().length) return;
       // (the same processes, by pid and start: not a later one that took the pid. With no scan, each one's
       // start is asked for by itself)
@@ -213,7 +217,7 @@ export function createProcesses(context) {
       for (const p of left()) if (still ? still.has(`${p.pid}@${p.start}`) : startOf(p.pid) === p.start) try { process.kill(p.pid, 'SIGKILL'); } catch {}
     })();
     stopping.add(job);
-    job.finally(() => { stopping.delete(job); setTimeout(procScan, 500); });
+    job.finally(() => { stopping.delete(job); later('procScan', 500, procScan); });
     return job;
   }
   function stopLeftovers(s) {

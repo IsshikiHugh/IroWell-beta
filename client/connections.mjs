@@ -10,7 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { lines, parseLine, PROTOCOL } from '../server/shared.mjs';
+import { lines, parseLine, PROTOCOL, later } from '../server/shared.mjs';
 import { writeAtomic } from './skills.mjs';
 import { SSH_ATTACH, NOT_INSTALLED, ensurePackages } from './run.mjs';
 import { textFrame } from './web.mjs';
@@ -315,7 +315,7 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
       const wait = c.now ? 0 : c.retry; // (Reconnect now: at once)
       c.now = false;
       console.error(`transport to ${c.host || 'this machine'} exited (${code}); reconnecting in ${wait / 1000}s`);
-      c.reconnectTimer = setTimeout(() => { c.reconnectTimer = null; if (!c.gone) connect(c); }, wait);
+      c.reconnectTimer = later('reconnect', wait, () => { c.reconnectTimer = null; if (!c.gone) connect(c); }); // (the tests: fireClient(port, 'reconnect'))
       c.retry = Math.min(c.retry * 2, 15000);
     };
     if (c.local) {

@@ -2,14 +2,18 @@
 // tab's title, steady options, own answer, folding); Always allow; two sessions and a reload; Enter sends; the
 // logo under the feed while the engine works; a dropped transport shown in the page. (What Claude is told of an
 // answer and of Always allow: test/suites/claude-feed.mjs.)
-import { PORT, startSuite, startSession, workDir, check, expectSoon, until, wait, seen, reloadPage, endSuite, onFakes, send, brandLogo } from '../lib.mjs';
+import { PORT, startSuite, startSession, workDir, check, expectSoon, until, wait, fire, pageUrl, reconnectNow, seen, reloadPage, endSuite, onFakes, send, brandLogo } from '../lib.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
 onFakes();
 
 const WORK = workDir('session-work');
-const { client, browser, page, errors } = await startSuite(PORT, { viewport: { width: 1300, height: 900 }, dialog: 'dismiss' });
+const { client, browser, page, errors } = await startSuite(PORT, { viewport: { width: 1300, height: 900 }, dialog: 'dismiss', goto: false });
+// The page's clock is the suite's (Playwright's, going on as time does): the logo's lingering turn is moved on, not waited out.
+await page.clock.install();
+await page.goto(pageUrl(PORT));
+await page.locator('#conn .dot.up').waitFor({ timeout: 10000 });
 
 // ---- a missing directory can't be added as a folder ----
 await page.click('#addFolder');
@@ -47,6 +51,7 @@ check(await page.locator('.tool.asking:has(.q) .tool-head').evaluate((hd) => { h
 await page.click('.approval button:has-text("Submit")');
 await page.locator('.tool.answered .ask-done').waitFor({ timeout: 10000 });
 await expectSoon(() => page.evaluate(() => !document.title.includes('\u{1F514}')), 'the bell goes once the question is answered');
+await until(async () => (await fire('asked')) > 0, 5000, 'the turn let go'); // (the turn goes on to the edit, once it waits there)
 const answered = page.locator('.tool.answered');
 check(await answered.locator('label:has-text("Blue") input').evaluate((i) => i.checked && i.disabled)
   && await answered.locator('label:has-text("Red") input').evaluate((i) => !i.checked)
@@ -100,6 +105,7 @@ await send(page, 'Reply with just: third');
 const thinking = await page.waitForFunction(() => document.getElementById('feed').lastElementChild?.matches('.feed-thinking:not(.idle)') && !!document.querySelector('.feed-thinking svg'), null, { timeout: 10000 }).then(() => true, () => false);
 await page.locator('.md.assistant:not(.live)', { hasText: 'third' }).waitFor({ timeout: 15000 });
 check(await page.$eval('#input', (e) => e.value) === '', 'Enter sends and clears the input');
+await page.clock.fastForward(4000); // (to the end of the logo's turn)
 // (it hides, keeping its place: the feed does not jump)
 const gone = await page.waitForFunction(() => getComputedStyle(document.querySelector('.feed-thinking')).visibility === 'hidden', null, { timeout: 10000 }).then(() => true, () => false);
 check(thinking && gone, `while the engine works the logo turns under the latest message, and it hides once the turn is over (${thinking}, ${gone})`);
@@ -114,6 +120,7 @@ check(await page.locator('#send').isDisabled(), 'the input is disabled while rec
   const a = await logo();
   check(await until(async () => await logo() !== a, 1500), 'the sidebar\'s logo turns while it reconnects');
 }
+await reconnectNow(PORT);
 check(await seen(page.locator('#conn .dot.up'), 10000), 'it reconnects on its own');
 
 await endSuite({ browser, client, errors });

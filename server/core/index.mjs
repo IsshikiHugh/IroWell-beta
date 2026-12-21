@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { COLD_TOKENS, queuedSessionCommand } from '../shared.mjs';
+import { COLD_TOKENS, queuedSessionCommand, later } from '../shared.mjs';
 import { KEEP_DAYS, accountKey, slotsOf } from '../usage.mjs';
 import { OPS } from '../engines/contract.mjs';
 import { openEngine } from '../engines/registry.mjs';
@@ -328,7 +328,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     s.outbox.push(m);
     if (quiet && s.outbox.length === 1 && holdMs > 0 && input.hold !== false && !isCompact(s, m)) { // held for a moment: a Stop before then takes it back
       announce(s, m);
-      s.hold = setTimeout(() => { s.hold = null; void drain(s); }, holdMs);
+      s.hold = later('hold', holdMs, () => { s.hold = null; void drain(s); }); // (the tests: fire('hold'))
       return showQueue(s);
     }
     if (s.hold) { clearTimeout(s.hold); s.hold = null; }

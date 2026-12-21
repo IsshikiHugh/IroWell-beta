@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { slackText, chunks, message } from './slack.mjs';
+import { later as fireable } from './shared.mjs';
 
 export { chunks }; // (a long text in messages Slack takes: ./slack.mjs)
 
@@ -233,7 +234,7 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
           break;
         } catch (e) {
           if (!NETWORK.test(e.message)) { log('forward: slack', it.op, e.message); break; }
-          await sleep(wait);
+          await new Promise((r) => fireable('slackRetry', wait, r).unref?.()); // (the tests: fire('slackRetry'))
           wait = Math.min(30_000, wait * 2);
         }
       }
@@ -393,7 +394,7 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
         r.state = e.state;
         if (e.state === 'ended') r.closed = true;
         // (its CLI ended by itself, an error say: forwarding ends, as on a detach)
-        if (e.state === 'ended' && live && on(r.cid)) { const cid = r.cid; setTimeout(() => { if (on(cid) && !liveRow(cid)) stop(cid); }, 3000).unref?.(); }
+        if (e.state === 'ended' && live && on(r.cid)) { const cid = r.cid; fireable('forwardEnd', 3000, () => { if (on(cid) && !liveRow(cid)) stop(cid); }).unref?.(); }
         if (live && on(r.cid)) {
           if (e.state === 'running') later(() => working(r.cid));
           // (a turn that ended with no result: its last message goes)
@@ -403,7 +404,8 @@ export function createForward({ DIR, log, events, call, partial, retiring, link 
       case 'closed':
         r.closed = true;
         // (detached, or its daemon gone; an update's handover runs it on under the same sid: that is not an end)
-        if (live && on(r.cid)) { const cid = r.cid; setTimeout(() => { if (on(cid) && !liveRow(cid)) stop(cid); }, 3000).unref?.(); }
+        // (the tests: fire('forwardEnd'))
+        if (live && on(r.cid)) { const cid = r.cid; fireable('forwardEnd', 3000, () => { if (on(cid) && !liveRow(cid)) stop(cid); }).unref?.(); }
         break;
       case 'archived':
         rows.delete(e.sid);

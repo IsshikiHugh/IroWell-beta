@@ -1,12 +1,17 @@
 // A session's states on the page: the status dot (busy / background / idle / unseen, its rings, the logo
 // that turns meanwhile), the activity line and the Tasks tab, Detach / Reattach, Ctrl+C, a daemon restart,
 // and the rail's width. On the fake engine; Claude's Bash, background Bash and transcript: test/suites/claude-feed.mjs.
-import { PORT, startSuite, startSession, killDaemon, check, until, wait, hold, turn, waitResults, workDir, expectSoon, command, reloadPage, eventStream, endSuite, onFakes, send, brandLogo } from '../lib.mjs';
+import { PORT, startSuite, startSession, killDaemon, check, until, wait, fire, pageUrl, reconnectNow, hold, turn, waitResults, workDir, expectSoon, command, reloadPage, eventStream, endSuite, onFakes, send, brandLogo } from '../lib.mjs';
 
 onFakes();
 
 const WORK = workDir('work-states');
-const { client, token, browser, page, errors } = await startSuite(PORT);
+const { client, token, browser, page, errors } = await startSuite(PORT, { goto: false });
+// The page's clock is the suite's (Playwright's, going on as time does): where a check is about the page's own timers (the
+// turn's seconds, the end of the logo's turn) it is moved on, not waited out.
+await page.clock.install();
+await page.goto(pageUrl(PORT));
+await page.locator('#conn .dot.up').waitFor({ timeout: 10000 });
 const T = eventStream(PORT, token);
 const dotClass = () => page.locator('.sess.active .dot').getAttribute('class');
 const rowDot = () => page.locator(`.folder[data-dir="${WORK}"] .sess .dot`).first().getAttribute('class');
@@ -27,11 +32,14 @@ await expectSoon(() => page.locator('#busy').isVisible(), 'the activity line sho
 {
   const label = await expectSoon(async () => { const l = await page.locator('#act-label').textContent(); return /^Running Shell.* · \d+s$/.test(l) && l; }, 'it names the running tool and how long it has run');
   const m1 = await page.locator('#act-meta').textContent();
+  await page.clock.fastForward(1000);
   await until(async () => (await page.locator('#act-meta').textContent()) !== m1, 2500);
   const m2 = await page.locator('#act-meta').textContent();
   check(m1 !== m2 && /^turn \d+s$/.test(m2), `the turn's timer counts (${m1} → ${m2}; ${label})`);
+  await fire('heartbeat'); // (every 3 s)
   check(await until(() => T.msgs.some((m) => m.type === 'partial' && m.op === 'tick'), 4000), 'the daemon\'s heartbeat arrives while the turn runs');
 }
+await until(async () => (await fire('four')) > 0, 5000, 'the command let go'); // (the command ends)
 check(await waitResults(page, 1, { timeout: 20000 }), 'the turn finishes');
 const turnDone = Date.now();
 check(await page.locator('#busy').waitFor({ state: 'hidden', timeout: 5000 }).then(() => true, () => false), 'the activity line goes once the session is idle');
@@ -89,32 +97,37 @@ check((await page.locator('#runlist .run-item').first().textContent()).startsWit
   const sid = await page.locator('.sess.active').getAttribute('data-sid');
   const title = await page.locator('.sess.active .sess-title').textContent();
   for (let i = 0; i < 12; i++) {
+    const n = await page.evaluate(() => window.__dot.rebuilt);
     await page.evaluate(([sid, title]) => fetch('/cmd', { method: 'POST', headers: { 'content-type': 'application/json', 'x-token': document.querySelector('meta[name=token]').content }, body: JSON.stringify({ type: 'rename', sid, title }) }), [sid, `${title} ${i}`]);
-    await wait(250);
+    await page.waitForFunction((n) => window.__dot.rebuilt > n, n, { timeout: 2000 }).catch(() => {}); // (the row drawn anew)
   }
+  await page.waitForFunction(() => window.__dot.frames > 30, null, { timeout: 5000 }).catch(() => {});
   await page.evaluate(([sid, title]) => fetch('/cmd', { method: 'POST', headers: { 'content-type': 'application/json', 'x-token': document.querySelector('meta[name=token]').content }, body: JSON.stringify({ type: 'rename', sid, title }) }), [sid, title]);
   const d = await page.evaluate(() => { window.__dot.stop = true; return window.__dot; });
   check(d.frames > 30 && d.rebuilt >= 10 && d.snaps === 0, `the dot's ring carries on through ${d.rebuilt} sidebar rebuilds (${d.snaps} rings cut short, ${d.frames} frames)`);
 }
 
 // ---- a turn that ends while you are elsewhere: two rings on its dot until you open the session ----
-// The sidebar's logo, as drawn now (it turns while some dot sends out two rings).
-const brand = () => brandLogo(page);
-// (looked at over 0.8 s: a turn holds a shape for at most 0.5 s)
-const brandMoving = async () => { const a = await brand(); await wait(400); const b = await brand(); await wait(400); return a !== b || b !== await brand(); };
+// The sidebar's logo (it turns while some dot sends out two rings): turning, its frames shown one after another.
+const brandMoving = () => page.evaluate(() => {
+  const box = document.querySelector('.brand-logo .logo-motion');
+  return !!box?.classList.contains('turning') && box.querySelector('.logo-frames canvas').getAnimations().some((a) => a.playState === 'running');
+});
 async function turnWhileAway({ logo = false } = {}) {
   await send(page, 'Take a moment, then reply with just: ok');
   await page.waitForFunction(() => !document.getElementById('stop').disabled, null, { timeout: 5000 }).catch(() => {});
   await page.click(`.folder[data-dir="${WORK}"] .folder-new`);
   await page.locator('.draft-intro').waitFor({ timeout: 5000 });
   const working = await rowDot();
+  await until(async () => (await fire('moment')) > 0, 5000, 'the turn let go'); // (the turn ends, while you are away)
   await page.waitForFunction(() => document.querySelector('.sess .dot.unseen'), null, { timeout: 10000 }).catch(() => {});
   const away = await rowDot();
-  const turning = logo && await brandMoving();
+  const turning = logo && await until(brandMoving, 3000);
   await workRows.first().click();
   const back = await dotClass();
-  // (the logo's turn under way ends first: within one turn, 4 s)
-  const stops = logo && await until(async () => !(await brandMoving()), 6000);
+  // (the logo's turn under way ends first: within one turn, 4 s, moved on here)
+  if (logo) await page.clock.fastForward(4000);
+  const stops = logo && await until(async () => !(await brandMoving()) && /^M/.test(await brandLogo(page)), 3000);
   return { working, away, back, turning, stops };
 }
 {
@@ -191,6 +204,7 @@ check(await until(async () => (await dotClass()) === 'dot st-idle', 3000) && awa
 
 // ---- a daemon restart: still listed, detached, with its colour and conversation; sending reattaches ----
 killDaemon();
+await reconnectNow(PORT);
 await page.waitForFunction(() => /reconnecting/.test(document.getElementById('conn').textContent), null, { timeout: 10000 }).catch(() => {});
 await page.locator('#conn .dot.up').waitFor({ timeout: 20000 });
 await workRows.first().waitFor({ timeout: 5000 }).catch(() => {});

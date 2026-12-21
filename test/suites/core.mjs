@@ -2,11 +2,11 @@
 // held message, requests to the user, going back, branching, ending and coming back, and refusing what an engine lacks.
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, eventStream, finish, killDaemon, outDir, PORT, REPO, startClient, until, wait } from '../lib.mjs';
+import { check, eventStream, finish, fire, killDaemon, outDir, PORT, REPO, startClient, until } from '../lib.mjs';
 
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'core-'));
 process.env.IRO_TEST_ENGINES = path.join(REPO, 'test/fixtures/fake-engines.mjs');
-process.env.IRO_HOLD_MS = '700';
+delete process.env.IRO_HOLD_MS; // (a message to an idle session is held the daemon's moment, 5 s: test/lib.mjs sends at once)
 let { client, cmd, must, token } = await startClient(PORT);
 let st = eventStream(PORT, token);
 await until(() => st.up, 10000, 'the daemon');
@@ -18,10 +18,13 @@ const asks = (sid) => evs(sid, 'ask').filter((e) => !evs(sid, 'ask.done').some((
 const sent = (sid) => st.of(sid).filter((e) => e.kind === 'user_text').map((e) => e.text);
 const native = (sid) => st.of(sid).filter((e) => e.kind === 'init').pop()?.nativeSessionId;
 const partials = (sid, op) => st.msgs.filter((m) => m.type === 'partial' && m.sid === sid && m.op === op);
+// The held moment over now (server/core hold): a message to an idle session goes at once, as the suite does not test the moment there.
+const go = () => fire('hold');
 async function open(engine = 'fake-a', more = {}) { return (await must({ type: 'new', engine, cwd: work, blank: true, ...more })).sid; }
 async function say(sid, text, more = {}) {
   const n = ends(sid);
   await must({ type: 'send', sid, text, ...more });
+  await go();
   await until(() => ends(sid) > n && st.state(sid) === 'idle', 15000, `the turn of "${text}"`);
   return texts(sid).at(-1);
 }
@@ -35,6 +38,7 @@ check(/no such operation/.test((await cmd({ type: 'engine', engine: 'fake-a', op
 
 // ---- one turn ----
 const a = (await must({ type: 'new', engine: 'fake-a', cwd: work, text: 'Think, then say hello' })).sid;
+await go();
 await until(() => ends(a) === 1, 15000, 'the first turn');
 {
   const l = st.of(a), at = (f) => l.findIndex(f);
@@ -71,6 +75,7 @@ await until(() => ends(a) === 1, 15000, 'the first turn');
   check(r.unsent.text === 'too soon' && st.state(s) === 'idle' && !evs(s, 'turn.start').length, 'Stop within the held moment takes the message back, as if never sent');
 
   await must({ type: 'send', sid: s, text: 'Work for 4000' });
+  await go();
   await until(() => evs(s, 'turn.start').length === 1, 5000, 'a long turn');
   for (const t of ['Reply with just: one', 'Reply with just: two', 'Reply with just: three']) await must({ type: 'send', sid: s, text: t });
   await until(() => st.queue(s).length === 3, 3000, 'three wait');
@@ -88,17 +93,20 @@ await until(() => ends(a) === 1, 15000, 'the first turn');
 {
   const s = await open();
   await must({ type: 'send', sid: s, text: 'Ask before rm x' });
+  await go();
   await until(() => asks(s).length && st.state(s) === 'waiting', 5000, 'the request, and the session waits for you');
   await must({ type: 'answer', sid: s, rid: asks(s)[0].ev.id, choice: 'no', reason: 'Use mv instead' });
   await until(() => ends(s) === 1, 5000, 'the turn goes on');
   check(texts(s).some((t) => t.includes('Use mv instead')), 'a denial says what to do instead');
   check(/already been answered/.test((await cmd({ type: 'answer', sid: s, rid: 'x', choice: 'yes' })).error), 'a request that is gone says so');
   await must({ type: 'send', sid: s, text: 'Ask me' });
+  await go();
   await until(() => asks(s).length, 5000, 'a question');
   await must({ type: 'answer', sid: s, rid: asks(s)[0].ev.id, answers: { colour: ['blue'] } });
   await until(() => ends(s) === 2, 5000, 'answered');
   check(texts(s).at(-1) === 'You chose blue.', 'an answer arrives');
   await must({ type: 'send', sid: s, text: 'Ask me' });
+  await go();
   await until(() => asks(s).length, 5000, 'another question');
   await must({ type: 'interrupt', sid: s });
   await until(() => st.state(s) === 'idle', 5000, 'stopped');
@@ -155,6 +163,7 @@ let b;
   await say(s, 'Fail please');
   check(evs(s, 'turn.end')[0].ev.error === 'the model is overloaded', 'a failed turn says why');
   await must({ type: 'send', sid: s, text: 'Crash' });
+  await go();
   await until(() => st.state(s) === 'ended', 5000, 'the engine dies');
   check(/Reattach to go on/.test(st.errors(s).at(-1)), 'a session whose engine died says how to go on');
   const again = (await must({ type: 'resume', engine: 'fake-a', nativeSessionId: native(s), cwd: work })).sid;
@@ -186,6 +195,7 @@ let b;
   const id = native(b);
   const busy = await open();
   await must({ type: 'send', sid: busy, text: 'Work for 60000' });
+  await go();
   await until(() => evs(busy, 'turn.start').length, 5000, 'a turn runs');
   await must({ type: 'send', sid: busy, text: 'Reply with just: kept' });
   await until(() => st.queue(busy).length === 1, 3000, 'one waits');
@@ -193,7 +203,6 @@ let b;
   st.req.destroy();
   client.kill();
   killDaemon();
-  await wait(500);
   ({ client, cmd, must, token } = await startClient(PORT));
   st = eventStream(PORT, token);
   const row = (n) => st.events.find((e) => e.kind === 'created' && e.nativeSessionId === n);

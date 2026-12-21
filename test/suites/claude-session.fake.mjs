@@ -90,7 +90,7 @@ export default [
     return (function* () {
       yield { text: lines.slice(0, 20).join('\n') };
       for (const end = Date.now() + 20000; !fs.existsSync(ASKED) && Date.now() < end;) yield { sleep: 100 };
-      yield { sleep: 1200 };
+      yield { gate: 'btw-main' }; // (the side answer reaches the page meanwhile: the suite then lets the turn go on)
       yield { text: lines.slice(20).join('\n') };
     })();
   } },

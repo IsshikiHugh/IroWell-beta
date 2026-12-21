@@ -40,10 +40,11 @@ export default [
     const { sr, bf1, bf2 } = JSON.parse(m[1]);
     return [{ tool: 'command', run: true, command: `${sr} --user --unit=${bf1} sleep 600; ${sr} --user --unit=${bf2} sleep 600`, describe: 'Start two more units' }, { text: 'started' }];
   } },
-  // `Start a unit, then crash: {sr, unit}`: the session ends by itself, its unit left running
+  // `Start a unit, then crash: {sr, unit}`: the session ends by itself, its unit left running (once the suite has seen it
+  // bound to the session: fire('crash'))
   { match: /^Start a unit, then crash: (.*)$/, steps: (m) => {
     const { sr, unit } = JSON.parse(m[1]);
-    return [{ tool: 'command', run: true, command: `${sr} --user --unit=${unit} sleep 600`, describe: 'Start a unit' }, { wait: 2000 }, { crash: 'the engine’s process ended' }];
+    return [{ tool: 'command', run: true, command: `${sr} --user --unit=${unit} sleep 600`, describe: 'Start a unit' }, { wait: 60000, gate: 'crash' }, { crash: 'the engine’s process ended' }];
   } },
   // a turn that stays busy until the suite lets it go (the file go-turn)
   { match: /^Hold on until go-turn/, steps: [

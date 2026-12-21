@@ -349,6 +349,8 @@ function toolResult(toolUseId, result, { parent = null, isError = false, useResu
 //                              for real (in the session's folder), AskUserQuestion with the user's answers;
 //                              `result` (a string, or (input, answers) => string) stands in for the output
 // { sleep: ms }                holds the turn busy (an interrupt ends it)
+// { gate: 'name' }             holds the turn busy until the suite opens the gate (test/lib.mjs openGate: a file
+//                              gates/<name> in $CLAUDE_CONFIG_DIR, taken away as the turn goes past it), or an interrupt
 // { agent: { description, prompt?, steps, background? } }
 //                              a subagent: its steps run under its own tool_use, then its report
 // { background: { command, description?, after? } }
@@ -371,6 +373,7 @@ async function run(steps, signal, parent, ctx) {
     if (st.text != null) { const t = String(typeof st.text === 'function' ? st.text(ctx) : st.text); assistant([{ type: 'text', text: t }], { parent }); if (!parent) ctx.lastText = t; }
     else if (st.thinking != null) assistant([{ type: 'thinking', thinking: String(st.thinking), signature: 'fake' }], { parent });
     else if (st.sleep) await sleep(st.sleep, signal);
+    else if (st.gate) await gate(st.gate, signal);
     else if (st.tool) await tool(st, signal, parent, ctx);
     else if (st.agent) await agent(st.agent, signal, parent, ctx);
     else if (st.background) background(st.background, parent);
@@ -382,6 +385,12 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
   const t = setTimeout(resolve, ms);
   signal.addEventListener('abort', () => { clearTimeout(t); reject(new Error('interrupted')); }, { once: true });
 });
+// (looked for every 20 ms: the suite's file comes from another process)
+async function gate(name, signal) {
+  const file = path.join(CONFIG, 'gates', name);
+  while (!exists(file)) await sleep(20, signal);
+  fs.rmSync(file, { force: true });
+}
 async function tool(st, signal, parent, ctx) {
   const id = `toolu_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
   let input = st.input || {};

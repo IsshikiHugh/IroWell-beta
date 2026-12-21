@@ -3,6 +3,8 @@
 import fs from 'node:fs';
 
 export default [
+  // (a long turn, over when the suite lets it go: fire('feed-long'))
+  { match: /^Work until let go$/, steps: [{ text: 'Working.' }, { wait: 60000, gate: 'feed-long' }, { text: 'Finished.' }] },
   { match: /^Start a helper/, steps: [
     { tool: 'agent', id: 'late-agent', prompt: 'Clean up', describe: 'Helper', agent: 'explorer', output: 'Started.', steps: [{ tool: 'command', id: 'late-cmd', command: 'rm -r build', describe: 'Remove the build', output: '' }] },
     { text: 'The helper is started.' },

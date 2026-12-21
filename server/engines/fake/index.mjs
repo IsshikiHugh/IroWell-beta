@@ -4,11 +4,13 @@
 // What it answers is a list of steps, found by the first rule that matches the message: `script` (a list of rules, or
 // the path of a module with one as its default export, read afresh each turn), then the built-in ones (RULES). A rule is
 // { match: RegExp or (text, ctx) => bool, steps: [ … ] or (match, ctx) => [ … ] }. The steps (see STEP):
-//   { text }  { thinking }             said in pieces
+//   { text }  { thinking }             said in pieces (whole: true, in one: a long answer only read at its end)
 //   { tool: 'command', command, output, name?, ms?, ask?, failed?, steps?, run? }   a card; ask: needs a yes first; steps: a
 //                                      subagent's; run: the command really runs (sh, in the session's folder, with its env)
 //   { question: [ … ] }  { form: { … } }   asks, and goes on with { then: (answer) => [ steps ] }
 //   { wait: ms, until? }  { event: { … } }   a pause (until: () => bool, over as soon as it says so); any event of the contract
+//   … gate: 'name' (on a wait, or a tool with ms)  the pause also ends when a test fires the name (test/lib.mjs fire(name),
+//                                      server/shared.mjs later): a step the suite lets go of, not one it waits out
 //   { task: 'text', ms?, run? }        a background task that outlives the turn, and wakes the session when it is done: a
 //                                      turn headed by its note; run: a command that really runs, the task ends with it
 //   { note: { source, title, … } }     what the engine read that you didn't write (the contract's note item)
@@ -31,6 +33,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { FEATURES, OPS, accessValueProblem, featuresOf, no } from '../contract.mjs';
 import { defineEngine, supports } from '../registry.mjs';
+import { later as fireable } from '../../shared.mjs';
 
 const MODELS = [
   { id: 'large', label: 'Large', description: 'For hard work', context: 200000, efforts: ['low', 'medium', 'high', 'max'].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) })), effort: 'medium', cacheMs: 3600000 },
@@ -60,7 +63,7 @@ const RULES = [
   { match: /^Crash/, steps: () => [{ text: 'Trying.' }, { crash: 'the engine’s process ended' }] },
   { match: /^Show a notice/, steps: () => [{ event: { type: 'notice', code: 'retry', level: 'warn', text: 'Overloaded; trying again' } }, { text: 'It worked the second time.' }] },
   // (all the engine was given, for the tests that want to know whether it arrived)
-  { match: /^What were you given/, steps: (m, ctx) => [{ text: JSON.stringify({ instructions: ctx.instructions, skills: ctx.skills, tools: ctx.tools, env: ctx.env, notes: ctx.message.notes, images: (ctx.message.images || []).map((i) => i.type), named: ctx.message.skills, model: ctx.model, effort: ctx.effort, access: ctx.access }) }] },
+  { match: /^What were you given/, steps: (m, ctx) => [{ whole: true, text: JSON.stringify({ instructions: ctx.instructions, skills: ctx.skills, tools: ctx.tools, env: ctx.env, notes: ctx.message.notes, images: (ctx.message.images || []).map((i) => i.type), named: ctx.message.skills, model: ctx.model, effort: ctx.effort, access: ctx.access }) }] },
   { match: /^Use (list_servers|list_sessions|read_session|send_to_session|auto_host)\b\s*([^]*)$/, steps: (m) => [{ use: { tool: m[1], args: m[2].trim() ? JSON.parse(m[2]) : {} } }, { text: 'Used it.' }] },
   { match: /^How many turns/, steps: (m, ctx) => [{ text: `${ctx.turns.length} before this one` }] },
   { match: /./s, steps: () => [{ text: 'OK' }] },
@@ -157,9 +160,10 @@ function create(host, can, { script, pace }) {
       signal?.addEventListener('abort', stop, { once: true });
       p.on('close', (code) => { signal?.removeEventListener('abort', stop); resolve({ output, exit: code ?? 1 }); });
     });
-    const pause = (ms, signal) => new Promise((resolve, reject) => {
+    const pause = (ms, signal, gate) => new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
-      const t = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
+      const go = () => { signal?.removeEventListener('abort', stop); resolve(); };
+      const t = gate ? fireable(gate, ms, go) : setTimeout(go, ms);
       const stop = () => { clearTimeout(t); reject(signal.reason); };
       signal?.addEventListener('abort', stop, { once: true });
     });
@@ -184,8 +188,8 @@ function create(host, can, { script, pace }) {
         S.asks.set(q.id, (answer) => { S.asks.delete(q.id); abort.signal.removeEventListener('abort', gone); emit({ type: 'ask.done', id: q.id, how: 'answered', ...answer }); resolve({ how: 'answered', ...answer }); });
         abort.signal.addEventListener('abort', gone, { once: true });
       });
-      const pieces = async (i, of, field, text) => {
-        for (const part of String(text).match(/[^]{1,12}/g) || []) {
+      const pieces = async (i, of, field, text, whole) => {
+        for (const part of (whole ? [String(text)] : String(text).match(/[^]{1,12}/g)) || []) {
           i[field] = (i[field] || '') + part;
           if (emit({ type: 'delta', item: i.id, of, text: part }) || of === 'text') await pause(pace, abort.signal);
         }
@@ -197,7 +201,7 @@ function create(host, can, { script, pace }) {
           if (s.text != null) {
             const i = { id: randomUUID(), kind: 'text', text: '', ...inside };
             item('start', i);
-            await pieces(i, 'text', 'text', s.text);
+            await pieces(i, 'text', 'text', s.text, s.whole);
             run.out += tokens(s.text);
             item('end', i);
           } else if (s.thinking != null) {
@@ -206,7 +210,7 @@ function create(host, can, { script, pace }) {
             await pieces(i, 'thinking', 'text', s.thinking);
             item('end', i);
           } else if (s.tool) {
-            const { ask: wants, ms = 0, steps: within, output, exit, failed, run: real, ...shown } = s;
+            const { ask: wants, ms = 0, gate, steps: within, output, exit, failed, run: real, ...shown } = s;
             const i = { id: randomUUID(), kind: 'tool', name: TOOL_NAMES[s.tool], ...shown, ...inside };
             item('start', i);
             const key = `${s.tool} ${s.command || ''}`;
@@ -223,13 +227,13 @@ function create(host, can, { script, pace }) {
               continue;
             }
             if (output != null) await pieces(i, 'output', 'output', output);
-            if (ms) await pause(ms, abort.signal);
+            if (ms) await pause(ms, abort.signal, gate);
             item('end', { ...i, ...(exit != null ? { exit } : {}), ...(failed ? { failed: true } : {}) });
           } else if (s.question || s.form) {
             const a = await ask(s.question ? { kind: 'question', questions: s.question } : { kind: 'form', ...s.form });
             await play(s.then?.(a || { how: 'gone' }) || [], parent);
           } else if (s.wait != null) {
-            if (!s.until) await pause(s.wait, abort.signal);
+            if (!s.until) await pause(s.wait, abort.signal, s.gate);
             else for (const by = Date.now() + s.wait; !s.until() && Date.now() < by;) await pause(50, abort.signal);
           } else if (s.event) emit({ ...(s.event.type === 'notice' ? { turn: t } : {}), ...s.event });
           else if (s.task) background(s.task, s.ms, s.run);

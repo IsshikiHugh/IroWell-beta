@@ -1,6 +1,7 @@
 // Report background job completion to its session.
 import path from "node:path";
 import fs from "node:fs";
+import { later } from "../shared.mjs";
 
 export function createJobs(context) {
   const { unitScan } = context;
@@ -71,7 +72,7 @@ export function createJobs(context) {
     (s.reports ||= []).push({ text, done });
     // (a moment later: the others that ended in the same scan, whose notes are still being read, go with it)
     clearTimeout(s.reportTimer);
-    s.reportTimer = setTimeout(() => context.core.report(s), 1500);
+    s.reportTimer = later('report', 1500, () => context.core.report(s)); // (the tests: fire('report'))
   }
   // Each command of a session (what it ran, when, the units its output says it started), as it starts and as it ends:
   // what started a unit or a process, and what stopped one. An engine may give the shell it ran it with around it
@@ -81,7 +82,7 @@ export function createJobs(context) {
     if (ended) {
       if (!c) return;
       c.t1 = Date.now();
-      if (/\bsystemd-run\b/.test(c.cmd) && item.output) { c.units = context.units.startedUnits(item.output); setTimeout(unitScan, 1000); }
+      if (/\bsystemd-run\b/.test(c.cmd) && item.output) { c.units = context.units.startedUnits(item.output); later('unitScan', 1000, unitScan); }
       return;
     }
     if (c) return; // (told of it again as it goes on)

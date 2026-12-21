@@ -1,13 +1,12 @@
 // Left running: what sessions that have ended left behind shows by the server's name, by session, and stops there
-// (a job whole; one that ignores SIGTERM gets SIGKILL a grace later: 2.5 s here, IRO_KILL_GRACE_MS). Then stopping
+// (a job whole; one that ignores SIGTERM gets SIGKILL a grace later: 5 s, over here when the suite fires it). Then stopping
 // the server: the ⏻ button, Start server, and client.mjs --stop.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { CLIENT, PORT, check, until, wait, startSuite, cleanEnv, hold, seen, endSuite } from '../lib.mjs';
+import { CLIENT, PORT, check, until, fire, fireClient, startSuite, cleanEnv, hold, seen, endSuite } from '../lib.mjs';
 
-process.env.IRO_KILL_GRACE_MS = '2500'; // (a hold takes 1.2 s of it: the check that it still runs comes after)
 const api = await startSuite(PORT);
 const { page, cmd: rpc } = api;
 
@@ -54,11 +53,13 @@ const { page, cmd: rpc } = api;
   await hold(page, `.modal .lr-row[data-pid="${quiet}"] .run-stop`);
   check(await until(() => !runsStill(quiet), 4000), 'Stop (held) stops a job');
   // (its row goes once the server says so, and the rows below move up: a hold begun before then lands beside Stop)
-  await until(async () => (await page.locator(`.modal .lr-row[data-pid="${quiet}"]`).count()) === 0, 5000, 'the stopped job leaves the dialog');
+  await until(async () => { void fire('procScan'); return (await page.locator(`.modal .lr-row[data-pid="${quiet}"]`).count()) === 0; }, 5000, 'the stopped job leaves the dialog'); // (at the next scan: now)
   await hold(page, `.modal .lr-row[data-pid="${stubborn}"] .run-stop`);
-  check(await until(() => !runsStill(kid), 1000) && runsStill(stubborn), 'its processes all get SIGTERM: one that ignores it is still there');
-  check(await until(() => !runsStill(stubborn), 6000), '…until SIGKILL, a grace later');
-  check(await until(async () => (await page.locator(`.modal .lr-head[data-cid="${c1}"], .modal .lr-head[data-cid="${c2}"]`).count()) === 0, 15000)
+  // (the grace is 5 s, over only when the suite fires it: its SIGTERM has that long to show)
+  check(await until(() => !runsStill(kid), 4000) && runsStill(stubborn), 'its processes all get SIGTERM: one that ignores it is still there');
+  const graces = await fire('killGrace'); // (the grace over now: server/daemon/processes.mjs)
+  check(await until(() => !runsStill(stubborn), 6000) && graces === 1, '…until SIGKILL, a grace later');
+  check(await until(async () => { void fire('procScan'); return (await page.locator(`.modal .lr-head[data-cid="${c1}"], .modal .lr-head[data-cid="${c2}"]`).count()) === 0; }, 15000)
     && await until(() => countIs(0), 5000),
     `then they are gone from the dialog, and from the count (${await btn.textContent().catch(() => '?')} ${sketch(await leftNow())})`);
   await page.locator('.modal-head button').click();
@@ -74,8 +75,9 @@ const { page, cmd: rpc } = api;
   await hold(page, '#stopServer');
   await until(() => !daemonUp(), 15000, 'the daemon stops');
   check(await seen(page.locator('#startServer')) && /server stopped/.test(await page.locator('#conn').textContent()), 'Stop server: the page says so and offers Start server');
-  await wait(1300); // (past the client's first reconnect, a second after a connection ends)
-  check(!daemonUp(), 'the client does not restart a stopped server');
+  // (a reconnect would wait its second: none waits, client/connections.mjs)
+  const reconnects = await fireClient(PORT, 'reconnect');
+  check(!daemonUp() && reconnects === 0, `the client does not restart a stopped server (${reconnects} reconnects waiting)`);
   await page.click('#startServer');
   check(await seen(page.locator('#conn .dot.up'), 15000) && daemonUp(), 'Start server starts it again');
   check(/stopped the IroWell server/.test(stopCli()), 'client.mjs --local --stop stops it');

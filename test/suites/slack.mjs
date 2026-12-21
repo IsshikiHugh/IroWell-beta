@@ -3,7 +3,7 @@
 // ssh; its own state dir under a scratch $HOME). The client keeps the tokens and gives them to each daemon: a change on
 // one server's page reaches the other, and a daemon that connects later gets them. The page can't send the commands
 // that carry them.
-import { PORT, killDaemon, check, until, finish, startClient, daemonAsk, tempDaemon, fakeHost } from '../lib.mjs';
+import { PORT, killDaemon, daemonPids, check, until, finish, fireClient, startClient, daemonAsk, tempDaemon, fakeHost } from '../lib.mjs';
 import { fakeSlack } from '../fakeslack.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -70,10 +70,16 @@ async function twoServers() {
     await daemonAsk(LDIR, { type: 'slackConfigSet', slack: { appToken: APP, botToken: BOT, userId: 'U0LATER01' }, at: later });
     const back = async () => {
       const boot = (await daemonAsk(LDIR, { type: 'slackState' }))?.hello?.boot;
+      const old = daemonPids(LDIR).map(Number);
       killDaemon(LDIR);
-      await until(async () => { const r = await daemonAsk(LDIR, { type: 'slackState' }, 2000); return r?.hello?.boot && r.hello.boot !== boot; }, 30000, 'this machine\'s daemon is back');
+      // (gone first: one still closing may take a question and never answer it)
+      await until(() => old.every((pid) => { try { process.kill(pid, 0); return false; } catch { return true; } }), 10000, 'this machine\'s daemon is gone');
+      // (the client tries again now, not after its pause)
+      await until(async () => { void fireClient(PORT, 'reconnect'); const r = await daemonAsk(LDIR, { type: 'slackState' }, 2000); return r?.hello?.boot && r.hello.boot !== boot; }, 30000, 'this machine\'s daemon is back');
       await until(here, 30000, 'and connected');
-      await new Promise((r) => setTimeout(r, 1000)); // (its hello's settings, if any, are in)
+      // (its hello's settings, if any, are in: the client sends them on that connection before it answers a question
+      // asked through it after the one above)
+      await here();
     };
     await back();
     check((await here()).userId === 'U0LATER01', 'at its next hello the daemon keeps its newer one');

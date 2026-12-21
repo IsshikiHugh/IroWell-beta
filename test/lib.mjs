@@ -262,7 +262,7 @@ export async function answerDialogs(page, how = 'accept') {
 // Presses and holds a control past its half second (ui/hold.js): how Stop, Detach, Archive… are taken.
 // A press that missed (the control moved or was redrawn between the hover and the press, so it shows
 // no `holding`) is let go at once, well before the half second, its click swallowed, and tried again.
-// The last try is held through, as is a control that is not held (no `hold` class: a plain click).
+// The last try is held until the page's hold ends (a control that is not held, no `hold` class: let go at once, a plain click).
 export async function hold(page, target) {
   const l = typeof target === 'string' ? page.locator(target) : target;
   for (let i = 1; ; i++) {
@@ -287,7 +287,8 @@ export async function hold(page, target) {
       }
       await swallow(false);
     }
-    await wait(1200 - (Date.now() - t));
+    // (let go once the page's hold has ended, done or not: its holdend; a control that is not held, at once)
+    await l.evaluate((el) => new Promise((r) => (el.classList.contains('holding') ? el.addEventListener('holdend', r, { once: true }) : r())), null, { timeout: 1200 }).catch(() => {});
     await page.mouse.up();
     return;
   }
@@ -298,7 +299,7 @@ export async function hold(page, target) {
 // client restarted while its daemon runs on). `env` and `stdio` go to the client's process. `host`: a server
 // over ssh instead (--host <host>; see fakeHost); null: neither, the page asks which (the server picker).
 export async function startClient(port, { env = cleanEnv(), stdio = 'inherit', fresh = true, host } = {}) {
-  if (fresh) { killDaemon(); await wait(500); }
+  if (fresh) { killDaemon(); await until(() => !daemonPids().length, 2000); } // (gone, not a moment later: none, at a suite's start)
   const where = host === undefined ? ['--local'] : host === null ? [] : ['--host', host];
   const client = spawn(process.execPath, [CLIENT, ...where, '--port', String(port)], { env, stdio });
   return { client, ...(await clientApi(port)) };
@@ -373,7 +374,9 @@ const TURN_RESULTS = '.turn-foot .meta.result';
 export function untilAllowing(page, pred, ms, what) {
   return until(async () => {
     const allow = page.locator('.approval .btns button.primary');
-    if (await allow.count()) { await allow.first().click().catch(() => {}); await page.waitForTimeout(300); }
+    // (then on once it is answered: its buttons go with it)
+    const b = await allow.count() && await allow.first().elementHandle({ timeout: 1000 }).catch(() => null);
+    if (b) { await b.click().catch(() => {}); await page.waitForFunction((el) => !el.isConnected, b, { timeout: 2000 }).catch(() => {}); }
     return pred();
   }, ms, what);
 }
@@ -494,6 +497,10 @@ export function daemonAsk(dir, cmd, ms = 8000, reach = null) {
 export const fire = async (name, dir = process.env.IRO_DIR) => (await daemonAsk(dir, { type: 'testFire', name }))?.data;
 // The same in the client on `port`.
 export const fireClient = async (port, name) => (await (await clientApi(port)).cmd({ type: 'testFire', name })).data;
+// The client on `port`, once it has lost its daemon, connects again now (client/connections.mjs), not after its pause.
+export const reconnectNow = (port) => until(async () => (await fireClient(port, 'reconnect')) > 0, 10000, 'the client\'s reconnect');
+// Lets the fake Claude's turn past its step { gate: name } (test/fakeclaude/claude.mjs), now or once it gets there.
+export const openGate = (name) => { const d = path.join(process.env.CLAUDE_CONFIG_DIR, 'gates'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, name), ''); };
 
 // The daemons whose working directory is `dir` (attach starts a suite's daemon in its $IRO_DIR): their pids.
 export function daemonPids(dir = process.env.IRO_DIR) {

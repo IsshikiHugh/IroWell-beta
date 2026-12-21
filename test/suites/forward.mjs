@@ -2,7 +2,7 @@
 // and the fake engine (forward.engine.mjs: real turns, no model). On the daemon alone, and on the page.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, check, until, cleanEnv, startSuite, addFolder, workDir, daemonAsk, tempDaemon, endSuite, onFakes } from '../lib.mjs';
+import { PORT, check, until, cleanEnv, pageUrl, startSuite, addFolder, workDir, daemonAsk, tempDaemon, endSuite, onFakes } from '../lib.mjs';
 import { fakeSlack } from '../fakeslack.mjs';
 import { toSlack, parseAnswers, fromSlack, chunks } from '../../server/forward.mjs';
 
@@ -33,6 +33,7 @@ async function daemonOnly() {
   const slack = await fakeSlack();
   const work = workDir('forward-work');
   const { ask, evs, close } = await tempDaemon({ IRO_TEST_SLACK_API: slack.api }, 'iro-fwd-');
+  const fire = async (name) => (await ask({ type: 'testFire', name })).data;
   const handled = async (env) => { await until(() => slack.acks.has(env), 3000, `the daemon acknowledges ${env}`); await ask({ type: 'forwardState' }); };
   const { data: { sid } } = await ask({ type: 'new', cwd: work, text: 'Reply with just: ready' });
   const ended = (n) => until(() => evs.filter((e) => e.sid === sid && e.kind === 'ev' && !e.past && e.ev.type === 'turn.end').length >= n, 15000, `turn ${n} of the session`);
@@ -109,23 +110,24 @@ async function daemonOnly() {
   const told = toldUser().length;
   await handled(slack.message(ME, 'Reply with just: top'));
   await handled(slack.message('U0SOMEONE9', 'Reply with just: other', root.ts));
-  await new Promise((r) => setTimeout(r, 500));
-  check(toldUser().length === told, 'a message outside the thread, or by someone else, reaches nothing');
 
   // Slack out of reach: what happens meanwhile is posted once it is back, in order
   slack.outage(true);
   const n1 = inThread().length;
   await ask({ type: 'send', sid, text: 'Start the work' });
   await ended(8);
-  await new Promise((r) => setTimeout(r, 1500));
+  // (a whole turn after them: had either reached the session, it would have been told by now)
+  check(toldUser().length === told + 1 && toldUser().at(-1).text === 'Start the work', 'a message outside the thread, or by someone else, reaches nothing');
+  // (back once its post has failed: what the turn left waits behind it; the next try, now and not after its pause)
+  await until(() => slack.refused() > 0, 5000, 'a post Slack refused');
   slack.outage(false);
-  check(await until(() => inThread().length > n1 && inThread().slice(n1).some((p) => /^⏳/.test(p.text)), 15000)
-    && await until(() => slack.updates().some((u) => u.ts === inThread().slice(n1).find((p) => /^⏳/.test(p.text))?.ts && /3 tests/.test(u.text)), 15000),
+  check(await until(() => { void fire('slackRetry'); return inThread().length > n1 && inThread().slice(n1).some((p) => /^⏳/.test(p.text)); }, 15000)
+    && await until(() => { void fire('slackRetry'); return slack.updates().some((u) => u.ts === inThread().slice(n1).find((p) => /^⏳/.test(p.text))?.ts && /3 tests/.test(u.text)); }, 15000),
     'Slack out of reach: what came meanwhile goes once it is back, in order');
 
   // The connection drops: it comes back. Forwarding stopped from the page: the message says when it ran
   slack.drop();
-  check(await until(() => !slack.connected(), 3000) && await until(() => slack.connected(), 8000), 'a dropped connection comes back');
+  check(await until(() => !slack.connected(), 3000) && await until(() => { void fire('slackReconnect'); return slack.connected(); }, 8000), 'a dropped connection comes back');
   await ask({ type: 'forwardStop', cid });
   check(await until(async () => !(await ask({ type: 'forwardState' })).data.sessions.length, 3000)
     && await until(() => edits(root.ts).some((u) => /^`[A-Z2-9]{4}` \*Reply with just: ready\*\n\n_Forwarded .* – .*\(\d+ min\)_$/.test(u.text) && u.blocks.length === 1), 5000),
@@ -143,7 +145,8 @@ async function daemonOnly() {
   check(await until(async () => !(await ask({ type: 'forwardState' })).data.sessions.length, 3000) && await until(() => edits(root2.ts).some((u) => /_Forwarded/.test(u.text)), 3000), 'Exit on Slack ends it');
   await ask({ type: 'forwardStart', sid });
   await ask({ type: 'close', sid });
-  check(await until(async () => !(await ask({ type: 'forwardState' })).data.sessions.length, 6000), 'detached: forwarding ends');
+  // (it waits 3 s for a reattach that keeps it: now)
+  check(await until(async () => { await fire('forwardEnd'); return !(await ask({ type: 'forwardState' })).data.sessions.length; }, 6000), 'detached: forwarding ends');
   await close();
   slack.close();
 }
@@ -153,8 +156,12 @@ async function daemonOnly() {
 async function onPage() {
   const slack = await fakeSlack();
   const work = workDir('forward-page');
-  const api = await startSuite(PORT, { env: cleanEnv({ IRO_TEST_SLACK_API: slack.api, IRO_NO_USAGE_RECORD: '1' }), viewport: { width: 1280, height: 800 } });
+  const api = await startSuite(PORT, { env: cleanEnv({ IRO_TEST_SLACK_API: slack.api, IRO_NO_USAGE_RECORD: '1' }), viewport: { width: 1280, height: 800 }, goto: false });
   const { page } = api;
+  // (the page's clock is the suite's: a hold's second is moved on, not waited out)
+  await page.clock.install();
+  await page.goto(pageUrl(PORT));
+  await page.locator('#conn .dot.up').waitFor({ timeout: 10000 });
   const ask = (cmd) => daemonAsk(process.env.IRO_DIR, cmd);
   await addFolder(page, work);
   await ask({ type: 'slackSet', appToken: APP, botToken: BOT, userId: ME });
@@ -162,19 +169,26 @@ async function onPage() {
   await page.locator('.sess', { hasText: 'Reply with just: hi there' }).click();
   await page.locator('#feed .turn', { hasText: 'hi there' }).last().waitFor({ timeout: 15000 });
   const send = page.locator('#send');
-  // a short press is a click: it does not forward
+  // a short press is a click: it does not forward (the page's clock stands still meanwhile: a slow screenshot is not a
+  // longer press)
   await send.hover();
+  // (a little ahead of the page's time: it goes on while the time is asked for)
+  for (let ahead = 100; ; ahead *= 4) {
+    try { await page.clock.pauseAt(await page.evaluate(() => Date.now()) + ahead); break; } catch (e) { if (!/past/.test(e.message) || ahead > 1e5) throw e; }
+  }
   await page.mouse.down();
-  await page.waitForTimeout(600);
+  await page.clock.runFor(600);
   check(await page.locator('#send.holding').count() === 1, 'pressing send starts the ring');
   await page.locator('#composer').screenshot({ path: path.join(files, 'holding.png') });
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await page.clock.runFor(1000); // (past where the hold would have ended)
+  await page.clock.resume();
+  await page.waitForTimeout(300); // (time for a call it should not have made)
   check(!(await ask({ type: 'forwardState' })).data.sessions.length, 'let go early: nothing happens');
   await page.locator('#input').fill('Reply with just: going now');
   await send.hover();
   await page.mouse.down();
-  await page.waitForTimeout(1300);
+  await page.clock.fastForward(1000);
   await page.mouse.up();
   check(await until(async () => (await ask({ type: 'forwardState' })).data.sessions.length === 1, 5000) && await until(async () => await page.locator('#send.fwd').count() === 1, 3000)
     && await page.locator('#send .ic-slack').isVisible() && await page.locator('#input').isDisabled() && await page.locator('.fwd-back svg').isVisible()
@@ -187,7 +201,7 @@ async function onPage() {
   await page.screenshot({ path: path.join(files, 'forwarded.png') });
   await send.hover();
   await page.mouse.down();
-  await page.waitForTimeout(1300);
+  await page.clock.fastForward(1000);
   await page.mouse.up();
   check(await until(async () => !(await ask({ type: 'forwardState' })).data.sessions.length, 5000) && await until(async () => await page.locator('#send.fwd').count() === 0, 3000)
     && await page.locator('#input').isEnabled() && await page.locator('.fwd-back').isHidden(), 'held again: forwarding ends, and the page is as before');

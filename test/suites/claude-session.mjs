@@ -10,19 +10,25 @@
 // - its next-message guess, and a side question's CLI: a fork with the session's tools, gone with its answer (btw.mjs)
 // - background work (background.mjs): units bound by the systemd-run command that names them in its transcript; its
 //   background tasks, subagents, other sessions' messages and schedules as notes, live and read from its transcript
-import { PORT, check, until, startClient, eventStream, transcript, workDir, outDir, cleanEnv, wait, daemonPids, finish } from '../lib.mjs';
+import { PORT, check, until, startClient, eventStream, transcript, workDir, outDir, cleanEnv, wait, fire, openGate, daemonPids, finish } from '../lib.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-// (units: the daemon scans every 500 ms; a unit counts as a Bash call's for 1.5 s after the call)
-const BIND_MS = 1500;
+// (units: the daemon scans every 500 ms, and when the suite fires its scan; a unit counts as a Bash call's for 0.3 s after
+// the call, and is looked for in the transcripts once it is twice that old: no unit here is a Bash call's own)
+const BIND_MS = 300;
 Object.assign(process.env, { IRO_SCAN_MS: '500', IRO_UNIT_BIND_MS: String(BIND_MS) });
 const FAKE = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'fakeunits');
 const SR = path.join(FAKE, 'systemd-run');
 const UNITS = process.env.FAKE_UNITS_DIR = workDir('cs-fake-units');
 process.env.PATH = `${FAKE}:${process.env.PATH}`;
+// How the fake systemd's latest run of `unit` ended, or null while it runs.
+const fakeEnd = (unit) => {
+  const u = fs.readdirSync(UNITS).filter((x) => x.endsWith('.json')).map((x) => JSON.parse(fs.readFileSync(path.join(UNITS, x), 'utf8'))).filter((x) => x.unit === `${unit}.service`).sort((a, b) => a.mono - b.mono).pop();
+  try { return fs.readFileSync(path.join(UNITS, `${u.inv}.exit`), 'utf8').trim(); } catch { return null; }
+};
 const killUnits = () => {
   for (const x of fs.readdirSync(UNITS).filter((n) => n.endsWith('.json'))) {
     try { process.kill(-JSON.parse(fs.readFileSync(path.join(UNITS, x), 'utf8')).pid, 'SIGKILL'); } catch {}
@@ -148,7 +154,7 @@ async function answered(hoursAgo, tokens) {
   fs.appendFileSync(file, JSON.stringify({ ...last, type: 'assistant', parentUuid: last.uuid, uuid: randomUUID(), timestamp: new Date(Date.now() - hoursAgo * 3600e3).toISOString(),
     message: { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'long ago' }], usage: { input_tokens: 2, cache_read_input_tokens: tokens, cache_creation_input_tokens: 0, output_tokens: 0 } } }) + '\n');
   K = (await cmd({ type: 'resume', engine: 'claude', nativeSessionId: id, cwd: COLD })).data.sid;
-  await wait(300);
+  await until(async () => (await cmd({ type: 'stats', sid: K })).data?.ctx, 5000, 'the context it goes on with'); // (whether it has gone cold goes by it)
   return (await cmd({ type: 'send', sid: K, text: 'Reply with just: again', cold: 'ask' })).data?.cold;
 }
 const within = await answered(0.9, 350_000);
@@ -168,6 +174,7 @@ const { data: { bid } } = await cmd({ type: 'btw', sid: Q, text: 'what codeword 
 const said = () => T.msgs.find((m) => m.bid === bid && m.op === 'btw-done');
 await until(said, 15000, 'the side answer');
 check(said().text === 'PELICAN' && T.state(Q) === 'running', `a side question is answered from the conversation while the main turn runs (${said().text})`);
+openGate('btw-main');
 await until(() => results(Q).length >= 3, 30000, 'the main turn');
 const startedWith = (f) => JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, f), 'utf8'));
 // (started as the session's is, its tools too: the API's cache of the conversation serves only a request that begins alike)
@@ -206,22 +213,24 @@ const named = Date.now(); // (its Bash calls have ended)
 const procs = async () => { await cmd({ type: 'overview' }); return (await cmd({ type: 'activity', sid: U })).data?.procs || []; };
 const has = async (unit) => (await procs()).some((p) => p.unit === `${unit}.service`);
 check(await until(async () => (await procs()).some((p) => !p.unit && /job\.js/.test(p.cmd)), 10000), `a job its Bash left running is the session's background process (${JSON.stringify(await procs())})`);
-await wait(named + BIND_MS + 1100 - Date.now()); // (past the Bash call's window: only the transcript can tell whose they are)
+await wait(named + BIND_MS + 1100 - Date.now()); // (past the Bash call's window, a Mac's uptime being whole seconds: only the transcript can tell whose they are)
 for (const u of [BF1, BF2]) spawnSync(SR, ['--user', `--unit=${u}`, 'sleep', '600'], { env: cleanEnv() });
 const how = (unit) => fs.readdirSync(path.join(process.env.IRO_DIR, 'units')).map((f) => JSON.parse(fs.readFileSync(path.join(process.env.IRO_DIR, 'units', f), 'utf8'))).find((e) => e.unit === `${unit}.service`)?.how;
-check(await until(async () => (await has(BF1)) && (await has(BF2)), 15000) && how(BF1) === 'transcript' && how(BF2) === 'transcript',
+check(await until(async () => { await fire('unitScan'); return (await has(BF1)) && (await has(BF2)); }, 15000) && how(BF1) === 'transcript' && how(BF2) === 'transcript',
   `both are bound to the session by its transcript (${JSON.stringify(await procs())}; bound by: ${how(BF1)}, ${how(BF2)})`);
 // one started after the session was detached (by hand, say): Left running lists it, and stops it there
 const ucid = claudeId(U);
 await cmd({ type: 'close', sid: U });
 await until(() => T.closed(U), 10000, 'detached');
-await wait(1500); // (its units stopped with it)
+await until(() => fakeEnd(BF2) === 'stopped 15', 10000, 'its units stopped with it'); // (a run started before that stop would be the one stopped)
 const since = Date.now() - 1000;
 spawnSync(SR, ['--user', `--unit=${BF2}`, 'sleep', '600'], { env: cleanEnv() });
 const lr = async () => ((await cmd({ type: 'leftRunning' })).data || []).find((g) => g.cid === ucid)?.procs || [];
 // (the run started now: the one the detach stopped can still be listed until the daemon's next look at the units, and
-// stopping that one fails, as it is no longer running)
-check(await until(async () => (await lr()).some((x) => x.unit === `${BF2}.service` && x.started >= since), 15000), `a unit of the session started after the detach: Left running lists it (${JSON.stringify(await lr())})`);
+// stopping that one fails, as it is no longer running. Its session is found by reading the conversations, which on a
+// slow machine (background priority, `taskpolicy -b`) took over half a minute: the scans every half second are left
+// to it, not fired on top)
+check(await until(async () => (await lr()).some((x) => x.unit === `${BF2}.service` && x.started >= since), 60000), `a unit of the session started after the detach: Left running lists it (${JSON.stringify(await lr())})`);
 const r = await cmd({ type: 'stopLeftRunning', unit: `${BF2}.service` });
 check(r.error == null, `Left running stops it (${r.error || 'ok'})`);
 check(await until(async () => !(await lr()).length, 5000), 'and it is gone from there');

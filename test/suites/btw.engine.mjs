@@ -27,7 +27,7 @@ export default [
     return [
       { text: lines.slice(0, 20).join('\n') },
       { wait: 20000, until: () => fs.existsSync(ASKED) },
-      { wait: 1200 }, // (the side answer reaches the page meanwhile)
+      { wait: 60000, gate: 'btw-main' }, // (the side answer reaches the page meanwhile: the suite lets it go, fire('btw-main'))
       { text: lines.slice(20).join('\n') },
     ];
   } },
