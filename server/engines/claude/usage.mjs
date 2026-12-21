@@ -8,7 +8,6 @@ import { PRICES } from './prices.mjs';
 import { tokensOf } from './translate.mjs';
 import { clock } from '../../shared.mjs';
 
-export const PRICES_VERSION = PRICES.version;
 // What an answer used, as the contract's tokens, and what it cost (null: there is no price for it).
 export function answerUse(model, u, at) {
   const tokens = tokensOf(u), c = u.cache_creation;
@@ -84,7 +83,9 @@ function tailBefore(file, upTo) {
 // (87 ms for one of 63 MB with 170 kB more). Read whole again when it is not the file it was: another one in its
 // place, not longer, or with other bytes before that place.
 const read = new Map(); // path -> { mtimeMs, size, ino, rows, upTo: where its last whole line ended, tail: the bytes before that }
+let readPriced = PRICES.version; // (what `read` was priced by: another table, and every transcript is read again)
 export async function spendRows(root, { from, to = Date.now(), id }) {
+  if (readPriced !== PRICES.version) { read.clear(); readPriced = PRICES.version; }
   const files = transcriptFiles(root, { subagents: true }).flatMap((f) => {
     if (id && !f.includes(`${path.sep}${id}.jsonl`) && !f.includes(`${path.sep}${id}${path.sep}subagents${path.sep}`)) return [];
     try { const st = fs.statSync(f); return st.mtimeMs >= from ? [[f, st]] : []; } catch { return []; }

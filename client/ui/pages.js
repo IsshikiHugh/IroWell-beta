@@ -66,13 +66,15 @@ export function createPages(context) {
     // answering itself has its last 14 days.) What the
     // work cost comes again as the level moves; a server from before the command draws the week bare.
     const kept = keptUsage(engine);
-    let samples = kept?.samples || null, forecast = kept?.forecast || null, cost = kept?.cost || null;
+    let samples = kept?.samples || null, forecast = kept?.forecast || null, cost = kept?.cost || null, noPrice = kept?.noPrice || [];
     let fresh = false, costFresh = false, costAt = 0;
     // Nothing to draw yet: the logo turns until there is. What comes mid-turn is drawn as the turn ends (the
     // latest by then): the logo never stops half way.
     let wait = samples ? null : startUsageWait(), ending = false;
+    const sharedCost = () => { const c = context.status.levelOf(engine).cost; return c ? { cost: c.rows, noPrice: c.noPrice } : {}; };
     const lacks = () => ({ limits: context.engines.missing(engine, 'usage.limits'), spend: context.engines.missing(engine, 'usage.spend') });
-    const paint = () => $('usageBody').replaceChildren(usagePage(samples, { forecast, live: context.status.levelOf(engine).limits, cost, lacks: lacks(), interval: context.appSettings?.usageInterval || 30, pos: usagePos }));
+    // (the cost: the card's when it has it, so the two never differ)
+    const paint = () => $('usageBody').replaceChildren(usagePage(samples, { forecast, live: context.status.levelOf(engine).limits, cost, noPrice, ...sharedCost(), lacks: lacks(), interval: context.appSettings?.usageInterval || 30, pos: usagePos }));
     const draw = () => {
       if (!samples) return;
       if (!wait) return paint();
@@ -86,7 +88,7 @@ export function createPages(context) {
       if (!fresh || Date.now() - costAt < 60 * 1000) return;
       costAt = Date.now();
       const out = await context.post('usageCost', { engine, days: 35 }).catch(() => null);
-      if (out?.data && open()) { cost = out.data; costFresh = true; keepUsage(engine, { samples, forecast, cost }); draw(); }
+      if (out?.data && open()) { cost = out.data; noPrice = out.noPrice || []; costFresh = true; context.status.gotCost(engine, out); keepUsage(engine, { samples, forecast, cost, noPrice }); draw(); }
     };
     const redraw = () => { draw(); priced(); };
     context.status.redrawUsagePage = redraw;
@@ -101,6 +103,7 @@ export function createPages(context) {
       if (!open() || !c?.data || costFresh || !(s.length || c.data.length)) return;
       if (!fresh) samples ||= s; // (a login with no limits to sample: what its work cost is on file all the same)
       cost = c.data;
+      noPrice = c.noPrice || [];
       draw();
     });
     const [s, f] = await Promise.all([context.call('usageHistory', { engine, days: 35, all: true }, { quiet }), context.call('usageForecast', { engine }, { quiet: true })]);
@@ -108,7 +111,7 @@ export function createPages(context) {
     // Not connected yet (a fresh page): the page opens again once it is (see the connection's handler).
     if (!s) { context.status.redrawUsagePage = null; return; }
     samples = s; forecast = f; fresh = true;
-    keepUsage(engine, { samples, forecast, cost });
+    keepUsage(engine, { samples, forecast, cost, noPrice });
     redraw();
   }
   // The usage page as this browser drew it last, for the server it was on, by engine: drawn at once on opening. Its last
@@ -116,8 +119,8 @@ export function createPages(context) {
   const USAGE_KEPT = 'iro-usage-page';
   const keptPages = () => { try { const k = JSON.parse(localStorage.getItem(USAGE_KEPT) || 'null'); return k?.server === context.serverId() && k.engines || {}; } catch { return {}; } };
   const keptUsage = (engine) => keptPages()[engine] || null;
-  function keepUsage(engine, { samples, forecast, cost }) {
-    const cut = Date.now() - 35 * 24 * 3600 * 1000, page = { samples: samples?.filter((x) => x.t >= cut), forecast, cost: cost?.filter((r) => r[0] >= cut) };
+  function keepUsage(engine, { samples, forecast, cost, noPrice }) {
+    const cut = Date.now() - 35 * 24 * 3600 * 1000, page = { samples: samples?.filter((x) => x.t >= cut), forecast, cost: cost?.filter((r) => r[0] >= cut), noPrice };
     try { localStorage.setItem(USAGE_KEPT, JSON.stringify({ server: context.serverId(), engines: { ...keptPages(), [engine]: page } })); } catch {}
   }
   $('usageBtn').onclick = () => (!$('usageView').hidden ? showPage(null) : showUsagePage());
@@ -149,7 +152,7 @@ export function createPages(context) {
       colors: Object.keys(SESSION_COLORS), setThemeColor: context.setThemeColor, serverName: () => context.serverName,
       engine: context.sessions[context.current]?.engine, cwd: context.sessions[context.current]?.cwd || context.folders()?.[0],
       nativeSessionId: alive(context.sessions[context.current]) ? nativeId(context.sessions[context.current]) : undefined,
-      engines: context.engines.list, openAccount: (id) => { context.closeModal(); showAccount(id); },
+      engines: context.engines.all, openAccount: (id) => { context.closeModal(); showAccount(id); },
     });
   };
 

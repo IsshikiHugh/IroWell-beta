@@ -21,10 +21,10 @@ await page.locator(`.folder[data-dir="${WORK}"] .sess`).first().click({ timeout:
 await page.locator('#feed').waitFor({ timeout: 5000 });
 
 // ---- the usage card: the server's latest level (the synthetic history's last sample), pushed, not polled ----
-await soon(() => page.locator('#sb-7d').textContent(), (t) => /Weekly50%/.test(t), 'the usage card shows the server\'s level');
+await soon(() => page.locator('#usageBtn [data-engine=claude] [data-window=week]').textContent(), (t) => /Weekly50%/.test(t), 'the usage card shows the server\'s level');
 // under each bar a triangle marks how far the reset window has run (the synthetic week resets in 4 days: 3/7 in)
 const tickAt = (id) => page.locator(`${id} .uc-tick`).evaluate((t) => parseFloat(t.style.left), null, { timeout: 1000 }).catch(() => NaN);
-const weekTick = await tickAt('#sb-7d'), fiveTick = await tickAt('#sb-5h');
+const weekTick = await tickAt('#usageBtn [data-engine=claude] [data-window=week]'), fiveTick = await tickAt('#usageBtn [data-engine=claude] [data-window=five]');
 // (the synthetic 5-hour window may have reset since the suite began: then it is empty, and has no triangle)
 check(Math.abs(weekTick - 300 / 7) < 0.5 && ((fiveTick >= 0 && fiveTick <= 100) || (Number.isNaN(fiveTick) && Date.now() >= fiveResets)),
   `the usage card marks the time into each window (5h ${fiveTick}%, week ${weekTick}%)`);
@@ -34,7 +34,7 @@ check(Math.abs(weekTick - 300 / 7) < 0.5 && ((fiveTick >= 0 && fiveTick <= 100) 
 // (found and measured in one look: the card is drawn anew now and then, and a row found a moment before is
 // no longer on the page, all zeros)
 const cardBoxes = () => page.evaluate(() => {
-  const els = [...document.querySelectorAll('#usageBtn, #usageBtn .uc-top, #usageBtn .uc-bar, #usageBtn .uc-tick')];
+  const els = [...document.querySelectorAll('#usageBtn, #usageBtn .uc-pct, #usageBtn .uc-spent, #usageBtn .uc-bar, #usageBtn .uc-tick')];
   return els.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(','); }).join(' ')
     + ' ' + getComputedStyle(els[0]).borderWidth + ' ' + getComputedStyle(els[0]).boxShadow.replace(/.*inset[^,]*,\s*/, '');
 });

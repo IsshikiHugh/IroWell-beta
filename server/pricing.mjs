@@ -17,7 +17,8 @@
 //            the same fields
 // `modes`: what a mode multiplies an answer's whole price by (Claude's fast mode: { fast: 2 }); an answer in a mode
 // the table doesn't know is not priced.
-// An answer that isn't priced costs nothing here: its tokens are counted as unpriced.
+// An answer that isn't priced costs nothing here: its tokens are counted as unpriced. (A model no row covers is looked
+// up on its maker's page: ./prices-learn.mjs.)
 import { createHash } from 'node:crypto';
 
 // The contract's tokens from an answer's counts (one not given: 0), with the kinds it has none of left out; addTokens:
@@ -26,14 +27,20 @@ export const tokens = ({ input = 0, cached = 0, written = 0, output = 0, thinkin
 export const addTokens = (list) => tokens(list.reduce((a, x) => ({ input: a.input + x.input, output: a.output + x.output, cached: (a.cached || 0) + (x.cached || 0), written: (a.written || 0) + (x.written || 0), thinking: (a.thinking || 0) + (x.thinking || 0) }), { input: 0, output: 0 }));
 
 export function priceTable(rows, { modes = {} } = {}) {
-  const list = rows.map((r) => ({ ...r, re: new RegExp(r.model), from: r.since ? Date.parse(r.since) : -Infinity }));
+  const at = (r) => ({ ...r, re: new RegExp(r.model), from: r.since ? Date.parse(r.since) : -Infinity });
+  const own = rows.map(at);
+  let learned = [], list = own, version = '';
+  const stamp = () => { version = createHash('sha1').update(JSON.stringify({ rows, modes, ...(learned.length ? { learned } : {}) })).digest('hex').slice(0, 12); };
+  stamp();
+  const unknown = new Set(); // the models an answer was asked about that no row covers
   return {
     // Which prices made the costs: the client takes a machine's totals as they are, lower ones too, when this changes.
-    version: createHash('sha1').update(JSON.stringify({ rows, modes })).digest('hex').slice(0, 12),
+    get version() { return version; },
     // What one answer at `at` (ms) cost, or null when there is no price for it here. `tokens`: as the contract's, with
     // `writes` ({ '5m': n, … }) when the record says how long its cache writes are kept, and `mode` when it ran in one.
     cost(model, at, { input = 0, cached = 0, written = 0, output = 0, writes, mode }) {
       const row = list.find((r) => r.re.test(model || '') && r.from <= at), times = mode ? modes[mode] : 1;
+      if (!row && model && !list.some((r) => r.re.test(model))) unknown.add(model);
       if (!row || times == null) return null;
       const p = row.long && input > row.long.over ? row.long : row;
       let write = 0;
@@ -45,6 +52,18 @@ export function priceTable(rows, { modes = {} } = {}) {
         if (rest > 0) write += rest * rates[first];
       }
       return ((input - cached - written) * p.input + cached * p.cached + write + output * p.output) * times / 1e6;
+    },
+    // The models seen that no row covers (../prices-learn.mjs looks them up on the maker's page), and whether one of
+    // this table's own rows covers `model`.
+    unknown: () => [...unknown].filter((m) => !list.some((r) => r.re.test(m))),
+    covers: (model) => own.some((r) => r.re.test(model)),
+    // Rows learned from the maker's page, for models the table's own rows don't cover: tried after them. A change
+    // makes a new version, so every answer is priced again.
+    learn(extra) {
+      if (JSON.stringify(extra) === JSON.stringify(learned)) return;
+      learned = extra;
+      list = [...own, ...extra.map(at)];
+      stamp();
     },
   };
 }

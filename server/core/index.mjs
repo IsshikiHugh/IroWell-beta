@@ -763,12 +763,14 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     // and of its processes (`s.procs`, `s.units`: set by the process scan).
     tasksOf, showTasks,
     // Each engine's side of the plan usage (engineUsage, ../usage.mjs). One that never ran a conversation here has no records to read.
-    usages: () => [...declared.keys()].map((id) => { let prices = ''; return {
-      id, up: () => running.has(id) && can(id, 'usage.limits') && signins.get(id)?.signedIn !== false, prices: () => prices,
+    // (noPrice: the models of the last spend's answers that have no price)
+    usages: () => [...declared.keys()].map((id) => { let prices = '', noPrice = []; return {
+      id, up: () => running.has(id) && can(id, 'usage.limits') && signins.get(id)?.signedIn !== false, prices: () => prices, noPrice: () => noPrice,
       async spend(from = Date.now() - KEEP_DAYS * 24 * 3600 * 1000) {
         if ((!running.has(id) && !records(id).length) || !can(id, 'usage.spend')) return [];
         const r = await api(id).spend({ from });
         prices = r.prices || '';
+        noPrice = [...new Set(r.rows.filter((x) => x.cost == null && x.model).map((x) => x.model))].sort();
         return slotsOf(r.rows);
       },
       // (whose: as its account last said, if within the last half hour, else asked)

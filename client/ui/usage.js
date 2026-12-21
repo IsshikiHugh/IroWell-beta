@@ -269,6 +269,12 @@ const clockMin = (t) => { const d = new Date(t); return ((d.getHours() - DAY_FRO
 const rowTime = (min) => { const m = DAY_FROM * 60 + min; return `${two(Math.floor(m / 60) % 24)}:${two(m % 60)}`; };
 const money = (v) => (v > 0 && v < 0.005 ? '<$0.01' : v >= 100 ? `$${Math.round(v)}` : v >= 10 ? `$${v.toFixed(1)}` : `$${v.toFixed(2)}`);
 const dollars = (v) => (v >= 10 ? `$${Math.round(v)}` : v >= 1 ? `$${v.toFixed(1)}` : money(v)); // (under the strips)
+// What the work of `t`'s day and week cost, as Daily peek has them under its strips (the card's, status.js).
+export function spentNow(cost, t = Date.now()) {
+  const wk = weekOf(weekStart(t)), today = wk.dayOf(t), sum = { day: 0, week: 0 };
+  for (const [at, usd] of cost) { const d = wk.dayOf(at); if (d >= 0) sum.week += usd; if (d === today) sum.day += usd; }
+  return { day: sum.day ? dollars(sum.day) : '—', week: sum.week ? dollars(sum.week) : '—' };
+}
 const hrs = (n) => `${+n.toFixed(1)}h`;
 // A day's sums under the strips (or the week's): the points the limit rose, what it cost, the hours anything was spent.
 function sumRow(cls, pts, spent, hours) {
@@ -276,7 +282,7 @@ function sumRow(cls, pts, spent, hours) {
   row.append(h('b', null, pts ? `+${+pts.toFixed(1)}` : '—'), h('span', null, spent ? dollars(spent) : '—'), h('span', null, hours ? hrs(hours) : '—'));
   return row;
 }
-function weekCard(samples, cost, { now, size, pos, note }) {
+function weekCard(samples, cost, { now, size, pos, note, noPrice = [] }) {
   const sec = h('section', 'week-sec');
   const rows = Math.round((24 * HOUR) / size), step = size / 60000; // (a band's minutes)
   const first = Math.min(samples.find((x) => x.week?.pct != null)?.t ?? now, cost?.[0]?.[0] ?? now);
@@ -308,7 +314,10 @@ function weekCard(samples, cost, { now, size, pos, note }) {
     const weekly = buckets(samples, 'week', n * rows, slot);
     sec.classList.toggle('month', month);
     const nav = pager(days(wk.days[0], wk.days[n - 1]), view, { older: off > oldest[view], newer: off < 0, go: (by) => { pos[view] += by; draw(); } });
-    const read = h('div', 'week-read');
+    // (at rest, the models whose work has no price: their tokens are in the cost as unpriced, not as $)
+    const rest = noPrice.length ? `No price for ${noPrice.join(', ')}: not in the cost` : '';
+    const read = h('div', 'week-read', rest);
+    read.classList.toggle('rest', !!rest);
     const names = h('div', 'week-days'), grid = h('div', 'week-grid'), foot = h('div', 'week-foot');
     const hours = h('div', 'week-hours');
     for (let r = 0; r < rows; r++) {
@@ -411,7 +420,8 @@ function weekCard(samples, cost, { now, size, pos, note }) {
       on?.classList.remove('on');
       on = c;
       lift.remove();
-      if (!c) { read.textContent = ''; dot.style.display = 'none'; return; }
+      read.classList.toggle('rest', !c && !!rest);
+      if (!c) { read.textContent = rest; dot.style.display = 'none'; return; }
       c.classList.add('on');
       if (c.dataset.i != null) {
         const r = +c.dataset.i % rows, bg = getComputedStyle(c).backgroundColor;
@@ -574,10 +584,11 @@ function drawTokens(wrap, W, H, week, now) {
 // `pos`: how far back each card is paged ({ five, cycle, week, month, tok }: 0 the latest, -1 the stretch before, …),
 // and Daily peek's view (`peek`: 'week' or 'month'); the caller's object, changed in place as the ‹ › and the
 // views are used, so a redraw keeps the place.
-export function usagePage(samples, { forecast, live, cost = null, lacks = {}, interval = 30, pos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: 'week' } } = {}) {
+export function usagePage(samples, { forecast, live, cost = null, noPrice = [], lacks = {}, interval = 30, pos = { five: 0, cycle: 0, week: 0, month: 0, tok: 0, peek: 'week' } } = {}) {
   const now = Date.now();
   const every = interval * 60 * 1000;
   const root = h('div', 'usage-page');
+  if (live && !live.five && !live.week) { samples = []; forecast = null; } // (the engine says it has no limits: none are shown)
   const sampled = [...samples].reverse().find((x) => x.five || x.week);
   const latest = live && (live.five || live.week) && (!sampled || live.t > sampled.t) ? live : sampled;
   // The server's estimate for the rest of the cycle, when it has one for this window.
@@ -665,7 +676,7 @@ export function usagePage(samples, { forecast, live, cost = null, lacks = {}, in
   const charts = h('div', 'usage-charts');
   charts.append(...(one ? [tiles] : []), ...(has.five ? [sec1] : []), ...(has.week ? [sec2] : []), tokenCard(cost, { now, pos, note: lacks.spend }));
   // Today's points include what the limit has risen since the last sample: the live level counts as the latest one.
-  main.append(charts, weekCard(live && latest === live ? [...samples, live] : samples, cost, { now, size: HALF, pos, note: lacks.spend }));
+  main.append(charts, weekCard(live && latest === live ? [...samples, live] : samples, cost, { now, size: HALF, pos, note: lacks.spend, noPrice }));
   root.append(main);
   return root;
 }

@@ -469,7 +469,7 @@ const handlers = {
   usageCost(c, { engine } = {}) { return usageOf(engine).spend(); },
   // (`prices`: which table priced them; when it changes the client takes the totals as they are, lower ones too.)
   async costDump() {
-    return { machine: MACHINE, engines: await everyEngine(async (u) => { const spent = await u.spend().catch(() => []); return { prices: u.prices, slots: spent }; }) }; // (prices: of that spend)
+    return { machine: MACHINE, engines: await everyEngine(async (u) => { const spent = await u.spend().catch(() => []); return { prices: u.prices, slots: spent, noPrice: u.noPrice }; }) }; // (prices, noPrice: of that spend)
   },
   // For client.mjs, which evens out the usage history of the machines it is connected to: the samples on
   // file here with the account they belong to, and those another machine of that account has that this one

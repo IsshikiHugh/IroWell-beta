@@ -4,8 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountKey } from '../../server/usage.mjs';
-import { PORT, REPO, addFolder, check, codexFixture, command, daemonAsk, endSuite, eventStream, outDir, startSuite, until, wait, routeCmd, reloadPage } from '../lib.mjs';
-import { usageHistory, costTranscripts, soon, FAKE_CLAUDE_ACCOUNT } from './_qb.mjs';
+import { PORT, REPO, addFolder, check, codexFixture, command, daemonAsk, endSuite, eventStream, newDraft, outDir, startSuite, until, wait, routeCmd, reloadPage } from '../lib.mjs';
+import { usageHistory, costTranscripts, soon, openSettings, FAKE_CLAUDE_ACCOUNT } from './_qb.mjs';
 
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'usage-eng-'));
 const DIR = process.env.IRO_DIR, now = Date.now();
@@ -20,7 +20,9 @@ fs.writeFileSync(path.join(DIR, `usage-fake-a-${accountKey('fake-a test@example.
 // Codex: the level it reports (above what is on file: within a window a level only rises, for every engine), and its
 // records: an answer an hour for a day, priced, and one by a model with no price.
 const codexFive = last.five.pct + 3; // (above Claude's: below it, early in a 5-hour window it would be under 0)
-codexFixture(work, { IRO_NO_USAGE_SYNC: '1',
+// (the makers' price pages: none yet, and a model still lacking a price looked for again 2 s after)
+const pages = path.join(work, 'price-pages');
+codexFixture(work, { IRO_NO_USAGE_SYNC: '1', IRO_PRICE_PAGES: pages, IRO_PRICE_RETRY_MS: '2000',
   IRO_TEST_CODEX_LIMITS: JSON.stringify({ primary: { usedPercent: codexFive, windowDurationMins: 300, resetsAt: sec(last.five.resets) }, secondary: { usedPercent: last.week.pct + 1, windowDurationMins: 10080, resetsAt: sec(last.week.resets) } }),
   IRO_TEST_ENGINES: path.join(REPO, 'test/fixtures/fake-engines.mjs'), IRO_FAKE_ENGINES: 'fake-a,fake-b' });
 const rollouts = path.join(work, 'codex-home', 'sessions');
@@ -55,7 +57,7 @@ const frame = () => page.evaluate(() => {
     out.push(`${el.closest('section')?.className}: ${el.textContent || el.getAttribute('aria-label')}`);
   }
   const at = (el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(); };
-  return { parts: out, boxes: [...document.querySelectorAll('#usageView .stat, #usageView .chart-sec, #usageView .week-sec')].map(at), card: [...document.querySelectorAll('#usageBtn .uc-meter')].filter(seen).map((el) => el.querySelector('.uc-top span').textContent) };
+  return { parts: out, boxes: [...document.querySelectorAll('#usageView .stat, #usageView .chart-sec, #usageView .week-sec')].map(at), card: [...document.querySelectorAll('#usageBtn .uc-meter')].filter(seen).map((el) => el.firstChild.textContent) };
 });
 if (await page.locator('#usageView').isHidden()) await page.click('#usageBtn');
 check((await page.locator('#usageProvider button').allInnerTexts()).join() === Object.values(LABELS).join(), `a tab for every engine of the server (${await page.locator('#usageProvider button').allInnerTexts()})`);
@@ -78,7 +80,7 @@ for (const [engine, name] of Object.entries(LABELS)) {
   await settled();
   frames[engine] = await frame();
   await page.screenshot({ path: path.join(work, `usage-${engine}.png`) });
-  check(await page.locator('#usageBtn .uc-head > span').innerText() === `${name} usage`, `${name}: the card beside follows the tab`);
+  check(await page.locator('#usageBtn .uc-head > span').innerText() === 'Usage Glance', `${name}: the card beside stays Usage Glance, whatever the tab`);
 }
 for (const engine of ['codex', 'fake-a', 'fake-b']) {
   const [a, b] = [JSON.stringify(frames.claude), JSON.stringify(frames[engine])];
@@ -100,6 +102,17 @@ for (const [engine, want] of [['claude', `${last.five.pct}% ${last.week.pct}%`],
   const rows = await ask('usageCost', { engine: 'codex' }), sum = (i) => rows.reduce((a, r) => a + r[i], 0);
   // (and the turn of the conversation above, by the fixture's model, which has no price: 40000 in, 30000 of it cached, 2000 out)
   check(rows.length >= 24 && Math.abs(sum(1) - 24 * 0.23) < 1e-9 && sum(2) === 25 * 50000 + 10000 && sum(3) === 25 * 50000 + 30000 && sum(4) === 25 * 10000 + 2000 && sum(5) === 110000 + 42000, `Codex's answers add up as Claude's do, the tokens with no price apart (${[1, 2, 3, 4, 5].map(sum)})`);
+  // A model with no price is named on the page; once its maker's page has it, it is priced from there, every answer of it.
+  await tab('Codex').click();
+  const rest = () => page.locator('.usage-page .week-read').evaluate((el) => (el.classList.contains('rest') ? el.textContent : ''));
+  await soon(rest, (t) => t === 'No price for fixture-model, gpt-unknown: not in the cost', 'Codex: the models whose work has no price are named under Daily peek');
+  fs.mkdirSync(pages, { recursive: true });
+  fs.writeFileSync(path.join(pages, 'codex.md'), '### Standard pricing data\n\n| Model | Input | Output | Cached input |\n| --- | --- | --- | --- |\n| gpt-unknown | $1.00 | $2.00 | $0.10 |\n');
+  const priced = 24 * 0.23 + 0.05 * 1 + 0.05 * 0.1 + 0.01 * 2;
+  await soon(async () => { const r = await ask('usageCost', { engine: 'codex' }); return [r.reduce((a, x) => a + x[1], 0), r.reduce((a, x) => a + x[5], 0)]; }, ([usd, none]) => Math.abs(usd - priced) < 1e-9 && none === 42000, 'its answers are priced from its maker\'s page, the fixture\'s model still not', 20000);
+  await tab('Fake B').click();
+  await tab('Codex').click();
+  await soon(rest, (t) => t === 'No price for fixture-model: not in the cost', 'and it is no longer named');
   check((await ask('usageCost', { engine: 'fake-a' })).length === 1 && !(await ask('usageCost', { engine: 'fake-b' })).length && (await ask('usageCost', { engine: 'claude' })).every((r) => r.length === 6), 'and so do the engines of the contract');
 }
 // What an engine can't give is said where it would be.
@@ -128,10 +141,51 @@ for (const [name, limits] of [['Claude', true], ['Codex', true], ['Codex', false
   await late();
 }
 
-// ---- a newer level is told to the card and the page, whichever engine's ----
+// ---- Usage Glance: every engine with limits, one under another, in the engines' order ----
 await tab('Codex').click();
 await page.evaluate(() => { document.getElementById('usageBack').click(); });
-check(await page.locator('#usageBtn .uc-head > span').innerText() === 'Codex usage' && await page.locator('#sb-5h .uc-pct').innerText() === `${codexFive}%`, 'the card keeps the engine picked');
+const glance = () => page.locator('#usageBtn .uc-group').evaluateAll((els) => els.map((g) => `${g.querySelector('.uc-engine').firstChild.textContent} ${[...g.querySelectorAll('.uc-meter')].map((m) => m.lastChild).map((x) => x.textContent).join(' ')}`).join(' | '));
+await soon(glance, (t) => t.startsWith(`Claude ${last.five.pct}% ${last.week.pct}% | Codex ${codexFive}% ${last.week.pct + 1}%`) && !t.includes('Fake B'), 'the card stacks every engine\'s limits (Fake B, with none, is left out)');
+
+// One line a limit, and beside the engine's name what Daily peek has under today and under the week.
+const lines1 = await page.locator('#usageBtn [data-engine=codex] .uc-meter').evaluateAll((els) => els.map((m) => {
+  const r = m.getBoundingClientRect(), [a, b, c] = [...m.children].map((x) => x.getBoundingClientRect());
+  return [m.firstChild.textContent, Math.round((b.width / r.width) * 100), Math.abs(a.top + a.height / 2 - (b.top + b.height / 2)) < 2, m.firstChild.scrollWidth <= m.firstChild.clientWidth + 1, Math.round(c.right) === Math.round(r.right), m.querySelector('.uc-bar').getBoundingClientRect().height, m.querySelector('.uc-fill').getBoundingClientRect().height].join();
+}));
+await page.locator('#usageBtn').screenshot({ path: path.join(work, 'card.png') });
+check(lines1.join(' ') === '5h,70,true,true,true,4,4 Weekly,70,true,true,true,4,4', `each limit is one line: what it is, its bar in the middle 70%, the number at the right (${lines1})`);
+for (const engine of ['claude', 'codex', 'fake-a']) {
+  await page.click('#usageBtn');
+  await tab(LABELS[engine]).click();
+  const both = () => page.evaluate((e) => [[...document.querySelectorAll(`#usageBtn [data-engine="${e}"] .uc-spent span`)].map((x) => x.textContent).join(' '),
+    [[...document.querySelectorAll('.week-sum')][[...document.querySelectorAll('.week-day')].findIndex((x) => x.classList.contains('today'))], document.querySelector('.week-tot-sum')].map((x) => x?.children[1].textContent).join(' ')], engine);
+  await soon(both, ([card, peek]) => /\$/.test(card) && card === peek, `${LABELS[engine]}: what today and this week cost, as under Daily peek`);
+  await page.click('#usageBack');
+}
+
+// ---- an engine switched off in Settings is seen only there ----
+const tabsNow = () => page.locator('#usageProvider button').allInnerTexts().then((t) => t.join());
+await openSettings(page);
+await page.locator('.modal .set-tab[data-tab="codex"]').click();
+const enabledBox = page.locator('.modal input[name="codex-enabled"]');
+check(await enabledBox.isChecked(), 'Settings: Codex is enabled to begin with, in its tab\'s first row');
+await enabledBox.uncheck();
+await soon(glance, (t) => !t.includes('Codex') && t.startsWith('Claude'), 'switched off: Codex leaves the card');
+await page.keyboard.press('Escape');
+await page.click('#usageBtn');
+await soon(tabsNow, (t) => t === 'Claude,Fake A,Fake B', 'and the usage page\'s tabs');
+await page.click('#usageBack');
+await newDraft(page, work);
+await soon(() => page.locator('.draft-engine button').allInnerTexts().then((t) => t.join()), (t) => !!t && !t.includes('Codex'), 'and a new session\'s engines');
+await page.locator(`.sess[data-sid="${sids.codex}"]`).click();
+await page.locator('#modelBtn').click();
+await soon(() => page.locator('.model-pop .mp-tabs button').count(), (n) => n === 4, 'its own session\'s model panel still has its tab');
+await page.keyboard.press('Escape');
+await openSettings(page);
+await page.locator('.modal .set-tab[data-tab="codex"]').click();
+await enabledBox.check();
+await page.keyboard.press('Escape');
+await soon(glance, (t) => t.includes('Codex'), 'switched on again: back on the card');
 
 // ---- /usage: one dialog ----
 const dialogs = {};
@@ -147,6 +201,18 @@ for (const [engine, name] of Object.entries(LABELS)) {
 const shape = ({ heads, stats, cols }) => JSON.stringify({ heads, stats, cols });
 check(new Set(Object.values(dialogs).map(shape)).size === 1, `/usage opens the same dialog in every engine's conversation (${Object.values(dialogs).map((d) => JSON.stringify(d)).join(' | ')})`);
 check(['claude', 'codex', 'fake-a'].every((e) => dialogs[e].limits[0] === '5-hour window' && dialogs[e].limits[1] === 'Weekly limit'), 'with the limits named alike');
+
+// ---- Codex's limits are what its answers bring, not what its login on the host has ----
+{
+  await ask('send', { sid: sids.codex, text: 'Through a gateway' });
+  const codexCard = () => page.locator('#usageBtn [data-engine=codex]').evaluate((g) => [g.querySelectorAll('.uc-meter').length, g.querySelectorAll('.uc-spent span').length].join());
+  await soon(codexCard, (t) => t === '0,2', 'an answer that brings no limits: Codex keeps its name and costs on the card, with no bars', 10000);
+  await page.locator('#usageBtn').screenshot({ path: path.join(work, 'card-no-limits.png') });
+  await page.click('#usageBtn');
+  await tab('Codex').click();
+  await soon(() => page.locator('.usage-page .chart-note').allInnerTexts(), (n) => n.filter((x) => /No plan limits reported/.test(x)).length === 2, 'and its limit charts say there are none');
+  await page.screenshot({ path: path.join(work, 'usage-no-limits.png') });
+}
 
 // ---- samples are taken, kept and merged the same way, each engine's and account's apart ----
 {

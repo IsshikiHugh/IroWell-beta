@@ -1,6 +1,7 @@
 // Session status and the server’s plan-usage readings.
 import { h, windowNow, windowMs, windowName, lacksLimit, limitLevel, fmtK } from "./render.js";
 import { $, nativeId, alive } from "./shared.js";
+import { spentNow } from "./usage.js";
 import { sessionColor } from "./theme.js";
 import { copyText } from "./modal.js";
 
@@ -20,7 +21,7 @@ export function createStatus(context) {
     const left = new Date(iso) - context.clockNow();
     return Number.isFinite(left) ? Math.min(1, Math.max(0, 1 - left / windowMs)) : null;
   }
-  // The sidebar's usage card: one row per limit, the number and a thin bar, with a small triangle
+  // A limit's line on the sidebar's usage card (Usage Glance): what it is, a thin bar and the number, with a small triangle
   // under the bar for how far the reset window has run. Its colour (`level`, render.js limitLevel) is
   // where the limit is heading by its reset, not only how much is used.
   function usageMeter(el, label, pct, extra, title, elapsed, level) {
@@ -32,11 +33,13 @@ export function createStatus(context) {
       tick.style.left = `${elapsed * 100}%`;
       time.append(tick);
     }
-    el.append(meterTop(label, pct == null ? '—' : `${Math.round(pct)}%`), fillBar('uc-bar', 'uc-fill', Math.min(100, pct || 0)), time);
+    const track = h('span', 'uc-track');
+    track.append(fillBar('uc-bar', 'uc-fill', Math.min(100, pct || 0)), time);
+    el.append(h('span', null, label), track, h('span', 'uc-pct', pct == null ? '—' : `${Math.round(pct)}%`));
     el.title = [title, extra && `resets in ${extra}`].filter(Boolean).join('\n');
   }
-  // A meter's line: what it measures, and at its right how far it is (`pct`, as text). (the usage card's, the usage
-  // page's sync bar, the update's steps)
+  // A meter's line: what it measures, and at its right how far it is (`pct`, as text). (the usage page's sync
+  // bar, the update's steps)
   function meterTop(label, pct, tag = 'span') {
     const top = h(tag, 'uc-top');
     top.append(h('span', null, label), h('span', 'uc-pct', pct));
@@ -51,33 +54,52 @@ export function createStatus(context) {
   }
   // Plan limits are per engine and account, not per session: the server keeps one level of each and pushes every newer
   // one (a session finishing a turn, its samples). `levels`: engine -> { limits: { five, week } as ./render.js reads
-  // them, at: the server's time of it, forecast: usageForecast's { week }, where the weekly level is heading }.
+  // them, at: the server's time of it, forecast: usageForecast's { week }, where the weekly level is heading, asked:
+  // whether this page has asked for it yet, cost: what its work cost ({ rows, noPrice } as usageCost gives them; null: not
+  // known), costAt: when that was asked last }.
   const levels = new Map();
-  const levelOf = (engine) => levels.get(engine) || levels.set(engine, { limits: null, at: 0, forecast: null }).get(engine);
-  // The engine whose usage the card and the Usage page show: picked on the page, kept in this browser.
+  const levelOf = (engine) => levels.get(engine) || levels.set(engine, { limits: null, at: 0, forecast: null, asked: false, cost: null, costAt: 0 }).get(engine);
+  // The engine whose usage the Usage page shows: picked on the page, kept in this browser. (The card shows every engine's.)
   const USAGE_ENGINE_KEY = 'iro-usage-provider';
   let usageEngine = localStorage.getItem(USAGE_ENGINE_KEY) || '';
   // The engines of this server are known (or others than before): one that isn't there gives way to the first of them.
   function usageEngines() {
     const tabs = $('usageProvider').childElementCount;
     if (!$('usageView').hidden) { drawUsageTabs(); if ($('usageProvider').childElementCount !== tabs) redrawUsagePage?.(); }
+    for (const e of context.engineList()) if (!levelOf(e.id).asked) void loadLimits(e.id); // (an engine shown for the first time)
     if (context.engineList().some((e) => e.id === usageEngine)) return renderUsageCard();
     const first = context.engineList()[0]?.id;
     if (!first) return renderUsageCard();
-    if ($('usageView').hidden) { usageEngine = first; renderUsageCard(); loadLimits(); } else showUsagePage({ quiet: true, engine: first });
+    if ($('usageView').hidden) { usageEngine = first; renderUsageCard(); } else showUsagePage({ quiet: true, engine: first });
   }
   const usageLabel = (id) => context.engineList().find((e) => e.id === id)?.label || id;
+  // The engines one under another, in the order of the engines (those switched on in Settings): the name with what its work
+  // cost today and this week, as under Daily peek, then its limits, those it has. One with neither is left out.
   function renderUsageCard() {
-    $('usageBtn').querySelector('.uc-head > span').textContent = usageEngine ? `${usageLabel(usageEngine)} usage` : 'Usage';
-    const { limits, forecast } = levelOf(usageEngine);
-    // (a window whose reset time has passed is over: nothing used in it yet, until a new number arrives)
-    for (const [id, key] of [['sb-5h', 'five'], ['sb-7d', 'week']]) {
-      const w = windowNow(limits?.[key], context.clockNow()), ms = windowMs(limits?.[key], key), name = windowName(limits?.[key], key);
-      // (a plan with one limit alone: the other's row is left out)
-      $(id).hidden = lacksLimit(limits, key);
-      usageMeter($(id), name.short, w?.pct, countdown(w?.resets, key === 'week'), name.limit, windowElapsed(w?.resets, ms),
-        limitLevel(w, ms, { forecast: key === 'week' ? forecast?.week : null, now: context.clockNow() }));
+    const groups = [];
+    for (const e of context.engineList()) {
+      const { limits, forecast, cost } = levelOf(e.id), any = limits?.five || limits?.week;
+      if (!any && !cost?.rows.length) continue;
+      const g = h('span', 'uc-group', null, { dataset: { engine: e.id } }), head = h('span', 'uc-engine');
+      head.append(h('span', null, e.label));
+      if (cost?.rows.length) {
+        const { day, week } = spentNow(cost.rows, context.clockNow()), spent = h('span', 'uc-spent', null, { title: `Today ${day} · this week ${week}\nat API rates` });
+        spent.append(h('span', null, day), h('span', null, week));
+        head.append(spent);
+      }
+      g.append(head);
+      // (a window whose reset time has passed is over: nothing used in it yet, until a new number arrives)
+      for (const key of ['five', 'week']) {
+        if (!any || lacksLimit(limits, key)) continue; // (a plan with one limit alone: the other's row is left out)
+        const w = windowNow(limits[key], context.clockNow()), ms = windowMs(limits[key], key), name = windowName(limits[key], key);
+        const el = h('span', 'uc-meter', null, { dataset: { window: key } });
+        usageMeter(el, name.brief, w?.pct, countdown(w?.resets, key === 'week'), name.limit, windowElapsed(w?.resets, ms),
+          limitLevel(w, ms, { forecast: key === 'week' ? forecast?.week : null, now: context.clockNow() }));
+        g.append(el);
+      }
+      groups.push(g);
     }
+    $('ucList').replaceChildren(...groups);
   }
   function miniMeter(el, label, pct, extra, title) {
     el.innerHTML = '';
@@ -161,18 +183,35 @@ export function createStatus(context) {
     const now = levelOf(engine);
     if (!other && (!l || l.t <= now.at)) return;
     now.limits = l; now.at = l?.t || 0;
-    if (engine !== usageEngine) return;
+    loadCost(engine); // (the level moved: work was done)
     renderUsageCard();
-    redrawUsagePage?.();
+    if (engine === usageEngine) redrawUsagePage?.();
   }
-  async function loadLimits(engine = usageEngine) {
-    if (!engine) return; // (the server's engines aren't known yet: usageEngines loads them once they are)
+  // What the work cost, for the card and the Usage page alike: asked for with every level, at most once a minute (the
+  // server's machines are read for it); the first time what is on file is shown while they are.
+  async function loadCost(engine) {
+    const now = levelOf(engine);
+    if (!context.connected() || context.engines.missing(engine, 'usage.spend') || Date.now() - now.costAt < 60 * 1000) return;
+    now.costAt = Date.now();
+    const ask = async (cached) => {
+      const r = await context.post('usageCost', { engine, days: 35, ...(cached ? { cached } : {}) }).catch(() => null);
+      if (r?.data && levels.get(engine) === now && !(cached && now.cost)) { gotCost(engine, r); if (engine === usageEngine) redrawUsagePage?.(); }
+    };
+    if (!now.cost) void ask(true);
+    await ask(false);
+  }
+  function gotCost(engine, { data, noPrice = [] }) { levelOf(engine).cost = { rows: data, noPrice }; renderUsageCard(); }
+  // One engine's level, or (none named) that of every engine shown.
+  async function loadLimits(engine) {
+    if (!engine) return void Promise.all(context.engineList().map((e) => loadLimits(e.id))); // (none known yet: usageEngines loads them once they are)
+    levelOf(engine).asked = true;
+    void loadCost(engine);
     context.call('usageForecast', { engine, cached: true }, { quiet: true }).then((f) => { if (f) { levelOf(engine).forecast = f; renderUsageCard(); } });
     gotLimits(await context.call('limits', { engine }, { quiet: true }), engine);
   }
   const STALE_LIMITS = 5 * 60000;
   // (`at` is a server's time: the reading's)
-  const comeBack = () => { if (context.connected() && document.visibilityState === 'visible' && Date.now() - context.activity.skew - levelOf(usageEngine).at > STALE_LIMITS) loadLimits(); };
+  const comeBack = () => { if (context.connected() && document.visibilityState === 'visible' && context.engineList().some((e) => Date.now() - context.activity.skew - levelOf(e.id).at > STALE_LIMITS)) loadLimits(); };
   document.addEventListener('visibilitychange', comeBack);
   document.addEventListener('visibilitychange', () => { if (context.connected() && document.visibilityState === 'visible') loadOverview(); }); // (not polled while hidden)
   // While the page is in view, a new reading every 5 minutes: keeps the numbers and the reset times right.
@@ -193,6 +232,7 @@ export function createStatus(context) {
     usageEngines,
     loadLimits,
     gotLimits,
+    gotCost,
     meterTop,
     renderUsageCard,
     pollStats,

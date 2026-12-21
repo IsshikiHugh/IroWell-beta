@@ -210,7 +210,7 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
 .usage-card:hover, button.widget:hover { border-color: var(--card-edge); }
 /* Open: marked by colour only. Same border width and the same shadow, so the card doesn't seem to lift or move. */
 .usage-card.on, .widget.on { border-color: var(--card-edge); background: var(--card); box-shadow: inset 0 0 0 .5px var(--card-edge), 0 1px 3px var(--shadow); }
-.usage-card { display: flex; flex-direction: column; gap: 6px; margin: 10px 12px 12px; padding: 10px 12px; text-align: left; }
+.usage-card { display: flex; flex-direction: column; gap: 5px; margin: 10px 12px 12px; padding: 7px 12px; text-align: left; }
 /* the widgets (ui/widgets.js): up to four in a row, sharing its width (--cols: how many, up to four) */
 #widgets { display: grid; grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr)); gap: 6px; margin: 10px 12px 0; }
 #widgets[hidden] { display: none; }
@@ -261,7 +261,24 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
               appearance: none; -webkit-appearance: none; /* the arrow is drawn here, so its distance from the edge is ours to set */
               background: var(--card) no-repeat right 13px center / 10px 6px;
               background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%23857f76' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E"); }
-.uc-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
+.uc-head { display: flex; align-items: center; justify-content: space-between; font-size: 13.5px; font-weight: 600; }
+/* Usage Glance: an engine's name over its meters; the engines one under another, a hairline over each. Many engines
+   scroll inside the card, so the sessions above keep their room. */
+.uc-list { display: flex; flex-direction: column; gap: 5px; max-height: 40vh; overflow-y: auto; margin-right: -4px; padding-right: 4px; } /* (room for an italic's overhang, which a scrolling box cuts) */
+.uc-list:empty { display: none; }
+.uc-group { display: flex; flex-direction: column; padding-top: 5px; border-top: 1px solid var(--line2); }
+.uc-engine { display: flex; align-items: baseline; justify-content: space-between; font-size: 12.5px; font-weight: 500; }
+/* (its figures and labels in the serif's italic, which the page loads; the mono has none of its own) */
+.uc-group .uc-meter, .uc-group .uc-pct { font: italic 400 12.5px/18.5px var(--serif); font-variant-numeric: lining-nums proportional-nums; }
+.uc-spent { font: 400 11px var(--mono); color: var(--faint); opacity: .5; } /* (the mono of Daily peek's sums) */
+.uc-spent span + span::before { content: "|"; margin: 0 6px; }
+/* a limit on one line: what it is, its bar, how far it is */
+.uc-group .uc-meter { display: grid; grid-template-columns: 20% 70% 10%; align-items: center; gap: 0; }
+.uc-engine + .uc-meter { margin-top: 2px; }
+.uc-track { position: relative; padding: 0 13px 0 6px; }
+.uc-track .uc-bar { display: block; }
+.uc-group .uc-time { position: absolute; left: 6px; right: 13px; top: 100%; margin-top: 1px; }
+.uc-group .uc-pct { justify-self: end; } /* (100% is wider than its column: it reaches into the bar's margin) */
 .uc-meter { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .uc-meter[hidden] { display: none; }
 .uc-top { display: flex; justify-content: space-between; }

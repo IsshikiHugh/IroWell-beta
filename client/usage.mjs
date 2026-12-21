@@ -102,7 +102,8 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
   // machine. This client asks every daemon it reaches (when one connects, every USAGE_SYNC_MS after, and
   // when a Usage page asks) and keeps the totals of them all here, by machine and engine, with the price table
   // that priced them: { machine: { engines: { engine: { prices, slots: { start of the half hour: $ }, tokens: { start of
-  // the half hour: [input, cache, output] }, unpriced: { start of the half hour: tokens of models with no price } } } } }.
+  // the half hour: [input, cache, output] }, unpriced: { start of the half hour: tokens of models with no price },
+  // noPrice: [those models, as of the daemon's last spend] } } } }.
   // (Before 2026-12-15 Claude's were at the top of a machine's, beside `engines`: moved in as they are read.) So a machine's
   // work stays on file while it is out of reach. A half hour's total only grows as its work goes on: the
   // larger of two readings is the later one. (A daemon of a release before the token counts sends $ only.)
@@ -126,6 +127,8 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
       const m = (all[d.machine] ||= {});
       for (const [engine, x] of Object.entries(d.engines || {})) {
         if (Array.isArray(x?.slots) && x.slots.length && takeCost(((m.engines ||= {})[engine] ||= { slots: {} }), x)) changed = true;
+        const e = m.engines?.[engine], none = Array.isArray(x?.noPrice) ? x.noPrice.filter((s) => typeof s === 'string') : null; // (a daemon from before it: as it was)
+        if (e && none && JSON.stringify(none) !== JSON.stringify(e.noPrice || [])) { if (none.length) e.noPrice = none; else delete e.noPrice; changed = true; }
       }
     }
     const none = (m) => !Object.keys(m.engines || {}).length;
@@ -172,6 +175,10 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
     }
     return [...slots].map(([t, v]) => [t, ...v]).sort((a, b) => a[0] - b[0]);
   }
+  // The models of an engine whose work has no price, on any machine on file (as costFor's totals: run costFor first).
+  function noPriceFor(engine) {
+    return [...new Set(Object.values(costOnFile()).flatMap((m) => m.engines?.[engine]?.noPrice || []))].sort();
+  }
 
   // ---- plan usage as the pages see it: one history and one level per account of each engine, kept on this computer ----
   // Every daemon samples its account's usage on its own clock and has its own latest reading, so two
@@ -189,6 +196,8 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
   const saveUsage = () => { try { fs.mkdirSync(LOCAL_DIR, { recursive: true }); writeAtomic(USAGE_STORE, JSON.stringify(usageAll)); } catch {} };
   const accounts = new Map(); // connection id -> { engine: the account its daemon is logged in to (once it has said) }
   const accountIn = (id, engine) => accounts.get(id)?.[engine] || '';
+  const saysNone = (l) => !!l && !l.five && !l.week; // (the daemon's engine said it has no limits)
+  const without = new Set(); // `${connection id} ${engine}`: there it has none, whatever other machines of the account read
   const knowAccount = (id, engine, account) => accounts.set(id, { ...accounts.get(id), [engine]: account });
   const forgetAccounts = (id) => accounts.delete(id);
   const usageOf = (engine, account) => (usageAll[`${engine}:${account}`] ||= { samples: {}, live: null });
@@ -202,13 +211,15 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
     if (a.live && (l.t <= a.live.t || olderReading(five, a.live.five) || olderReading(week, a.live.week))) return;
     a.live = { t: l.t, five, week };
     saveUsage();
-    for (const o of conns.all()) if (accountIn(o.id, engine) === account) broadcast(o, { type: 'partial', op: 'limits', engine, limits: a.live });
+    for (const o of conns.all()) if (accountIn(o.id, engine) === account && !without.has(`${o.id} ${engine}`)) broadcast(o, { type: 'partial', op: 'limits', engine, limits: a.live });
   }
   // A daemon's level goes to the pages by way of the account's (see gotLevel): its own may be the older one. Each
   // engine's says whose it is each time; the pages are told of every engine's alike.
   function limitsOf(c, m) {
-    const same = m.account && accountIn(c.id, m.engine) === m.account;
+    const key = `${c.id} ${m.engine}`, none = saysNone(m.limits), same = m.account && accountIn(c.id, m.engine) === m.account && !without.has(key);
     knowAccount(c.id, m.engine, m.account);
+    if (none) { without.add(key); broadcast(c, { type: 'partial', op: 'limits', engine: m.engine, limits: m.limits, other: true }); return; }
+    without.delete(key);
     gotLevel(m.engine, m.account, m.limits);
     // (`other`: of another account than the one shown, so it takes its place, older or not)
     if (!same) broadcast(c, { type: 'partial', op: 'limits', engine: m.engine, limits: m.account ? usageOf(m.engine, m.account).live : m.limits, other: true });
@@ -253,7 +264,7 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
     if (cmd.cached && cmd.type !== 'limits') return mine() ? historyOf(usageOf(engine, mine()), cmd) : undefined;
     if (cmd.type === 'limits' && mine()) { // the daemon is still asked: that is what makes it look the level up
       const r = await request(c, cmd), account = mine();
-      if (!account) return r.data ?? null;
+      if (!account || saysNone(r.data)) return r.data ?? null;
       if (r.error == null) gotLevel(engine, account, r.data);
       return usageOf(engine, account).live ?? r.data ?? null;
     }
@@ -307,5 +318,5 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
     }
   }
   every('usageSync', USAGE_SYNC_MS, syncUsage).unref(); // (the tests run it at once: fireClient(port, 'usageSync'))
-  return { syncUsageSoon, forgetAccounts, limitsOf, usageFor, costFor, syncNow };
+  return { syncUsageSoon, forgetAccounts, limitsOf, usageFor, costFor, noPriceFor, syncNow };
 }

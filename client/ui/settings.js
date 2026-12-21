@@ -48,9 +48,10 @@ export function openSettings(ctx) {
   };
   const details = title => { const el = h('details', 'set-details'); el.append(h('summary', null, title)); return el; };
   const save = async values => { const result = await ctx.call('setSettings', values); if (!result) return false; st = result; return true; };
+  const enabled = (id) => !st.disabledEngines?.includes(id);
 
   async function general(pane) {
-    const engine = select('default-engine', [['', 'Remember per project'], ...ctx.engines.map((e) => [e.id, `${e.label} (${e.vendor})`])], st.defaultEngine, v => save({ defaultEngine: v || null }));
+    const engine = select('default-engine', [['', 'Remember per project'], ...ctx.engines.filter((e) => enabled(e.id)).map((e) => [e.id, `${e.label} (${e.vendor})`])], st.defaultEngine, v => save({ defaultEngine: v || null }));
     pane.append(group(`On this host (${host})`),
       row('Theme colour', 'The page colour when a session has none of its own (/color)', select('theme', [['', 'Clay (built in)'], ...ctx.colors.map(n => [n, n[0].toUpperCase() + n.slice(1)])], st.color, v => ctx.setThemeColor(v))),
       row('New session engine', 'Remember each project’s last choice, or start with a fixed engine', engine),
@@ -63,14 +64,33 @@ export function openSettings(ctx) {
     const slack = await ctx.call('slackState', {}, { quiet: true });
     if (slack && pane.isConnected) pane.append(...slackSection(slack, { call: ctx.call }));
   }
-  // An engine on the contract (engines.js): its runtime and account, what its new sessions start with here, and its MCP
-  // servers, each where the engine has it.
+  // Whether the engine is switched on here: off, the page shows it nowhere but in Settings. The last one on stays on.
+  function enabledRow(e) {
+    const r = h('label', 'set-row'), saved = h('span', 'set-saved');
+    const box = h('input', null, null, { type: 'checkbox', name: `${e.id}-enabled`, checked: enabled(e.id) });
+    const last = () => enabled(e.id) && ctx.engines.every((x) => x.id === e.id || !enabled(x.id));
+    const lock = () => { box.disabled = last(); box.title = box.disabled ? 'One engine at least stays enabled' : ''; };
+    box.onchange = async () => {
+      saved.textContent = ''; box.disabled = true;
+      const ok = await save({ engine: e.id, enabled: box.checked });
+      if (!ok) box.checked = enabled(e.id);
+      saved.textContent = ok ? 'Saved' : '';
+      setTimeout(() => { saved.textContent = ''; }, 1500);
+      lock();
+    };
+    lock();
+    r.append(about('span', 'Enabled', `Off: ${e.label} is hidden everywhere but here (new sessions, models, usage)`), saved, box);
+    return r;
+  }
+  // An engine on the contract (engines.js): whether it is on, its runtime and account, what its new sessions start with
+  // here, and its MCP servers, each where the engine has it.
   async function engineTab(pane, e) {
     const has = (f) => e.supports[f] === true, op = (name, args = {}) => ctx.call('engine', { engine: e.id, op: name, args }, { quiet: true });
-    pane.append(note(`Loading ${e.label}…`));
+    const on = enabledRow(e);
+    pane.append(on, note(`Loading ${e.label}…`));
     const [rt, models, access] = await Promise.all([op('runtime'), has('model.list') ? op('models', { cwd: ctx.cwd }) : null, has('access') ? op('access', { cwd: ctx.cwd }) : null]);
     if (!pane.isConnected) return;
-    pane.replaceChildren(link('Runtime & account', rt?.ok ? `${e.label} ${rt.version || ''}`.trim() : rt?.why || `${e.label} can’t run on ${host}`, 'Open', () => ctx.openAccount(e.id)));
+    pane.replaceChildren(on, link('Runtime & account', rt?.ok ? `${e.label} ${rt.version || ''}`.trim() : rt?.why || `${e.label} can’t run on ${host}`, 'Open', () => ctx.openAccount(e.id)));
     if (!rt?.ok) return;
     const own = `Use ${e.label} config`, defaults = h('div');
     const update = (values) => save({ engine: e.id, defaults: values }).then((ok) => { if (ok) paint(); return ok; });
