@@ -1,16 +1,19 @@
 // Auto Host (server/autohost.mjs): a session (the host) hosts another (the target) for the user. On a daemon of its own,
 // with the fake engine (autohost.engine.mjs) and a stand-in Slack: the host's tool is called as its tools' process calls it
 // (sessionTool); what the host is told comes as its reports. Then the page: the line in place of the input, the list.
-import { PORT, check, until, workDir, tempDaemon, onFakes, startSuite, addFolder, endSuite, wait, cleanEnv, daemonAsk } from '../lib.mjs';
+import { PORT, check, until, workDir, tempDaemon, onFakes, startSuite, addFolder, endSuite, wait, cleanEnv, daemonAsk, fire, moveClock } from '../lib.mjs';
 import { fakeSlack } from '../fakeslack.mjs';
 
 onFakes();
 const ME = 'U0USER0001', APP = 'xapp-1-A0TEST-1234567890-abcdef', BOT = 'xoxb-1234567890-abcdefghij';
-const ENV = { IRO_HOLD_MS: '0', IRO_AUTOHOST_SLEEP_MS: '1500', IRO_AUTOHOST_IDLE_MS: '2500', IRO_AUTOHOST_TICK_MS: '400', IRO_AUTOHOST_NOTIFY_MS: '1' };
+// (a sleep and a quiet while: long, so neither comes by itself; the suite runs them out at once, below)
+const ENV = { IRO_HOLD_MS: '0', IRO_AUTOHOST_SLEEP_MS: '60000', IRO_AUTOHOST_IDLE_MS: '60000', IRO_AUTOHOST_TICK_MS: '400', IRO_AUTOHOST_NOTIFY_MS: '1' };
 
 async function daemonOnly() {
   const slack = await fakeSlack();
-  const { ask, evs, close } = await tempDaemon({ ...ENV, IRO_TEST_SLACK_API: slack.api }, 'iro-host-');
+  const { ask, evs, close, dir } = await tempDaemon({ ...ENV, IRO_TEST_SLACK_API: slack.api }, 'iro-host-');
+  // What waits IDLE_MS is due at once: the daemon's clock moved on by that much (server/shared.mjs clock), and its tick run.
+  const idle = async () => { await moveClock(Number(ENV.IRO_AUTOHOST_IDLE_MS), dir); await fire('autohostTick', dir); };
   try {
     await ask({ type: 'slackSet', appToken: APP, botToken: BOT, userId: ME });
     const of = (sid) => evs.filter((e) => e.sid === sid);
@@ -104,6 +107,8 @@ async function daemonOnly() {
     await tool(L.sid, { action: 'send', text: 'Ask before make' });
     await until(() => permOf(r1), 10000, 'the host is asked a third time');
     prid = /permission \(request ([^)]+)\)/.exec(permOf(r1))?.[1];
+    check(!slack.posts().slice(posts).some((p) => /waits for you/.test(p.text)), 'one the host has just been asked about stays with it');
+    await idle();
     await until(() => slack.posts().slice(posts).some((p) => /waits for you/.test(p.text) && /make/.test(p.text)), 10000, 'one it leaves unjudged goes to the user');
     check(true, 'a permission the host leaves unjudged goes to the user after a while');
     await tool(L.sid, { action: 'answer', request: prid, deny: true, reason: 'not now' });
@@ -112,6 +117,7 @@ async function daemonOnly() {
     // ---- a sleep: reported after a while, and stopped; not when it does more than sleep ----
     r1 = reports(L.sid).length;
     await tool(L.sid, { action: 'send', text: 'Sleep 20000' });
+    await until(async () => await fire('autohostSleep', dir) === 1, 10000, 'it sleeps'); // (and has slept SLEEP_MS: the timer run now)
     await until(() => reports(L.sid).slice(r1).some((n) => /sleeping for/.test(n.body)), 10000, 'the host is told it sleeps');
     const stopped = await tool(L.sid, { action: 'stop_sleep' });
     await until(() => ends(T.sid).at(-1)?.ev.how === 'interrupted', 5000, 'the sleep is stopped');
@@ -132,6 +138,7 @@ async function daemonOnly() {
 
     // ---- quiet, with nothing running: told once ----
     r1 = reports(L.sid).length;
+    await idle();
     await until(() => reports(L.sid).slice(r1).some((n) => /has been quiet/.test(n.body)), 15000, 'the host is told the target is quiet');
     check(true, 'a target quiet with nothing running is reported');
 
@@ -143,7 +150,7 @@ async function daemonOnly() {
 
     // ---- stopped while the target works and the host waits: hosting ends at once; the target finishes its turn; the
     // host's queued message is taken back; then the handover ----
-    await tool(L.sid, { action: 'send', text: 'Work for 2500' });
+    await tool(L.sid, { action: 'send', text: 'Work for 60000' }); // (until fire('fakeWait') ends it)
     await until(() => of(T.sid).at(-1) && evs.some((e) => e.sid === T.sid && e.kind === 'state' && e.state === 'running'), 3000, 'the target works');
     await tool(L.sid, { action: 'send', text: 'Reply with just: never sent' });
     await until(() => of(T.sid).findLast((e) => e.kind === 'queue')?.items.some((q) => q.text === 'Reply with just: never sent' && q.via === 'autohost'), 3000, 'it is queued, as the host\'s');
@@ -151,6 +158,7 @@ async function daemonOnly() {
     const stopping = (await ask({ type: 'autoHostStop', sid: L.sid })).data;
     check(stopping && !stopping.hosts.length && of(T.sid).findLast((e) => e.kind === 'state')?.state === 'running', `held × while the host waits: hosting ends at once, the target still working (${JSON.stringify(stopping)})`);
     await until(() => !of(T.sid).findLast((e) => e.kind === 'queue')?.items.length, 3000, 'the queued message is taken back');
+    await fire('fakeWait', dir);
     await until(() => said(T.sid).includes('Finished.'), 10000, 'the target finishes its turn');
     await wait(300);
     check(ends(T.sid).at(-1)?.ev.how === 'done' && !said(T.sid).includes('never sent'), `the target was not cut off, and the queued message never went (${ends(T.sid).at(-1)?.ev.how})`);
@@ -172,7 +180,10 @@ async function daemonOnly() {
     await tool(L.sid, { action: 'send', text: 'Ask me' });
     await until(() => reports(L.sid).length > r1, 10000, 'the host is told of the question');
     let posted = slack.posts().length;
+    await idle();
     await until(() => reports(L.sid).slice(r1).some((n) => /still waits for your answer/.test(n.body)), 10000, 'the host is reminded of it');
+    check(!slack.posts().slice(posted).some((p) => /left it unanswered/.test(p.text)), 'reminded, it is still the host\'s');
+    await idle();
     await until(() => slack.posts().slice(posted).some((p) => /left it unanswered/.test(p.text) && /Which colour/.test(p.text)), 10000, 'left unanswered, it goes to the user');
     check(true, 'a question the host leaves unanswered is reminded once, then goes to the user');
     await ask({ type: 'autoHostStop', sid: L.sid });
@@ -189,15 +200,17 @@ async function daemonOnly() {
     await tool(L.sid, { action: 'send', text: 'Reply with just: HOST-SLOW' });
     await until(() => said(L.sid).at(-1) === 'Looking.', 10000, 'the host\'s turn runs');
     const hands = () => of(L.sid).filter((e) => e.kind === 'notify' && /^Hosting of/.test(e.title)), h0 = hands().length;
-    await tool(L.sid, { action: 'send', text: 'Work for 4000' });
+    await tool(L.sid, { action: 'send', text: 'Work for 60000' }); // (until fire('fakeWait') ends it)
     const slow = (await ask({ type: 'autoHostStop', sid: L.sid })).data;
     check(slow?.hosts[0]?.phase === 'stopping', `held × while the host's turn runs: hosting ends once it ends (${JSON.stringify(slow)})`);
     const late = await tool(L.sid, { action: 'status' }), lateSend = await tool(L.sid, { action: 'send', text: 'Reply with just: sent while ending' });
     check(/ending once your turn ends/.test(late.data?.text || '') && /queued/.test(lateSend.data?.text || ''), `meanwhile the host still acts (${late.error || late.data?.text.split('\n')[0]} / ${lateSend.error || lateSend.data?.text})`);
+    await fire('hostSlow', dir); // (the host's turn goes on to its end)
     await until(async () => !(await ask({ type: 'autoHostState' })).data.hosts.length, 10000, 'hosting ends');
     const lookedAt = of(L.sid).find((e) => e.kind === 'ev' && e.ev.type === 'item' && e.ev.kind === 'text' && e.ev.phase === 'end' && e.ev.text === 'Looked.')?.seq;
     await until(() => hands().length > h0, 10000, 'the handover comes');
     check(lookedAt && hands().at(-1).seq > lookedAt && !ends(L.sid).some((e) => e.ev.how === 'interrupted'), 'the host\'s turn was not cut off, and the handover came after it');
+    await fire('fakeWait', dir); // (and the target's work to its end)
     await until(() => said(T.sid).includes('sent while ending'), 10000, 'what it sent in that turn goes');
     check(!/taken back/.test(hands().at(-1).body), 'and is not taken back');
 
@@ -221,7 +234,6 @@ async function page() {
     const L = await make(host, `Host ${T8} please`);
     await until(async () => (await page.locator(`.sess[data-sid="${L}"]`).count()) > 0, 10000, 'the host is listed');
     await until(async () => (await cidOf(L)).length > 8, 10000, 'the host has its id');
-    await wait(800);
     const r = await daemon({ type: 'sessionTool', sid: L, tool: 'auto_host', args: { action: 'host', session: T8, brief: 'x' } });
     check(!r.error, `hosted (${r.error || ''})`);
     // the target sits under the host, the arrow under its robot (the box of its line holds half the stroke, 0.7px, to the left)
@@ -246,9 +258,8 @@ async function page() {
     const box = await x.boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
-    await wait(1200);
+    await until(async () => !(await daemon({ type: 'autoHostState' })).data.hosts.length, 10000, 'hosting ends'); // (let go once it has)
     await page.mouse.up();
-    await until(async () => !(await daemon({ type: 'autoHostState' })).data.hosts.length, 10000, 'hosting ends');
     await until(async () => (await page.locator('#composer .row').isVisible()) && (await page.locator('#hostbar').isHidden()), 5000, 'the input is back');
     check((await page.locator(`.sess[data-sid="${L}"] .host-robot`).count()) === 0 && (await page.locator('.sess.child').count()) === 0, 'and the list is as before');
   } finally { await endSuite({ browser, client, errors }); }

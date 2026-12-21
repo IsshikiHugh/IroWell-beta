@@ -14,7 +14,9 @@ delete process.env.IRO_FAKE_ENGINES;
 const { client, cmd, token, browser, page, pageErrors } = await startSuite(PORT);
 const stream = eventStream(PORT, token, cmd);
 const last = page.locator('#feed .turn').last();
-const over = () => until(async () => await last.locator('.meta.result').count() === 1 && !await page.locator('#feed .assistant.live').count(), 8000, 'the turn’s end');
+// (a state of the page, waited for as it happens: a failure when it doesn't come within `ms`)
+const shows = (fn, arg, what, ms) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => (check(false, `waiting for ${what}`), false));
+const over = () => shows(() => [...document.querySelectorAll('#feed .turn')].at(-1)?.querySelectorAll('.meta.result').length === 1 && !document.querySelector('#feed .assistant.live'), null, 'the turn’s end', 8000);
 // (what comes by itself a little after the turn: given a second)
 const comes = (l) => l.waitFor({ timeout: 1000 }).then(() => 'on', () => 'absent');
 const there = async (l) => (await l.count() ? 'on' : 'absent');
@@ -46,10 +48,12 @@ const both = (...probes) => async () => { const r = []; for (const p of probes) 
 const LATER = ['runtime.install', 'helper.agent'];
 // The Usage page on this engine's tab: there (a level on the tiles, bars on the card), or what the empty card says.
 const onUsage = (card, level) => async () => {
+  // (with nothing on file the page waits for its loading logo's turn to end, 4 s, before it draws: test/suites/usage.mjs
+  // tests that. Here, where only what is drawn counts, the logo stands still, as for a browser that asks for less motion.)
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.click('#usageBtn');
   await page.locator('#usageProvider button', { hasText: new RegExp(`^${engineLabel.replace('.', '\\.')}$`) }).click();
   const note = page.locator(`#usageView ${card} .chart-note`).first(), there = level ? page.locator('#usageView .stat-v', { hasText: level }).first() : page.locator(`#usageView ${card} path.k-in`).first();
-  // (with nothing on file the page waits for its loading logo's turn to end, 4 s, before it draws)
   // (what it is, said by the look that found it: the page is drawn anew as each answer comes, and a look after that
   // one can land where the card is empty again for a frame)
   let said = 'grey: (nothing drawn)';
@@ -59,6 +63,7 @@ const onUsage = (card, level) => async () => {
     return /^this fake/.test(text) && (said = `grey: ${text}`);
   }, 20000, 'the Usage page is drawn');
   await page.click('#usageBack');
+  await page.emulateMedia({ reducedMotion: null });
   return said;
 };
 // say: what is sent first (else a plain message); settled: false: not waited for; want: what it shows without the
@@ -133,7 +138,13 @@ const ROWS = {
     await until(async () => await l.isVisible(), 3000, 'the context meter');
     return await l.evaluate((el) => el.classList.contains('off')) ? `grey: ${await l.getAttribute('title')}` : /\d+k \/ \d+k/.test(await l.innerText()) ? 'on' : 'nothing';
   }, command('context')) },
-  tasks: { say: 'Leave the tests running', probe: () => comes(page.locator('#busy', { hasText: 'background task' })) },
+  // (an engine tells its tasks before its turn ends, and the page draws them as they are told: by the turn's end, what the
+  // server has for the session is what the page must show)
+  tasks: { say: 'Leave the tests running', probe: async () => {
+    const told = (await cmd({ type: 'activity', sid: await page.locator('.sess.active').getAttribute('data-sid') })).data?.tasks?.length;
+    const shown = await page.locator('#busy', { hasText: 'background task' }).isVisible();
+    return shown && told ? 'on' : !shown && !told ? 'absent' : `the page ${shown ? 'shows' : 'shows no'} task, the server has ${told}`;
+  } },
   side: { probe: command('btw') },
   'usage.limits': { probe: onUsage('.chart-sec', /\d%/) },
   'usage.spend': { probe: onUsage('.tok-sec') },
@@ -148,11 +159,11 @@ async function look(feature, engine, label) {
   const { data, error } = await cmd({ type: 'new', engine, cwd: work, text: 'Reply with just: hi' });
   if (error) throw new Error(`${engine}: ${error}`);
   await page.locator(`.sess[data-sid="${data.sid}"]`).click();
-  await until(async () => await page.locator('.sess.active').getAttribute('data-sid') === data.sid, 3000, 'the session is shown');
+  await shows((sid) => document.querySelector('.sess.active')?.dataset.sid === sid, data.sid, 'the session is shown', 3000);
   await over();
   if (row.say) {
     await send(page, row.say);
-    await until(async () => (await last.locator('.turn-q-text').innerText()) === row.say, 4000, 'the message is in the conversation');
+    await shows((say) => [...document.querySelectorAll('#feed .turn')].at(-1)?.querySelector('.turn-q-text')?.innerText === say, row.say, 'the message is in the conversation', 4000);
     if (row.settled !== false) await over();
   }
   return row.probe();

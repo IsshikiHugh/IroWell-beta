@@ -1,5 +1,5 @@
 // IroWell tools that read or send to other sessions.
-import { SEND_WAIT_MS, PEER_ALLOW_MS, sessionMessage } from "../shared.mjs";
+import { SEND_WAIT_MS, PEER_ALLOW_MS, sessionMessage, later } from "../shared.mjs";
 import os from "node:os";
 import { ago, oneLine, turnsOf, stamp, outline, show, grep } from "../history.mjs";
 
@@ -56,7 +56,7 @@ export function createPeers(context) {
       const s = await context.core.deliver(x, report), to = `“${s.title}” (${x.id}, ${x.cwd}${from.server ? ` on ${os.hostname()}` : ''})`;
       if (!answer) return { text: `Sent to ${to}: it answers in a turn of its own${s.state === 'idle' ? '' : ', once the one it is busy with is over'}. Read its answer with read_session.` };
       let timer;
-      const r = await Promise.race([answer, new Promise((resolve) => { timer = setTimeout(resolve, WAIT_MS, null); })]).finally(() => clearTimeout(timer));
+      const r = await Promise.race([answer, new Promise((resolve) => { timer = later('sendWait', WAIT_MS, () => resolve(null)); })]).finally(() => clearTimeout(timer));
       if (!r) return { text: `Sent to ${to}, which has not answered in ${WAIT_MS >= 60e3 ? `${Math.round(WAIT_MS / 60e3)} minutes` : `${Math.round(WAIT_MS / 1000)} s`}: read its answer later with read_session.` };
       if (r.how === 'gone') return { text: `Sent to ${to}, which ended before it answered.` };
       return { text: `${to} answered:\n\n${r.text.trim() || '(nothing in words)'}${r.how === 'done' ? '' : `\n\n[its turn ${r.how === 'failed' ? `failed${r.error ? `: ${r.error}` : ''}` : 'was interrupted'}]`}` };

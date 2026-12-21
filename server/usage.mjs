@@ -4,7 +4,7 @@
 // kind of data to draw, whichever engine it is of.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { olderReading, reading, weekForecast } from './shared.mjs';
+import { clock, olderReading, reading, weekForecast } from './shared.mjs';
 
 // What a machine keeps of its samples: the last KEEP_DAYS. client.mjs collects them on the computer it runs on and
 // keeps them there for good.
@@ -191,7 +191,7 @@ export function engineUsage({ id, dir, ask, up, spend, prices = '', gap, idle, t
     },
     // Asked at most once per `gap` (`least`), whoever asks; the answer is told when it is news.
     ask(least = gap) {
-      const now = Date.now();
+      const now = clock();
       if (asking || now - askedAt < least || now < Math.max(nextAt, retryAt)) return asking || Promise.resolve();
       askedAt = now;
       return (asking = Promise.resolve().then(() => ask()).then((r) => {
@@ -201,10 +201,10 @@ export function engineUsage({ id, dir, ask, up, spend, prices = '', gap, idle, t
         nextAt = 0;
         me.got(r);
       }).catch((e) => {
-        nextAt = fails < RETRY.length ? Date.now() + RETRY[fails] : Infinity;
+        nextAt = fails < RETRY.length ? clock() + RETRY[fails] : Infinity;
         fails++;
         const next = Math.max(nextAt, retryAt);
-        log(`usage of ${id}: nothing (${e.message}), ${next === Infinity ? `after ${fails} asks: not asked again` : `asked again in ${span(next - Date.now())}`}`);
+        log(`usage of ${id}: nothing (${e.message}), ${next === Infinity ? `after ${fails} asks: not asked again` : `asked again in ${span(next - clock())}`}`);
       }).finally(() => { asking = null; }));
     },
     // One sample per interval (`every`, in minutes: Settings), stamped with its slot on the local clock (:00 and :30), even
@@ -215,7 +215,7 @@ export function engineUsage({ id, dir, ask, up, spend, prices = '', gap, idle, t
       if (idle || !up()) return;
       if (slotNow !== slot) { slotNow = slot; fails = 0; nextAt = 0; }
       if (me.store.lastAt() >= slot) return;
-      await me.ask(Math.min(gap, Date.now() - slot));
+      await me.ask(Math.min(gap, clock() - slot));
       let l = me.store.level();
       if (!(l && l.t >= slot) && slotCostly !== slot && Math.max(nextAt, retryAt) >= slot + every * 60e3) {
         slotCostly = slot;

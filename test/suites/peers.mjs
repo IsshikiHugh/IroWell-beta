@@ -2,13 +2,13 @@
 // own folder, in another folder (the user allows it first, in the page, for a while), and on another server through
 // the client. On the fake engine, which calls the tools as a model would ("Use read_session {…}"); the other server is a
 // fake ssh host.
-import { PORT, check, until, wait, finish, startClient, eventStream, fakeHost, killDaemon, onFakes, workDir, daemonAsk } from '../lib.mjs';
+import { PORT, check, until, finish, startClient, eventStream, fakeHost, killDaemon, onFakes, workDir, daemonAsk, fire, fireClient } from '../lib.mjs';
+import { GRANT_MS } from '../../server/shared.mjs';
 import path from 'node:path';
 
 onFakes();
-const GRANT_MS = 6000;
 const HERE = workDir('peers-here'), THERE = workDir('peers-there'), FAR = workDir('peers-far');
-const { dir: RDIR, env } = fakeHost('peerbox', { extra: { IRO_NO_USAGE_RECORD: '1', IRO_PEER_DENIED_MS: '1500', IRO_GRANT_MS: String(GRANT_MS), IRO_SEND_WAIT_MS: '3000' } });
+const { dir: RDIR, env } = fakeHost('peerbox', { extra: { IRO_NO_USAGE_RECORD: '1', IRO_SEND_WAIT_MS: '3000' } }); // (the leave, and the pause after a no: their own lengths, run out at once below)
 
 const { client, token, req } = await startClient(PORT, { env });
 // (to this machine's daemon, whichever server was picked last)
@@ -75,7 +75,7 @@ try {
   check(denied.failed && /did not allow this session to reach into/.test(denied.out), `what the user does not allow is not done (${denied.out})`);
   const again = await use(A.sid, 'read_session', { session: B.id });
   check(again.failed && /did not allow this folder's last reach/.test(again.out) && asked().length === 1, `and the next one, at once, is not asked (${again.out})`);
-  await wait(1600);
+  check(await fireClient(PORT, 'peerDenied') === 1, 'a while after the no, it may be asked again'); // (the client's timer, run now)
   const yes = answer(true);
   const read = await use(A.sid, 'read_session', { session: B.id });
   await yes;
@@ -99,11 +99,13 @@ try {
   // and one that waits for the answer (3 s here)
   const answered = await use(A.sid, 'send_to_session', { session: B.id, text: 'What is 6 times 7?', wait: true });
   check(/^“.*” \(.*\) answered:\n\n42$/.test(answered.out), `with wait, the answer comes back (${answered.out})`);
-  const slow = await use(A.sid, 'send_to_session', { session: B.id, text: 'Answer slowly', wait: true });
+  const slowly = use(A.sid, 'send_to_session', { session: B.id, text: 'Answer slowly', wait: true });
+  await until(async () => await fire('sendWait') === 1, 10000, 'the message is sent, and its answer waited for'); // (its 3 s are up at once)
+  const slow = await slowly;
   check(/has not answered in 3 s: read its answer later/.test(slow.out), `one that takes longer is left to be read later (${slow.out})`);
 
-  // the leave lapses GRANT_MS after it was last used
-  await wait(GRANT_MS + 500);
+  // the leave lapses GRANT_MS after it was last used (the client's timer, run now)
+  check(await fireClient(PORT, 'peerGrant') === 1, 'the leave lapses a while after its last use');
   const later = answer(true);
   await use(A.sid, 'read_session', { session: B.id });
   check((await later).to.folder === THERE, 'once unused for a while, it is asked again');
@@ -138,9 +140,9 @@ try {
 
   // ---- no client: what needs the user says so ----
   st.req.destroy();
-  client.kill();
-  await wait(1000);
-  const alone = await daemonAsk(process.env.IRO_DIR, { type: 'sessionTool', sid: A.sid, tool: 'read_session', args: { session: B.id } }, 10000);
+  if (client.exitCode === null) await new Promise((r) => { client.once('exit', r); client.kill(); });
+  let alone; // (asked again until the daemon has seen the client go)
+  await until(async () => /No IroWell client is connected/.test((alone = await daemonAsk(process.env.IRO_DIR, { type: 'sessionTool', sid: A.sid, tool: 'read_session', args: { session: B.id } }, 10000))?.error), 10000);
   const mine = await daemonAsk(process.env.IRO_DIR, { type: 'sessionTool', sid: A.sid, tool: 'read_session', args: { session: A2.id } }, 10000);
   check(/No IroWell client is connected/.test(alone?.error) && /GIRAFFE/.test(mine?.data?.text), `with no client, another folder is out of reach, its own folder not (${alone?.error})`);
 } finally {

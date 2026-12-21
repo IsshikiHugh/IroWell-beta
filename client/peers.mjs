@@ -3,7 +3,7 @@
 // Owns the user's leaves (granted, waiting, refused); given the connections (./connections.mjs).
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { PEER_ALLOW_MS, GRANT_MS, SEND_WAIT_MS } from '../server/shared.mjs';
+import { PEER_ALLOW_MS, GRANT_MS, SEND_WAIT_MS, later } from '../server/shared.mjs';
 
 export function createPeers({ conns }) {
   const { request, toPages, pagesOpen } = conns;
@@ -20,6 +20,13 @@ export function createPeers({ conns }) {
   const peerAllows = new Map(); // id -> { from, to, what, done(allowed) }
   const grants = new Map(); // `from server\nfolder\nto server\nfolder` -> when it was last used
   const GRANT = Number(process.env.IRO_GRANT_MS) || GRANT_MS;
+  // A leave is used: it is dropped once it has lapsed (the tests let it lapse at once: server/shared.mjs later).
+  const grantEnds = new Map(); // the same keys -> the timer that drops it
+  const useGrant = (key) => {
+    grants.set(key, Date.now());
+    clearTimeout(grantEnds.get(key));
+    grantEnds.set(key, later('peerGrant', GRANT, () => { grants.delete(key); grantEnds.delete(key); }).unref());
+  };
   // Text as the user is shown it: no control, invisible or blank-drawing characters (nothing in it they can't see), no runs
   // of blanks, at most `lines` lines and `max` characters (the dialog stays short).
   const plainText = (b, max = 600, lines = 12) => {
@@ -35,7 +42,7 @@ export function createPeers({ conns }) {
   // `from`, `to`: { server, folder } (and from's title); `what`: what it wants to do first.
   function allowPeer(from, to, what) {
     const key = [from.server, from.folder, to.server, to.folder].join('\n'), fromKey = `${from.server}\n${from.folder}`;
-    if (Date.now() - (grants.get(key) || 0) < GRANT) { grants.set(key, Date.now()); return Promise.resolve(); }
+    if (Date.now() - (grants.get(key) || 0) < GRANT) { useGrant(key); return Promise.resolve(); }
     grants.delete(key);
     const where = (x) => `${x.folder} on ${x.server === 'local' ? 'this computer' : x.server}`;
     // (no page here: another client of that server may have one, so it is asked next)
@@ -49,8 +56,10 @@ export function createPeers({ conns }) {
         clearTimeout(timer);
         peerAllows.delete(id);
         toPages({ type: 'peerAllowDone', id });
-        if (allowed) { grants.set(key, Date.now()); return resolve(); }
-        peerDenied.set(fromKey, Date.now() + PEER_DENIED_MS); // (not answered either: no dialog kept up all the time)
+        if (allowed) { useGrant(key); return resolve(); }
+        const until = Date.now() + PEER_DENIED_MS;
+        peerDenied.set(fromKey, until); // (not answered either: no dialog kept up all the time)
+        later('peerDenied', PEER_DENIED_MS, () => { if (peerDenied.get(fromKey) === until) peerDenied.delete(fromKey); }).unref(); // (the tests: at once)
         // (not answered: the user may be at another computer, whose client is asked next)
         reject(allowed === false ? new Error(`The user did not allow this session to reach into ${where(to)}`)
           : Object.assign(new Error(`The user did not answer in ${PEER_ALLOW_MS / 1000} s whether this session may reach into ${where(to)} (a page opened before the client was updated does not ask: they reload it)`), { elsewhere: true }));

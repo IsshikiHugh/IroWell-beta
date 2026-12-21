@@ -57,6 +57,14 @@ export function fireTimers(name) {
   }
   return n;
 }
+// A wait that is a time compared, not a timer (the usage API asked again 5, 10 and 15 minutes after it refused): `clock()`
+// is Date.now(); with IRO_TEST_TIMERS a test moves it on (moveClock, the daemon's `testClock`) instead of waiting.
+let skew = 0;
+export const clock = () => Date.now() + skew;
+export function moveClock(ms) {
+  if (!process.env.IRO_TEST_TIMERS) throw new Error('testClock: only in the tests');
+  return (skew += Number(ms) || 0);
+}
 
 // A message one session sends another (IroWell's send_to_session): the text the engine is given, which says who sent it,
 // and the note it shows as (the page's bubble for another session's message). `from`: { title, folder, server, id }.

@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { slackText } from './slack.mjs';
-import { hostReport } from './shared.mjs';
+import { hostReport, clock, later, every } from './shared.mjs';
 
 // What a command carries when Auto Host sends it (daemon.mjs, call): the guard lets it through.
 export const BY_AUTOHOST = Symbol('auto host');
@@ -151,7 +151,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
   // { engine, cid, cwd, title, state, closed, dormant, turn, turnAt, steps: Map(item -> step under way), asks: Map, queue,
   //   said: its last main text, ran: [what its turn ran], end: { how, error, at, ms }, at: its last news }
   const rows = new Map();
-  const rowOf = (sid) => rows.get(sid) || rows.set(sid, { engine: '', cid: null, cwd: '', title: '', state: '', closed: false, steps: new Map(), asks: new Map(), queue: [], ran: [], said: '', at: Date.now() }).get(sid);
+  const rowOf = (sid) => rows.get(sid) || rows.set(sid, { engine: '', cid: null, cwd: '', title: '', state: '', closed: false, steps: new Map(), asks: new Map(), queue: [], ran: [], said: '', at: clock() }).get(sid);
   const liveRow = (c) => { let at = null; for (const [sid, r] of rows) if (r.engine === c.engine && r.cid === c.cid && !r.closed) at = sid; return at; };
   const anyRow = (c) => { let at = null; for (const [sid, r] of rows) if (r.engine === c.engine && r.cid === c.cid) at = sid; return at; };
 
@@ -181,7 +181,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
   const live = new Map(); // host key -> { items: [{ at, text }], out: when the report went (0: none), sent: [times], failed, timers: Map, idleTold, at }
   const rt = (e) => {
     const k = keyOfEntry(e);
-    if (!live.has(k)) live.set(k, { items: [], out: 0, sent: [], failed: 0, timers: new Map(), idleTold: false, at: Date.now(), notified: 0 });
+    if (!live.has(k)) live.set(k, { items: [], out: 0, sent: [], failed: 0, timers: new Map(), idleTold: false, at: clock(), notified: 0 });
     return live.get(k);
   };
   const record = (e, kind, text) => {
@@ -209,11 +209,11 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
     const head = `Session ${e.target.cid} (“${oneLine(r?.title || rows.get(anyRow(e.target))?.title || 'untitled', 120)}”, ${e.target.cwd})`;
     if (!r) return `${head}: not open in IroWell (its engine has ended). auto_host send opens it again.`;
     // (from its turn and asks, not its state, which follows a turn's end a moment later)
-    const lines = [`${head}: ${r.state === 'ended' ? 'ended' : !r.turn ? 'idle' : r.asks.size ? 'waits for an answer' : `runs a turn, for ${span(Date.now() - (r.turnAt || Date.now()))}`}`];
-    for (const x of r.steps.values()) lines.push(`- running: ${stepText(x)} for ${span(Date.now() - x.since)}`);
+    const lines = [`${head}: ${r.state === 'ended' ? 'ended' : !r.turn ? 'idle' : r.asks.size ? 'waits for an answer' : `runs a turn, for ${span(clock() - (r.turnAt || clock()))}`}`];
+    for (const x of r.steps.values()) lines.push(`- running: ${stepText(x)} for ${span(clock() - x.since)}`);
     for (const a of r.asks.values()) lines.push(`- asks (request ${a.id}): ${a.kind}${a.handled ? `: ${a.handled}` : a.kind === 'permission' ? '' : `\n${askText(a)}`}`);
     if (r.queue.length) lines.push(`- queued: ${r.queue.map((q) => `“${oneLine(q.text, 80)}”${q.via === 'autohost' ? ' (yours)' : ''}`).join(', ')}`);
-    if (r.end) lines.push(`- its last turn ${r.end.how === 'done' ? 'ended' : r.end.how === 'failed' ? `failed${r.end.error ? ` (${oneLine(r.end.error, 200)})` : ''}` : 'was interrupted'} ${span(Date.now() - r.end.at)} ago`);
+    if (r.end) lines.push(`- its last turn ${r.end.how === 'done' ? 'ended' : r.end.how === 'failed' ? `failed${r.end.error ? ` (${oneLine(r.end.error, 200)})` : ''}` : 'was interrupted'} ${span(clock() - r.end.at)} ago`);
     try {
       const act = await call({ type: 'activity', sid });
       for (const t of act.tasks || []) lines.push(`- in the background: ${t.type === 'local_agent' ? 'subagent' : 'shell'} “${oneLine(t.description, 120)}”${t.started ? `, for ${span(Date.now() - t.started)}` : ''}`);
@@ -227,7 +227,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
   function wake(e, text) {
     if (!acting() || e.phase !== 'hosting') return;
     const x = rt(e);
-    x.items.push({ at: Date.now(), text });
+    x.items.push({ at: clock(), text });
     if (x.items.length > 50) x.items.splice(0, x.items.length - 50, { at: x.items[0].at, text: '(older news left out: read the session for it)' }); // (while a report waits for long)
     record(e, 'wake', text.split('\n')[0]);
     flush(e);
@@ -236,7 +236,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
   async function report(e) {
     const x = rt(e);
     if (!acting() || x.out || !x.items.length || state.hosts[keyOfEntry(e)] !== e || e.phase !== 'hosting' || x.closing) return;
-    const now = Date.now();
+    const now = clock();
     x.sent = x.sent.filter((t) => now - t < RUNAWAY.within);
     if (x.sent.length >= RUNAWAY.reports) return stop(e, 'runaway', `it was woken ${x.sent.length} times within ${span(RUNAWAY.within)}`);
     const items = x.items.splice(0);
@@ -265,9 +265,9 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
       x.out = 0;
       x.items.unshift(...items);
       x.sent.pop();
-      x.unreached ||= Date.now();
+      x.unreached ||= clock();
       log(`auto host ${id8(e.host.cid)}: the report waits: ${err.message}`);
-      if (Date.now() - x.unreached > UNREACHED_MS) stop(e, 'unreached', oneLine(err.message, 200));
+      if (clock() - x.unreached > UNREACHED_MS) stop(e, 'unreached', oneLine(err.message, 200));
     }
   }
 
@@ -299,7 +299,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
     // (a post that failed: tried again on a tick after IDLE_MS, while it waits and hosting goes on)
     // (hosting over: tried again here, a few times, while it waits)
     if (told === null) {
-      Object.assign(a, { handled: null, at: Date.now(), retold: true, tries: (a.tries || 0) + 1 });
+      Object.assign(a, { handled: null, at: clock(), retold: true, tries: (a.tries || 0) + 1 });
       if ((e.phase !== 'hosting' || state.hosts[keyOfEntry(e)] !== e) && a.tries < 10) setTimeout(() => { if (waiting(e, as, a)) toUserAsk(e, as, a, why).catch((err) => log('auto host: ask', err)); }, 60e3).unref?.();
       return;
     }
@@ -373,7 +373,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
       case 'closed': r.closed = true; break;
       case 'state': r.state = ev.state; if (ev.state === 'ended') r.closed = true; if (ev.state === 'idle' || ev.state === 'ended') r.starting = false; break;
       case 'ev': if (ev.past) return; break;
-      case 'user_text': r.at = Date.now(); r.starting = true; break; // (its turn begins next)
+      case 'user_text': r.at = clock(); r.starting = true; break; // (its turn begins next)
       default: return;
     }
     const p = partOf(r.engine, r.cid);
@@ -381,9 +381,9 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
     if (p && (ev.kind === 'closed' || ev.kind === 'archived' || ev.kind === 'state')) changed();
     if (ev.kind === 'ev') {
       const x = ev.ev;
-      r.at = Date.now();
+      r.at = clock();
       if (x.type === 'turn.start') {
-        Object.assign(r, { turn: x.turn, turnAt: Date.now(), ran: [], starting: false });
+        Object.assign(r, { turn: x.turn, turnAt: clock(), ran: [], starting: false });
         if (p?.as === 'target' && ev.of && e.sent.includes(ev.of)) markTurn(e.target, x.turn);
         if (act) rt(e).idleTold = false;
       } else if (x.type === 'item') {
@@ -395,19 +395,19 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
             r.steps.delete(x.id);
             if (p && !x.parent && r.ran.length < 40) r.ran.push(`${stepText({ ...was, ...x })}${x.failed ? ' (failed)' : ''}`);
           } else {
-            r.steps.set(x.id, { ...r.steps.get(x.id), turn: x.turn, tool: x.tool, name: x.name, command: x.command, cwd: x.cwd, path: x.path || x.files?.[0]?.path, query: x.query, parent: x.parent, since: r.steps.get(x.id)?.since || Date.now() });
+            r.steps.set(x.id, { ...r.steps.get(x.id), turn: x.turn, tool: x.tool, name: x.name, command: x.command, cwd: x.cwd, path: x.path || x.files?.[0]?.path, query: x.query, parent: x.parent, since: r.steps.get(x.id)?.since || clock() });
           }
           // (a step that only waits: told once it has waited SLEEP_MS)
           if (act && p.as === 'target' && x.phase === 'start' && !x.parent && x.tool === 'command' && sleepy(x.command || '')) {
             const id = x.id, x2 = rt(e);
-            x2.timers.set(id, setTimeout(() => { x2.timers.delete(id); if (r.steps.has(id) && !r.closed && state.hosts[keyOfEntry(e)] === e) wake(e, `It has been sleeping for ${span(SLEEP_MS)}. If nothing it waits for runs, stop it with auto_host stop_sleep. Its command (as data):\n${fenced(oneLine(x.command, 200))}`); }, SLEEP_MS));
+            x2.timers.set(id, later('autohostSleep', SLEEP_MS, () => { x2.timers.delete(id); if (r.steps.has(id) && !r.closed && state.hosts[keyOfEntry(e)] === e) wake(e, `It has been sleeping for ${span(SLEEP_MS)}. If nothing it waits for runs, stop it with auto_host stop_sleep. Its command (as data):\n${fenced(oneLine(x.command, 200))}`); }));
           }
           if (act && x.phase === 'end') { const t = rt(e).timers.get(x.id); if (t) { clearTimeout(t); rt(e).timers.delete(x.id); } }
         }
-      } else if (x.type === 'ask') r.asks.set(x.id, { ...x, at: Date.now() });
+      } else if (x.type === 'ask') r.asks.set(x.id, { ...x, at: clock() });
       else if (x.type === 'ask.done') r.asks.delete(x.id);
       else if (x.type === 'turn.end') {
-        r.end = { how: x.how, error: x.error, at: Date.now(), ms: ev.ms };
+        r.end = { how: x.how, error: x.error, at: clock(), ms: ev.ms };
         // (only that turn's: the next one may have begun already, a queued message say)
         if (!x.turn || r.turn === x.turn) r.turn = null;
         for (const [id, t] of [...r.steps]) if (!x.turn || !t.turn || t.turn === x.turn) r.steps.delete(id);
@@ -550,7 +550,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
         save();
         await call({ type: 'send', sid: to, text, via: 'autohost', hold: false, messageId: qid, [BY_AUTOHOST]: true });
         x.idleTold = false;
-        x.at = Date.now();
+        x.at = clock();
         record(e, 'act', `You sent: ${oneLine(text, 300)}`);
         const r = rows.get(to);
         return { text: `Sent${r && ['running', 'waiting'].includes(r.state) ? ': it is queued behind the turn running there' : ''}. You are woken when its turn ends.` };
@@ -569,9 +569,9 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
         const text = String(a.text ?? '').trim();
         if (!text) throw new Error('The message is empty');
         if (!link.set()) throw new Error('Slack is not set up here (Settings → Slack): the user can’t be told now');
-        if (Date.now() - x.notified < NOTIFY_MS) throw new Error(`One message a minute: try again in ${span(NOTIFY_MS - (Date.now() - x.notified))}`);
+        if (clock() - x.notified < NOTIFY_MS) throw new Error(`One message a minute: try again in ${span(NOTIFY_MS - (clock() - x.notified))}`);
         const before = x.notified;
-        x.notified = Date.now();
+        x.notified = clock();
         try { await link.post(`🤖 *Auto Host* · session \`${id8(e.target.cid)}\`\n${slackText(text, 2500)}`); }
         catch (err) { x.notified = before; throw new Error(`Slack refused it: ${oneLine(err.message, 200)}`); }
         record(e, 'act', `You told the user on Slack: ${oneLine(text, 300)}`);
@@ -701,7 +701,8 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
   }
 
   // ---- every TICK_MS: reports owed, a target gone quiet, a report not taken ----
-  setInterval(() => {
+  // (its times are clock()'s, server/shared.mjs: the tests move it on, and run the tick, instead of waiting)
+  every('autohostTick', TICK_MS, () => {
     if (!acting()) return;
     // (rows of sessions gone, unless a part of an entry: an entry's closed session is looked up again)
     for (const [sid, r] of rows) if (r.closed && !r.dormant && !partOf(r.engine, r.cid)) rows.delete(sid);
@@ -711,32 +712,32 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
       // (a report the host's session held back, after an engine refused it: sent again)
       const hostSid = liveRow(e.host);
       if (x.out && hostSid) { const s = sessions.get(hostSid); if (s?.reportsHeld && s.state === 'idle' && !s.closed) core.report(s); }
-      if (x.out && Date.now() - x.out > 30 * 60e3 && (!hostSid || rows.get(hostSid)?.state === 'idle')) x.out = 0;
+      if (x.out && clock() - x.out > 30 * 60e3 && (!hostSid || rows.get(hostSid)?.state === 'idle')) x.out = 0;
       flush(e);
       // (a question or form of the target's the host has not answered: told again, once; a permission it leaves that
       // long, or a question still after that: the user's, so that nothing waits for nobody)
       // (one of the host's own whose post to the user failed: tried again)
-      for (const a of rows.get(hostSid)?.asks.values() || []) if (a.seen && !a.handled && a.retold && Date.now() - a.at >= IDLE_MS) void toUserAsk(e, 'host', a).catch((err) => log('auto host: ask', err));
+      for (const a of rows.get(hostSid)?.asks.values() || []) if (a.seen && !a.handled && a.retold && clock() - a.at >= IDLE_MS) void toUserAsk(e, 'host', a).catch((err) => log('auto host: ask', err));
       for (const a of r ? [...r.asks.values()] : []) {
         if (!a.seen) { a.seen = true; void asked(e, 'target', sid, a).catch((err) => log('auto host: ask', err)); continue; } // (one relayed after the daemon started)
-        if (a.handled || Date.now() - a.at < IDLE_MS) continue;
+        if (a.handled || clock() - a.at < IDLE_MS) continue;
         if (a.kind !== 'permission' && !a.retold) {
           a.retold = true;
-          a.at = Date.now();
+          a.at = clock();
           wake(e, `It still waits for your answer to request ${a.id} (${a.kind === 'form' ? 'a form' : 'a question'}): answer it with auto_host answer.`);
           continue;
         }
         toUserAsk(e, 'target', a, a.kind === 'permission' ? 'the hosting session left it unjudged' : 'the hosting session left it unanswered')
           .then(() => a.handled && r.asks.get(a.id) === a && wake(e, `Request ${a.id} is ${a.handled}${a.toldWhy?.startsWith('the hosting session left') ? `, as you left it ${a.kind === 'permission' ? 'unjudged' : 'unanswered'}` : ''}: you may still settle it with auto_host answer.`), (err) => log('auto host: ask', err));
       }
-      if (x.out || x.items.length || x.idleTold || !r || r.state !== 'idle' || r.queue.length || r.asks.size || Date.now() - Math.max(r.at, x.at) < IDLE_MS) continue;
+      if (x.out || x.items.length || x.idleTold || !r || r.state !== 'idle' || r.queue.length || r.asks.size || clock() - Math.max(r.at, x.at) < IDLE_MS) continue;
       x.idleTold = true;
       call({ type: 'activity', sid }).then((act) => {
         if (act.tasks?.length || act.procs?.length) return void (x.idleTold = false); // (it waits for work that runs: asked again next time)
-        wake(e, `It has been quiet for ${span(Date.now() - Math.max(r.at, x.at))}, with nothing running.`);
+        wake(e, `It has been quiet for ${span(clock() - Math.max(r.at, x.at))}, with nothing running.`);
       }, () => { x.idleTold = false; });
     }
-  }, TICK_MS).unref?.();
+  }).unref?.();
 
   return {
     tap, guard, tool, changed,
@@ -746,7 +747,7 @@ export function createAutoHost({ DIR, log, core, sessions, events, call, partial
     started({ update = false } = {}) {
       if (!acting()) return;
       for (const e of entries()) {
-        rt(e).at = Date.now();
+        rt(e).at = clock();
         if (e.phase === 'stopping') continue; // (the tick releases it)
         e.sent = e.sent || [];
         setTimeout(() => {
