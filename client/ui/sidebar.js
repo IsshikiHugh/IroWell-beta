@@ -459,7 +459,8 @@ export function createSidebar({ sessions, current, call, post, engines, forwarde
       Object.assign(o, { value: id, disabled: !!why, title: why });
       engine.append(o);
     }
-    engine.value = (!engines.missing(sessions()[current()] || {}, 'history') && sessions()[current()]?.engine) || engines.list.find((x) => !engines.missing({ engine: x.id }, 'history'))?.id || '';
+    const own = sessions()[current()]?.engine; // (one switched off in Settings has no option here)
+    engine.value = (!engines.missing(sessions()[current()] || {}, 'history') && engines.list.some((x) => x.id === own) && own) || engines.list.find((x) => !engines.missing({ engine: x.id }, 'history'))?.id || '';
     bar.append(engine, filter, allLab);
     const rows = h('div', 'hlist');
     box.append(bar, rows);

@@ -11,7 +11,8 @@ export function createSettings({ DIR, core, partial, sampleAll }) {
   const SETTINGS_FILE = path.join(DIR, 'settings.json');
   // `suggest`: whether the engines guess the next message. `engineDefaults`: what a new session of each engine starts with
   // (by engine: { model, effort, access }; a missing one follows the engine's own). `usageInterval`: minutes between plan-usage samples (a divisor of 60, so samples sit on the clock).
-  // `color`: the page's theme colour while it is on this machine (none: the built-in one).
+  // `color`: the page's theme colour while it is on this machine (none: the built-in one). `disabledEngines`: the engines
+  // switched off in Settings (ids): the page shows them only there (no new sessions, no model tab, no usage).
   const USAGE_INTERVALS = [5, 10, 15, 20, 30, 60];
   const settings = { suggest: true, usageInterval: 30, ...readJson(SETTINGS_FILE, {}) };
   if (!USAGE_INTERVALS.includes(settings.usageInterval)) settings.usageInterval = 30;
@@ -24,7 +25,7 @@ export function createSettings({ DIR, core, partial, sampleAll }) {
     if (claude !== undefined || codex !== undefined) { delete settings.defaults; delete settings.codexDefaults; writeJson(SETTINGS_FILE, settings); }
   }
   const shownSettings = () => ({ suggest: settings.suggest, usageInterval: settings.usageInterval, engineDefaults: settings.engineDefaults || {},
-    defaultEngine: settings.defaultEngine || null, intervals: USAGE_INTERVALS, color: settings.color || null });
+    defaultEngine: settings.defaultEngine || null, intervals: USAGE_INTERVALS, color: settings.color || null, disabledEngines: settings.disabledEngines || [] });
   // The user's style (Settings → System prompt → Your style): kept by the client on the user's computer and given to
   // every daemon it connects to (styleSet), the same on every server; it follows IroWell's own part.
   const STYLE_FILE = path.join(DIR, 'style.json'); // { text, at }
@@ -40,9 +41,16 @@ export function createSettings({ DIR, core, partial, sampleAll }) {
       return { at: style().at };
     },
     // The defaults for new sessions of `engine` ({ model, effort, access }; null/'' clears one; `engine` named with them), the usage sampling interval,
-    // and the page's theme colour on this machine (a colour name or #rrggbb; null/'' for the built-in one).
-    async setSettings(c, { engine, cwd, defaults, defaultEngine, usageInterval, color }) {
-      if (defaults && !core.has(engine)) throw new Error('Unknown engine');
+    // the page's theme colour on this machine (a colour name or #rrggbb; null/'' for the built-in one), and whether
+    // `engine` is switched on (`enabled`; one stays on at least).
+    async setSettings(c, { engine, cwd, defaults, defaultEngine, usageInterval, color, enabled }) {
+      if ((defaults || enabled !== undefined) && !core.has(engine)) throw new Error('Unknown engine');
+      if (enabled !== undefined) {
+        const off = new Set((settings.disabledEngines || []).filter((id) => core.has(id)));
+        if (enabled) off.delete(engine); else off.add(engine);
+        if (core.ids().every((id) => off.has(id))) throw new Error('One engine at least stays enabled');
+        if (off.size) settings.disabledEngines = [...off]; else delete settings.disabledEngines;
+      }
       if (defaults) {
         // ({ model, effort, access }: checked by the engine when a session starts with them)
         const next = { ...settings.engineDefaults?.[engine], ...defaults };

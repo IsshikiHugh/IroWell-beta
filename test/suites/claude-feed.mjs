@@ -39,8 +39,8 @@ check(await page.locator('.approval:not(:has(.q))').count() === 1 && fs.existsSy
 const sid = await page.locator('.sess.active').getAttribute('data-sid');
 
 // ---- its models, permission modes and plan limits ----
-await expectSoon(async () => /\d%/.test(await txt('sb-5h')) && /\d%/.test(await txt('sb-7d')), 'the plan limits come in');
-check(/5-hour window12%/.test(await txt('sb-5h')) && /Weekly34%/.test(await txt('sb-7d')), `the plan limits Claude reports (${await txt('sb-5h')} / ${await txt('sb-7d')})`);
+await expectSoon(async () => /\d%/.test(await txt('usageBtn [data-engine=claude] [data-window=five]')) && /\d%/.test(await txt('usageBtn [data-engine=claude] [data-window=week]')), 'the plan limits come in');
+check(/5-hour window12%/.test(await txt('usageBtn [data-engine=claude] [data-window=five]')) && /Weekly34%/.test(await txt('usageBtn [data-engine=claude] [data-window=week]')), `the plan limits Claude reports (${await txt('usageBtn [data-engine=claude] [data-window=five]')} / ${await txt('usageBtn [data-engine=claude] [data-window=week]')})`);
 check(/Sonnet|Opus/.test(await page.locator('#modelBtn').textContent()), `the model button names Claude's model (${await page.locator('#modelBtn').textContent()})`);
 await page.click('#input');
 await page.keyboard.press('Alt+KeyM');

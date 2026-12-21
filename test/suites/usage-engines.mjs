@@ -4,8 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountKey } from '../../server/usage.mjs';
-import { PORT, REPO, addFolder, check, codexFixture, command, daemonAsk, endSuite, eventStream, outDir, startSuite, until, wait, routeCmd } from '../lib.mjs';
-import { usageHistory, costTranscripts, soon, FAKE_CLAUDE_ACCOUNT } from './_qb.mjs';
+import { PORT, REPO, addFolder, check, codexFixture, command, daemonAsk, endSuite, eventStream, newDraft, outDir, startSuite, until, wait, routeCmd } from '../lib.mjs';
+import { usageHistory, costTranscripts, soon, openSettings, FAKE_CLAUDE_ACCOUNT } from './_qb.mjs';
 
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'usage-eng-'));
 const DIR = process.env.IRO_DIR, now = Date.now();
@@ -64,7 +64,7 @@ for (const [engine, name] of Object.entries(LABELS)) {
   await wait(300);
   frames[engine] = await frame();
   await page.screenshot({ path: path.join(work, `usage-${engine}.png`) });
-  check(await page.locator('#usageBtn .uc-head > span').innerText() === `${name} usage`, `${name}: the card beside follows the tab`);
+  check(await page.locator('#usageBtn .uc-head > span').innerText() === 'Usage Glance', `${name}: the card beside stays Usage Glance, whatever the tab`);
 }
 for (const engine of ['codex', 'fake-a', 'fake-b']) {
   const [a, b] = [JSON.stringify(frames.claude), JSON.stringify(frames[engine])];
@@ -125,10 +125,35 @@ for (const [name, limits] of [['Claude', true], ['Codex', true], ['Codex', false
   await late();
 }
 
-// ---- a newer level is told to the card and the page, whichever engine's ----
+// ---- Usage Glance: every engine with limits, one under another, in the engines' order ----
 await tab('Codex').click();
 await page.evaluate(() => { document.getElementById('usageBack').click(); });
-check(await page.locator('#usageBtn .uc-head > span').innerText() === 'Codex usage' && await page.locator('#sb-5h .uc-pct').innerText() === `${codexFive}%`, 'the card keeps the engine picked');
+const glance = () => page.locator('#usageBtn .uc-group').evaluateAll((els) => els.map((g) => `${g.querySelector('.uc-engine').textContent} ${[...g.querySelectorAll('.uc-pct')].map((x) => x.textContent).join(' ')}`).join(' | '));
+await soon(glance, (t) => t.startsWith(`Claude ${last.five.pct}% ${last.week.pct}% | Codex ${codexFive}% ${last.week.pct + 1}%`) && !t.includes('Fake B'), 'the card stacks every engine\'s limits (Fake B, with none, is left out)');
+
+// ---- an engine switched off in Settings is seen only there ----
+const tabsNow = () => page.locator('#usageProvider button').allInnerTexts().then((t) => t.join());
+await openSettings(page);
+await page.locator('.modal .set-tab[data-tab="codex"]').click();
+const enabledBox = page.locator('.modal input[name="codex-enabled"]');
+check(await enabledBox.isChecked(), 'Settings: Codex is enabled to begin with, in its tab\'s first row');
+await enabledBox.uncheck();
+await soon(glance, (t) => !t.includes('Codex') && t.startsWith('Claude'), 'switched off: Codex leaves the card');
+await page.keyboard.press('Escape');
+await page.click('#usageBtn');
+await soon(tabsNow, (t) => t === 'Claude,Fake A,Fake B', 'and the usage page\'s tabs');
+await page.click('#usageBack');
+await newDraft(page, work);
+await soon(() => page.locator('.draft-engine button').allInnerTexts().then((t) => t.join()), (t) => !!t && !t.includes('Codex'), 'and a new session\'s engines');
+await page.locator(`.sess[data-sid="${sids.codex}"]`).click();
+await page.locator('#modelBtn').click();
+await soon(() => page.locator('.model-pop .mp-tabs button').count(), (n) => n === 4, 'its own session\'s model panel still has its tab');
+await page.keyboard.press('Escape');
+await openSettings(page);
+await page.locator('.modal .set-tab[data-tab="codex"]').click();
+await enabledBox.check();
+await page.keyboard.press('Escape');
+await soon(glance, (t) => t.includes('Codex'), 'switched on again: back on the card');
 
 // ---- /usage: one dialog ----
 const dialogs = {};

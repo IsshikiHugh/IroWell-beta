@@ -8,8 +8,9 @@ import { enhanceSelect } from './dropdown.js';
 const TONE = { ask: 'default', auto: 'acceptEdits', open: 'bypassPermissions' };
 
 // `open()`: the session shown, { s, sid }. `mount(el)` puts the permissions control in the status line. `changed(list)`
-// draws the controls again (list: the engines themselves are new, and so is a draft's choice of them).
-export function createEngines({ call, open, defaults, mount, changed, ask, toast, modeView, modeItem }) {
+// draws the controls again (list: the engines themselves are new, and so is a draft's choice of them). `enabled(id)`:
+// whether Settings has it switched on; `list` is those alone (the page offers no other), `all` every one (Settings).
+export function createEngines({ call, open, defaults, enabled, mount, changed, ask, toast, modeView, modeItem }) {
   let list = [];
   const asked = new Map(); // `${engine} ${op} ${cwd}` -> a promise of the answer
   const known = new Map(); // the same -> the answer
@@ -140,7 +141,7 @@ export function createEngines({ call, open, defaults, mount, changed, ask, toast
   }
 
   return {
-    of, missing, load, label, picker, picked, render, cycle, openAccess, get list() { return list; },
+    of, missing, load, label, picker, picked, render, cycle, openAccess, get all() { return list; }, get list() { return list.filter((e) => enabled(e.id)); },
     reset() { list = []; asked.clear(); known.clear(); render(); },
     // Its commands and skills for the composer: { name, description, argumentHint, path } (path: a skill to name with $).
     // Whether it has skills to name with $ (as the commands it listed say: asked for once, false until then).

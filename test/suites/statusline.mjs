@@ -23,7 +23,7 @@ const effortSet = () => T.events.filter((e) => e.kind === 'meta' && e.choice).at
 
 await startSession(page, WORK, 'Remember the codeword PELICAN. Reply with just: ok', { mode: 'ask' });
 check(await waitResults(page, 1, { timeout: 30000 }), 'first turn');
-await expectSoon(async () => /\d%/.test(await txt('sb-5h')) && /\d%/.test(await txt('sb-7d')) && !(await page.locator('#sb-ctx').isHidden()), 'the plan limits and the context meter come in');
+await expectSoon(async () => /\d%/.test(await txt('usageBtn [data-engine=fake-a] [data-window=five]')) && /\d%/.test(await txt('usageBtn [data-engine=fake-a] [data-window=week]')) && !(await page.locator('#sb-ctx').isHidden()), 'the plan limits and the context meter come in');
 
 // ---- the layout: one settings line under the composer, the folder and session id under the title ----
 check(await page.locator('#statusbar').isVisible(), 'the status line is shown');
@@ -45,8 +45,8 @@ check((await txt('sb-dir')).includes('statusline') && (await txt('sb-dir')).incl
 check(/↑\S+ ↓\S+/.test(await txt('sb-tokens')), `tokens (${await txt('sb-tokens')})`);
 check(/^\$\d/.test(await txt('sb-cost')), `cost (${await txt('sb-cost')})`);
 check(/\d[\d.]*[kM]? \/ \d[\d.]*[kM]?/.test(await txt('sb-ctx')), `the context meter: used / window beside its bar (${await txt('sb-ctx')})`);
-check(/5-hour window20%/.test(await txt('sb-5h')) && /resets in \d\dh\d\dm/.test(await tip('sb-5h')), `the 5-hour limit in the usage card, its countdown on hover (${await txt('sb-5h')} / ${await tip('sb-5h')})`);
-check(/Weekly45%/.test(await txt('sb-7d')) && /resets in \d\dd\d\dh/.test(await tip('sb-7d')), `the weekly limit in the usage card, its countdown on hover (${await txt('sb-7d')} / ${await tip('sb-7d')})`);
+check(/5-hour window20%/.test(await txt('usageBtn [data-engine=fake-a] [data-window=five]')) && /resets in \d\dh\d\dm/.test(await tip('usageBtn [data-engine=fake-a] [data-window=five]')), `the 5-hour limit in the usage card, its countdown on hover (${await txt('usageBtn [data-engine=fake-a] [data-window=five]')} / ${await tip('usageBtn [data-engine=fake-a] [data-window=five]')})`);
+check(/Weekly45%/.test(await txt('usageBtn [data-engine=fake-a] [data-window=week]')) && /resets in \d\dd\d\dh/.test(await tip('usageBtn [data-engine=fake-a] [data-window=week]')), `the weekly limit in the usage card, its countdown on hover (${await txt('usageBtn [data-engine=fake-a] [data-window=week]')} / ${await tip('usageBtn [data-engine=fake-a] [data-window=week]')})`);
 {
   const sep = await page.evaluate(() => { const e = document.getElementById('sb-sid'), r = e.getBoundingClientRect(), prev = document.getElementById('sb-time').getBoundingClientRect(); const b = getComputedStyle(e, '::before'); return { content: b.content, abs: b.position === 'absolute', gap: r.left - prev.right }; });
   check(sep.content === '"·"' && sep.abs && sep.gap > 12, `the separator before the session id sits outside its hover box (${JSON.stringify(sep)})`);

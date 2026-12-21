@@ -23,7 +23,7 @@ export function createServerBar(context) {
   // shown (none: of a new one), with Log in (its account panel) and, where the engine has one, the command that signs in
   // from a terminal there. It goes by itself once the server sees the sign-in.
   let signinOf = { host: '', signins: {} };
-  const signinFor = () => { const id = context.sessions[context.current]?.engine || context.appSettings?.defaultEngine || context.engineList()[0]?.id; return signinOf.signins[id]?.signedIn === false ? id : ''; };
+  const signinFor = () => { const id = context.sessions[context.current]?.engine || [context.appSettings?.defaultEngine].find((x) => context.engineList().some((e) => e.id === x)) || context.engineList()[0]?.id; return signinOf.signins[id]?.signedIn === false ? id : ''; };
   function renderSignin() {
     document.getElementById('loginNotice')?.remove();
     const id = signinFor(), x = signinOf.signins[id];

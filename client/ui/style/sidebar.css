@@ -262,6 +262,13 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
               background: var(--card) no-repeat right 13px center / 10px 6px;
               background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%23857f76' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E"); }
 .uc-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
+/* Usage Glance: an engine's name over its meters; the engines one under another, a hairline between them. Many engines
+   scroll inside the card, so the sessions above keep their room. */
+.uc-list { display: flex; flex-direction: column; gap: 8px; max-height: 40vh; overflow-y: auto; }
+.uc-list:empty { display: none; }
+.uc-group { display: flex; flex-direction: column; gap: 6px; }
+.uc-group + .uc-group { padding-top: 8px; border-top: 1px solid var(--line2); }
+.uc-engine { font-size: 11px; font-weight: 500; }
 .uc-meter { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .uc-meter[hidden] { display: none; }
 .uc-top { display: flex; justify-content: space-between; }

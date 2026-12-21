@@ -20,7 +20,7 @@ export function createStatus(context) {
     const left = new Date(iso) - context.clockNow();
     return Number.isFinite(left) ? Math.min(1, Math.max(0, 1 - left / windowMs)) : null;
   }
-  // The sidebar's usage card: one row per limit, the number and a thin bar, with a small triangle
+  // The sidebar's usage card (Usage Glance): for each engine shown that has plan limits, its name and one row per limit, the number and a thin bar, with a small triangle
   // under the bar for how far the reset window has run. Its colour (`level`, render.js limitLevel) is
   // where the limit is heading by its reset, not only how much is used.
   function usageMeter(el, label, pct, extra, title, elapsed, level) {
@@ -51,33 +51,45 @@ export function createStatus(context) {
   }
   // Plan limits are per engine and account, not per session: the server keeps one level of each and pushes every newer
   // one (a session finishing a turn, its samples). `levels`: engine -> { limits: { five, week } as ./render.js reads
-  // them, at: the server's time of it, forecast: usageForecast's { week }, where the weekly level is heading }.
+  // them, at: the server's time of it, forecast: usageForecast's { week }, where the weekly level is heading, asked:
+  // whether this page has asked for it yet }.
   const levels = new Map();
-  const levelOf = (engine) => levels.get(engine) || levels.set(engine, { limits: null, at: 0, forecast: null }).get(engine);
-  // The engine whose usage the card and the Usage page show: picked on the page, kept in this browser.
+  const levelOf = (engine) => levels.get(engine) || levels.set(engine, { limits: null, at: 0, forecast: null, asked: false }).get(engine);
+  // The engine whose usage the Usage page shows: picked on the page, kept in this browser. (The card shows every engine's.)
   const USAGE_ENGINE_KEY = 'iro-usage-provider';
   let usageEngine = localStorage.getItem(USAGE_ENGINE_KEY) || '';
   // The engines of this server are known (or others than before): one that isn't there gives way to the first of them.
   function usageEngines() {
     const tabs = $('usageProvider').childElementCount;
     if (!$('usageView').hidden) { drawUsageTabs(); if ($('usageProvider').childElementCount !== tabs) redrawUsagePage?.(); }
+    for (const e of context.engineList()) if (!levelOf(e.id).asked) void loadLimits(e.id); // (an engine shown for the first time)
     if (context.engineList().some((e) => e.id === usageEngine)) return renderUsageCard();
     const first = context.engineList()[0]?.id;
     if (!first) return renderUsageCard();
-    if ($('usageView').hidden) { usageEngine = first; renderUsageCard(); loadLimits(); } else showUsagePage({ quiet: true, engine: first });
+    if ($('usageView').hidden) { usageEngine = first; renderUsageCard(); } else showUsagePage({ quiet: true, engine: first });
   }
   const usageLabel = (id) => context.engineList().find((e) => e.id === id)?.label || id;
+  // The engines one under another, in the order of the engines: one with no limits read (none yet, or none to give, or
+  // switched off in Settings) is left out.
   function renderUsageCard() {
-    $('usageBtn').querySelector('.uc-head > span').textContent = usageEngine ? `${usageLabel(usageEngine)} usage` : 'Usage';
-    const { limits, forecast } = levelOf(usageEngine);
-    // (a window whose reset time has passed is over: nothing used in it yet, until a new number arrives)
-    for (const [id, key] of [['sb-5h', 'five'], ['sb-7d', 'week']]) {
-      const w = windowNow(limits?.[key], context.clockNow()), ms = windowMs(limits?.[key], key), name = windowName(limits?.[key], key);
-      // (a plan with one limit alone: the other's row is left out)
-      $(id).hidden = lacksLimit(limits, key);
-      usageMeter($(id), name.short, w?.pct, countdown(w?.resets, key === 'week'), name.limit, windowElapsed(w?.resets, ms),
-        limitLevel(w, ms, { forecast: key === 'week' ? forecast?.week : null, now: context.clockNow() }));
+    const groups = [];
+    for (const e of context.engineList()) {
+      const { limits, forecast } = levelOf(e.id);
+      if (!limits?.five && !limits?.week) continue;
+      const g = h('span', 'uc-group', null, { dataset: { engine: e.id } });
+      g.append(h('span', 'uc-engine', e.label));
+      // (a window whose reset time has passed is over: nothing used in it yet, until a new number arrives)
+      for (const key of ['five', 'week']) {
+        if (lacksLimit(limits, key)) continue; // (a plan with one limit alone: the other's row is left out)
+        const w = windowNow(limits[key], context.clockNow()), ms = windowMs(limits[key], key), name = windowName(limits[key], key);
+        const el = h('span', 'uc-meter', null, { dataset: { window: key } });
+        usageMeter(el, name.short, w?.pct, countdown(w?.resets, key === 'week'), name.limit, windowElapsed(w?.resets, ms),
+          limitLevel(w, ms, { forecast: key === 'week' ? forecast?.week : null, now: context.clockNow() }));
+        g.append(el);
+      }
+      groups.push(g);
     }
+    $('ucList').replaceChildren(...groups);
   }
   function miniMeter(el, label, pct, extra, title) {
     el.innerHTML = '';
@@ -161,18 +173,19 @@ export function createStatus(context) {
     const now = levelOf(engine);
     if (!other && (!l || l.t <= now.at)) return;
     now.limits = l; now.at = l?.t || 0;
-    if (engine !== usageEngine) return;
     renderUsageCard();
-    redrawUsagePage?.();
+    if (engine === usageEngine) redrawUsagePage?.();
   }
-  async function loadLimits(engine = usageEngine) {
-    if (!engine) return; // (the server's engines aren't known yet: usageEngines loads them once they are)
+  // One engine's level, or (none named) that of every engine shown.
+  async function loadLimits(engine) {
+    if (!engine) return void Promise.all(context.engineList().map((e) => loadLimits(e.id))); // (none known yet: usageEngines loads them once they are)
+    levelOf(engine).asked = true;
     context.call('usageForecast', { engine, cached: true }, { quiet: true }).then((f) => { if (f) { levelOf(engine).forecast = f; renderUsageCard(); } });
     gotLimits(await context.call('limits', { engine }, { quiet: true }), engine);
   }
   const STALE_LIMITS = 5 * 60000;
   // (`at` is a server's time: the reading's)
-  const comeBack = () => { if (context.connected() && document.visibilityState === 'visible' && Date.now() - context.activity.skew - levelOf(usageEngine).at > STALE_LIMITS) loadLimits(); };
+  const comeBack = () => { if (context.connected() && document.visibilityState === 'visible' && context.engineList().some((e) => Date.now() - context.activity.skew - levelOf(e.id).at > STALE_LIMITS)) loadLimits(); };
   document.addEventListener('visibilitychange', comeBack);
   document.addEventListener('visibilitychange', () => { if (context.connected() && document.visibilityState === 'visible') loadOverview(); }); // (not polled while hidden)
   // While the page is in view, a new reading every 5 minutes: keeps the numbers and the reset times right.

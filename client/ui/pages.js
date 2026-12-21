@@ -150,7 +150,7 @@ export function createPages(context) {
       colors: Object.keys(SESSION_COLORS), setThemeColor: context.setThemeColor, serverName: () => context.serverName,
       engine: context.sessions[context.current]?.engine, cwd: context.sessions[context.current]?.cwd || context.folders()?.[0],
       nativeSessionId: alive(context.sessions[context.current]) ? nativeId(context.sessions[context.current]) : undefined,
-      engines: context.engines.list, openAccount: (id) => { context.closeModal(); showAccount(id); },
+      engines: context.engines.all, openAccount: (id) => { context.closeModal(); showAccount(id); },
     });
   };
 

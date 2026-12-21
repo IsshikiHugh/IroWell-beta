@@ -119,7 +119,7 @@ export function createModel(context) {
     const tabs = h('div', 'seg mp-tabs'), body = h('div', 'mp-body'); // (the segmented control the usage page's views use)
     tabs.setAttribute('role', 'tablist');
     pop.append(h('div', 'pop-title', 'Model & effort'), tabs, body, h('div', 'pop-hint', '↑ ↓ model · ← → effort · Enter apply · Esc cancel'));
-    const tabEls = engineSeg(null, (e) => e.vendor, show, true);
+    const tabEls = engineSeg(null, (e) => e.vendor, show, true, own);
     for (const t of tabEls) {
       t.disabled = t.dataset.engine !== own && !switchable;
       if (t.disabled) t.title = 'A session stays with the provider it started on: start a new session for the other';

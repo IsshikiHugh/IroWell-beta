@@ -88,15 +88,25 @@ const progress = createProgress({ call, sessionId: () => nativeId(sessions[curre
 // Your own to-do list for the open session, in the rail's Todo tab.
 const todo = createTodo({ call, sessionId: () => nativeId(sessions[current]) });
 // The engines that follow the contract (server/engines): what they can do, and the controls drawn from it.
-const engines = createEngines({ call, open: () => ({ s: sessions[current], sid: current }), defaults: (id) => appSettings?.engineDefaults?.[id] || {}, mount: (el) => $('sb-ctx').before(el),
-  changed: (list) => { renderControls(); if (list && sessions[current]?.draft && !sessions[current].pending) renderFeed(); usageEngines(); }, ask, toast, modeView, modeItem });
-// Every engine a session can start on, and what the page calls it.
+const engines = createEngines({ call, open: () => ({ s: sessions[current], sid: current }), defaults: (id) => appSettings?.engineDefaults?.[id] || {},
+  enabled: (id) => !appSettings?.disabledEngines?.includes(id), mount: (el) => $('sb-ctx').before(el),
+  changed: (list) => { if (list) return enginesShown(); renderControls(); usageEngines(); }, ask, toast, modeView, modeItem });
+// Every engine a session can start on (those switched on in Settings), and what the page calls it.
 const engineList = () => engines.list;
+// The engines shown are others (new ones, or one switched on or off in Settings): a draft on one switched off moves to
+// the first shown, and the controls, the draft's engine picker and the usage card are drawn again.
+function enginesShown() {
+  const first = engineList()[0]?.id;
+  for (const s of Object.values(sessions)) if (first && s.draft && !s.pending && !engineList().some((e) => e.id === s.engine)) Object.assign(s, { engine: first, choice: undefined });
+  renderControls();
+  if (sessions[current]?.draft && !sessions[current].pending) renderFeed();
+  usageEngines();
+}
 // The buttons of a segmented control of the engines (a draft's, the usage page's, the model panel's providers), each
 // with its `label(engine)`: `on`'s marked; a click picks one (`pick(id)`). Pressed or not, or (`tabs`) tabs, which
-// the control marks selected itself.
-function engineSeg(on, label, pick, tabs = false) {
-  return engineList().map((e) => {
+// the control marks selected itself. `keep`: an engine shown even if switched off (a started session's own).
+function engineSeg(on, label, pick, tabs = false, keep = on) {
+  return engines.all.filter((e) => e.id === keep || engineList().includes(e)).map((e) => {
     const b = h('button', e.id === on ? 'active' : null, label(e));
     b.type = 'button'; b.dataset.engine = e.id;
     if (tabs) b.setAttribute('role', 'tab'); else b.setAttribute('aria-pressed', String(e.id === on));
@@ -480,10 +490,11 @@ async function loadSettings() {
   if (st) gotSettings(st);
 }
 function gotSettings(st) {
-  const interval = appSettings?.usageInterval;
+  const interval = appSettings?.usageInterval, off = String(appSettings?.disabledEngines || []);
   appSettings = st;
   if ('color' in st) gotThemeColor(st.color);
-  if (sessions[current]?.draft) renderControls();
+  if (String(st.disabledEngines || []) !== off) enginesShown();
+  else if (sessions[current]?.draft) renderControls();
   // Its charts follow the sampling interval. On a fresh page the usage page may be drawn before the
   // settings arrive: it then assumed 30 minutes.
   if ((interval || 30) !== st.usageInterval && !$('usageView').hidden) showUsagePage({ quiet: true });
@@ -496,8 +507,9 @@ function dropFolder(dir) {
   if (current && (!sessions[current] || sessions[current].cwd === dir)) { current = null; renderFeed(); }
 }
 function newDraft(dir, from, title) {
-  const engine = from?.engine || appSettings?.defaultEngine || localStorage.getItem(`iro-engine:${serverId()}:${dir}`) || engineList()[0]?.id;
-  const picks = { choice: from ? { ...from.choice, ...(from.settings?.access ? { access: from.settings.access } : {}) } : undefined };
+  // (an engine switched off in Settings is passed over: a /clear of one of its sessions starts on another, without its picks)
+  const engine = [from?.engine, appSettings?.defaultEngine, localStorage.getItem(`iro-engine:${serverId()}:${dir}`)].find((id) => id && engineList().some((e) => e.id === id)) || engineList()[0]?.id;
+  const picks = { choice: from && from.engine === engine ? { ...from.choice, ...(from.settings?.access ? { access: from.settings.access } : {}) } : undefined };
   let sid = Object.keys(sessions).find((k) => sessions[k].draft && !sessions[k].pending && sessions[k].cwd === dir && sessions[k].engine === engine);
   // The folder's draft (one at most) is reused, with its text. /clear carries over the session's title and settings.
   if (sid && from && sessions[sid] !== from) Object.assign(sessions[sid], picks);
