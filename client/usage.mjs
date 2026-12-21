@@ -102,7 +102,8 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
   // machine. This client asks every daemon it reaches (when one connects, every USAGE_SYNC_MS after, and
   // when a Usage page asks) and keeps the totals of them all here, by machine and engine, with the price table
   // that priced them: { machine: { engines: { engine: { prices, slots: { start of the half hour: $ }, tokens: { start of
-  // the half hour: [input, cache, output] }, unpriced: { start of the half hour: tokens of models with no price } } } } }.
+  // the half hour: [input, cache, output] }, unpriced: { start of the half hour: tokens of models with no price },
+  // noPrice: [those models, as of the daemon's last spend] } } } }.
   // (Before 2026-12-15 Claude's were at the top of a machine's, beside `engines`: moved in as they are read.) So a machine's
   // work stays on file while it is out of reach. A half hour's total only grows as its work goes on: the
   // larger of two readings is the later one. (A daemon of a release before the token counts sends $ only.)
@@ -126,6 +127,8 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
       const m = (all[d.machine] ||= {});
       for (const [engine, x] of Object.entries(d.engines || {})) {
         if (Array.isArray(x?.slots) && x.slots.length && takeCost(((m.engines ||= {})[engine] ||= { slots: {} }), x)) changed = true;
+        const e = m.engines?.[engine], none = Array.isArray(x?.noPrice) ? x.noPrice.filter((s) => typeof s === 'string') : null; // (a daemon from before it: as it was)
+        if (e && none && JSON.stringify(none) !== JSON.stringify(e.noPrice || [])) { if (none.length) e.noPrice = none; else delete e.noPrice; changed = true; }
       }
     }
     const none = (m) => !Object.keys(m.engines || {}).length;
@@ -171,6 +174,10 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
       for (const [t, n] of Object.entries(m.unpriced || {})) at(Number(t))[4] += n;
     }
     return [...slots].map(([t, v]) => [t, ...v]).sort((a, b) => a[0] - b[0]);
+  }
+  // The models of an engine whose work has no price, on any machine on file (as costFor's totals: run costFor first).
+  function noPriceFor(engine) {
+    return [...new Set(Object.values(costOnFile()).flatMap((m) => m.engines?.[engine]?.noPrice || []))].sort();
   }
 
   // ---- plan usage as the pages see it: one history and one level per account of each engine, kept on this computer ----
@@ -307,5 +314,5 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
     }
   }
   setInterval(syncUsage, USAGE_SYNC_MS).unref();
-  return { syncUsageSoon, forgetAccounts, limitsOf, usageFor, costFor, syncNow };
+  return { syncUsageSoon, forgetAccounts, limitsOf, usageFor, costFor, noPriceFor, syncNow };
 }

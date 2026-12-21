@@ -72,6 +72,7 @@
 /* Daily peek, the week by half hour: the hours down the left, a strip per day; the bands share the height the card has. */
 .week-sec { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px 12px; }
 .week-read { flex: none; min-height: 18px; font-size: 12px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.week-read.rest { color: var(--muted); }
 .week-days, .week-grid, .week-foot { display: flex; gap: 3px; }
 .week-days, .week-foot, .week-legend { flex: none; }
 .week-days { padding-left: 39px; } /* (the hours' column and its gap) */

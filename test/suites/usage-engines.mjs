@@ -20,7 +20,9 @@ fs.writeFileSync(path.join(DIR, `usage-fake-a-${accountKey('fake-a test@example.
 // Codex: the level it reports (above what is on file: within a window a level only rises, for every engine), and its
 // records: an answer an hour for a day, priced, and one by a model with no price.
 const codexFive = last.five.pct + 3; // (above Claude's: below it, early in a 5-hour window it would be under 0)
-codexFixture(work, { IRO_NO_USAGE_SYNC: '1',
+// (the makers' price pages: none yet, and a model still lacking a price looked for again 2 s after)
+const pages = path.join(work, 'price-pages');
+codexFixture(work, { IRO_NO_USAGE_SYNC: '1', IRO_PRICE_PAGES: pages, IRO_PRICE_RETRY_MS: '2000',
   IRO_TEST_CODEX_LIMITS: JSON.stringify({ primary: { usedPercent: codexFive, windowDurationMins: 300, resetsAt: sec(last.five.resets) }, secondary: { usedPercent: last.week.pct + 1, windowDurationMins: 10080, resetsAt: sec(last.week.resets) } }),
   IRO_TEST_ENGINES: path.join(REPO, 'test/fixtures/fake-engines.mjs'), IRO_FAKE_ENGINES: 'fake-a,fake-b' });
 const rollouts = path.join(work, 'codex-home', 'sessions');
@@ -84,6 +86,17 @@ for (const [engine, want] of [['claude', `${last.five.pct}% ${last.week.pct}%`],
   const rows = await ask('usageCost', { engine: 'codex' }), sum = (i) => rows.reduce((a, r) => a + r[i], 0);
   // (and the turn of the conversation above, by the fixture's model, which has no price: 40000 in, 30000 of it cached, 2000 out)
   check(rows.length >= 24 && Math.abs(sum(1) - 24 * 0.23) < 1e-9 && sum(2) === 25 * 50000 + 10000 && sum(3) === 25 * 50000 + 30000 && sum(4) === 25 * 10000 + 2000 && sum(5) === 110000 + 42000, `Codex's answers add up as Claude's do, the tokens with no price apart (${[1, 2, 3, 4, 5].map(sum)})`);
+  // A model with no price is named on the page; once its maker's page has it, it is priced from there, every answer of it.
+  await tab('Codex').click();
+  const rest = () => page.locator('.usage-page .week-read').evaluate((el) => (el.classList.contains('rest') ? el.textContent : ''));
+  await soon(rest, (t) => t === 'No price for fixture-model, gpt-unknown: not in the cost', 'Codex: the models whose work has no price are named under Daily peek');
+  fs.mkdirSync(pages, { recursive: true });
+  fs.writeFileSync(path.join(pages, 'codex.md'), '### Standard pricing data\n\n| Model | Input | Output | Cached input |\n| --- | --- | --- | --- |\n| gpt-unknown | $1.00 | $2.00 | $0.10 |\n');
+  const priced = 24 * 0.23 + 0.05 * 1 + 0.05 * 0.1 + 0.01 * 2;
+  await soon(async () => { const r = await ask('usageCost', { engine: 'codex' }); return [r.reduce((a, x) => a + x[1], 0), r.reduce((a, x) => a + x[5], 0)]; }, ([usd, none]) => Math.abs(usd - priced) < 1e-9 && none === 42000, 'its answers are priced from its maker\'s page, the fixture\'s model still not', 20000);
+  await tab('Fake B').click();
+  await tab('Codex').click();
+  await soon(rest, (t) => t === 'No price for fixture-model: not in the cost', 'and it is no longer named');
   check((await ask('usageCost', { engine: 'fake-a' })).length === 1 && !(await ask('usageCost', { engine: 'fake-b' })).length && (await ask('usageCost', { engine: 'claude' })).every((r) => r.length === 6), 'and so do the engines of the contract');
 }
 // What an engine can't give is said where it would be.

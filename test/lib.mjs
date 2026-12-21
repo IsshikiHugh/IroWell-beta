@@ -31,6 +31,9 @@ process.env.IRO_SHIP_WORKTREE ||= '1';
 process.env.IRO_HOLD_MS ??= '0';
 // The tests never run the Codex installed on this machine (server/engines/codex/rpc.mjs codexInstallation).
 process.env.IRO_NO_LOCAL_CODEX ??= '1';
+// Nor read the makers' price pages (server/prices-learn.mjs): a suite that wants one puts it in a folder of its own
+// (<engine>.md) and names it here; with none, nothing is learned.
+process.env.IRO_PRICE_PAGES ??= path.join(os.tmpdir(), 'iro-no-price-pages');
 // Claude: the suites in test/real/ (and test/remote.mjs) talk to the real one (on Sonnet, to spare plan quota: IRO_TEST_MODEL picks
 // another, "default" leaves the CLI's own). Every other suite gets the stand-in (test/fakeclaude): no model, no
 // login, and its transcripts in the suite's own Claude config folder, never in ~/.claude. A suite's own replies

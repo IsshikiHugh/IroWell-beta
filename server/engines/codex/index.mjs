@@ -13,7 +13,8 @@ import { CodexRpc, codexInstallation } from './rpc.mjs';
 import support from './support.mjs';
 import { INSIDE, accountOf, accessOf, bareCommand, configProfile, deltaOf, itemEvent, modelsOf, picture, profileId, profileSettings, readEvents, requestOf, SANDBOX, serverOf, startedBy, tokensOf, turnEnd, windowsOf } from './translate.mjs';
 import { codexRows, costOf } from './usage.mjs';
-import { PRICES } from './prices.mjs';
+import { PAGE, PRICES, pageName, parsePage } from './prices.mjs';
+import { priceLearner } from '../../prices-learn.mjs';
 
 // Codex has rules of its own about what it says when (its message phases): how IroWell's blocks go with them.
 const TEXT_FORMAT = `## Codex messages in IroWell
@@ -44,6 +45,8 @@ export default defineEngine({ ...support, create });
 function create(host) {
   const codexHome = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'));
   const installation = installationIn(host.home), rpc = new CodexRpc(installation);
+  // (a model the price table lacks: its row from OpenAI's page)
+  const learned = priceLearner({ engine: 'codex', table: PRICES, url: PAGE, parse: parsePage, name: pageName, file: path.join(host.home, 'prices-learned.json'), log: host.log });
   const live = new Map(); // thread id -> the session that has it open
   const early = new Map(); // thread id -> what was told of it before it was known here
   let opening = 0;
@@ -547,7 +550,11 @@ function create(host) {
     async logout() { await rpc.call('account/logout'); },
     // (asked whatever the provider: one of config.toml may still run on the host's ChatGPT login; without one Codex answers an error)
     async limits() { return { windows: windowsOf(await rpc.call('account/rateLimits/read').catch(() => null)) }; },
-    async spend({ from, to = Date.now(), id }) { return { prices: PRICES.version, rows: await rowsOf({ from, to, ids: id && [id, ...[...tree].filter(([, root]) => root === id).map(([child]) => child)] }) }; },
+    async spend({ from, to = Date.now(), id }) {
+      const rows = await rowsOf({ from, to, ids: id && [id, ...[...tree].filter(([, root]) => root === id).map(([child]) => child)] });
+      void learned.poke();
+      return { prices: PRICES.version, rows };
+    },
     models,
     access: ({ cwd }) => accessIn(cwd),
     // (outside a thread Codex says no state; one its configuration switches off is off, listed or not)

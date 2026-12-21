@@ -12,9 +12,11 @@ import { mcpForm } from '../forms.mjs';
 import { defineEngine } from '../registry.mjs';
 import { some, within } from '../util.mjs';
 import support from './support.mjs';
+import { PAGE, PRICES, pageName, parsePage } from './prices.mjs';
+import { priceLearner } from '../../prices-learn.mjs';
 import { AUTH_BIN, CLAUDE_BIN, CLAUDE_DIR, HAIKU_TURN, checkCli, newerSdk, defaultMode, getSessionMessages, inbox, listSessions, oneShot, query, renameSession, setting, thinkingArgs } from './cli.mjs';
 import { PROJECTS, transcriptEntries, transcriptEntry, transcriptIndex, transcriptMeta, withSchedules } from './transcripts.mjs';
-import { PRICES_VERSION, answerUse, fromApi, fromMessage, spendRows, windowsOf as limitWindows } from './usage.mjs';
+import { answerUse, fromApi, fromMessage, spendRows, windowsOf as limitWindows } from './usage.mjs';
 import { byOf, commandOutput, createReader, endOf, limitNotice, noticeOf, originNote, parseNotifications, placeImages, pointOf, readEvents, sidePoint, sumTokens, taskNote, textOf, toolItem } from './translate.mjs';
 
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
@@ -91,6 +93,8 @@ const usageOf = (q) => {
 const windowsOf = (u) => limitWindows((u?.rate_limits_available !== false && u?.rate_limits) || {});
 
 function create(host) {
+  // (a model the price table lacks: its row from Anthropic's page)
+  const learned = priceLearner({ engine: 'claude', table: PRICES, url: PAGE, parse: parsePage, name: pageName, file: path.join(host.home, 'prices-learned.json'), log: host.log });
   const live = new Map(); // native id -> the session that has it open
   const all = new Set(); // every session open here
 
@@ -775,7 +779,11 @@ function create(host) {
       if (!v?.rate_limits && v?.rate_limits_available !== false) throw new Error('Claude Code said nothing of the limits');
       return { windows: windowsOf(v) };
     },
-    async spend({ from, to, id }) { return { prices: PRICES_VERSION, rows: await spendRows(process.env.IRO_COST_DIR || PROJECTS, { from, ...(to ? { to } : {}), ...(id ? { id } : {}) }) }; },
+    async spend({ from, to, id }) {
+      const rows = await spendRows(process.env.IRO_COST_DIR || PROJECTS, { from, ...(to ? { to } : {}), ...(id ? { id } : {}) });
+      void learned.poke();
+      return { prices: PRICES.version, rows };
+    },
     async models({ cwd } = {}) {
       const { list, default: def } = modelsOf(await ask('models', cwd, (q) => q.supportedModels()), cwd || os.homedir());
       return { ...some({ default: def }), models: list.map((m) => ({ id: m.value, label: m.displayName || m.value, ...some({ description: m.description }),

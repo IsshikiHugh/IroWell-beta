@@ -115,17 +115,17 @@ export function tally({ days = Infinity, ...of }) {
   }).finally(() => { run = null; }));
 }
 // The answers themselves: ({ from, to }) => [[time, …], …], as `read` put them; `only(path)`: of these records alone.
-export function answers({ files, read, log }) {
-  const cache = new Map(); // path -> { mtimeMs, size, rows }
+export function answers({ files, read, log, version = () => '' }) {
+  const cache = new Map(); // path -> { mtimeMs, size, rows, priced: the version of the prices it was priced by }
   const rowsOf = async (file, st) => {
     const had = cache.get(file);
-    if (had && had.mtimeMs === st.mtimeMs && had.size === st.size) return had.rows;
+    if (had && had.mtimeMs === st.mtimeMs && had.size === st.size && had.priced === version()) return had.rows;
     const rows = new Map();
     try { await read(file, rows); } catch (e) {
       log('cost: cannot read', file, e.message);
       return rows; // (what was read, not kept: the file is read again next time)
     }
-    cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, rows });
+    cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, rows, priced: version() });
     return rows;
   };
   return async ({ from = 0, to = Date.now(), only = null } = {}) => {
@@ -154,13 +154,14 @@ export function slotsOf(rows) {
 
 // The usage of an engine: `id`; `ask({ costly })`: { account: the key of whose it is ('': not known), windows, retry? }
 // (its contract's limits); `up()`: whether it runs here and is signed in, so that asking starts nothing; `spend()`: the
-// totals by half hour; `prices`: which price table made them (a function: as of the last spend); `gap`: it is asked at
+// totals by half hour; `prices`: which price table made them (a function: as of the last spend); `noPrice()`: the models
+// of that spend whose answers have no price; `gap`: it is asked at
 // most once per gap, whoever asks (the sampler, a page). Each account's samples are in a file of their own, so a login
 // changed here leaves the other's alone; until the engine has said whose it is, it is the last one's.
 // An ask that brings nothing (it threw, or said to wait) is made again a gap later, then two, then three, then no more
 // until the next sample's slot (or its `retry`, if later). Once no ask is left that would come before the slot ends, it
 // is asked once the costly way (a message, for Claude: see its limits).
-export function engineUsage({ id, dir, ask, up, spend, prices = '', gap, idle, told, log, ...files }) {
+export function engineUsage({ id, dir, ask, up, spend, prices = '', noPrice = () => [], gap, idle, told, log, ...files }) {
   const name = new RegExp(`^usage-${id.replace(/[^\w-]/g, '\\$&')}-([0-9a-f]{16}|none)\\.jsonl$`);
   const age = (f) => { try { return fs.statSync(`${dir}/${f}`).mtimeMs; } catch { return 0; } };
   const known = () => { try { return fs.readdirSync(dir).filter((f) => name.test(f)).sort((a, b) => age(b) - age(a)); } catch { return []; } };
@@ -177,6 +178,7 @@ export function engineUsage({ id, dir, ask, up, spend, prices = '', gap, idle, t
   const me = {
     id, spend, account: was && was !== 'none' ? was : '', store: null,
     get prices() { return typeof prices === 'function' ? prices() : prices; }, // (of the last spend: an engine may tell it with its rows)
+    get noPrice() { return noPrice(); }, // (the models of the last spend with answers that have no price)
     // Whose it is, as the engine says (asked, or when its login changes).
     know(account) {
       if (account === undefined || account === me.account) return;

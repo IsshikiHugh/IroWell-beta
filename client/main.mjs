@@ -281,7 +281,8 @@ function handle(req, res) {
       if (id && !c) return res.writeHead(400).end();
       if (c && OWN_OF_SERVER.has(cmd?.type)) return answer(() => OWN_OF_SERVER.get(cmd.type)(c, cmd));
       // What the work cost is added up here, over every machine, of any account (an older daemon answers for itself).
-      if (c?.up && cmd?.type === 'usageCost') { const data = await usage.costFor(c, cmd).catch(() => null); if (data || cmd.cached) return json({ data }); }
+      // (noPrice: the models whose work has no price, so not in the $)
+      if (c?.up && cmd?.type === 'usageCost') { const data = await usage.costFor(c, cmd).catch(() => null); if (data || cmd.cached) return json({ data, ...(data ? { noPrice: usage.noPriceFor(cmd.engine) } : {}) }); }
       // And so is the plan usage: one history, one estimate and one level per account, whichever machine the page is on.
       if (c?.up && ['usageHistory', 'usageForecast', 'limits'].includes(cmd?.type)) { const data = await usage.usageFor(c, cmd).catch(() => undefined); if (data !== undefined) return json({ data }); }
       // Reconnecting (e.g. the daemon was just updated): wait a little rather than fail the command.

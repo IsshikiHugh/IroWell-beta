@@ -4,6 +4,7 @@
 // mode is twice the lot. Patterns match the model id (claude-opus-5-5, …): a specific one goes above a broader one.
 // (IRO_TEST_PRICES: the tests' own rows, as JSON.)
 import { priceTable } from '../../pricing.mjs';
+import { dollars, tablesUnder } from '../../prices-learn.mjs';
 
 export const PRICE_ROWS = process.env.IRO_TEST_PRICES ? JSON.parse(process.env.IRO_TEST_PRICES) : [
   { model: 'fable-5-2|mythos-5-2', input: 8, cached: 0.2, written: { '5m': 10, '1h': 16 }, output: 40 },
@@ -21,3 +22,22 @@ export const PRICE_ROWS = process.env.IRO_TEST_PRICES ? JSON.parse(process.env.I
   { model: 'haiku', input: 0.8, cached: 0.08, written: { '5m': 1, '1h': 1.6 }, output: 4 },
 ];
 export const PRICES = priceTable(PRICE_ROWS, { modes: { fast: 2 } });
+
+// For a model this table lacks (../../prices-learn.mjs): the same page as markdown, the rows of its model pricing
+// table by the model's name there ("Claude Fable 5.2" -> "fable 5.2", as of claude-fable-5-2). A model priced higher
+// for long prompts has a second row, "(for prompts over 100,000 tokens)": its `long`.
+export const PAGE = 'https://platform.claude.com/docs/en/about-claude/pricing.md';
+export const pageName = (id) => { const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id); return m ? `${m[1]} ${m[2]}${m[3] ? `.${m[3]}` : ''}` : ''; };
+export function parsePage(text) {
+  const out = new Map(), longs = [];
+  for (const { name, cells } of tablesUnder(text, /^## Model pricing/)) {
+    const m = /^Claude ([A-Za-z]+) (\d+(?:\.\d+)?)/.exec(name), get = (re) => dollars(cells[Object.keys(cells).find((h) => re.test(h))]);
+    const row = { input: get(/^base input/), cached: get(/^cache hits/), written: { '5m': get(/^5m cache write/), '1h': get(/^1h cache write/) }, output: get(/^output/) };
+    if (!m || [row.input, row.cached, row.written['5m'], row.written['1h'], row.output].some((v) => v == null)) continue;
+    const key = `${m[1].toLowerCase()} ${m[2]}`, over = /for prompts over ([\d,]+) tokens/i.exec(name);
+    if (over) longs.push([key, { over: Number(over[1].replace(/,/g, '')), ...row }]);
+    else if (!out.has(key)) out.set(key, row);
+  }
+  for (const [key, long] of longs) if (out.has(key)) out.get(key).long = long;
+  return out;
+}

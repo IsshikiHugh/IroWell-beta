@@ -11,6 +11,12 @@ whoever served it. Every engine's table has the same format, explained at the to
 - Claude: `PRICE_ROWS` in `server/engines/claude/prices.mjs`
 - Codex (OpenAI): `PRICE_ROWS` in `server/engines/codex/prices.mjs`
 
+A model a table lacks is not left at $0 meanwhile: each daemon reads the maker's page for it and keeps the row it
+finds in `<engine home>/prices-learned.json` (`server/prices-learn.mjs`, with the `parsePage` of each `prices.mjs`).
+That is a stopgap: a row put in the table here takes over, and the learned one is dropped. If those learned files name
+models, or the Usage page says "No price for …", add those models here. If a `parsePage` no longer reads the page
+(its daemon logs "has no prices that read"), mend it with the table.
+
 Each daemon prices its own machine's answers again whenever it starts, by the time of each answer, and the
 client replaces the totals it keeps for a machine when that machine's table changes (`prices` in
 `costDump`). So whatever a table says for a past moment becomes the past cost: get the dates right.

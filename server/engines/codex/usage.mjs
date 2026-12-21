@@ -65,6 +65,6 @@ async function files(home) {
 
 // The contract's rows of a time, of every conversation on this machine or only of `ids`.
 export function codexRows(home, log) {
-  const all = answers({ files: () => files(home), read, log });
+  const all = answers({ files: () => files(home), read, log, version: () => PRICES.version });
   return async ({ from, to, ids }) => (await all({ from, to, ...(ids ? { only: (file) => ids.some((id) => path.basename(file).includes(id)) } : {}) })).map(([, row]) => row);
 }
