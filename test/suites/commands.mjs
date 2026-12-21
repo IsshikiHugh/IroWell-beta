@@ -69,5 +69,13 @@ await reloadPage(page, title);
 await page.locator('.turn-foot .meta.result').first().waitFor({ timeout: 10000 });
 check(await page.locator('#title').textContent() === title && await turns() === 1,
   'the new session keeps its title after the first message and a reload');
+// The draft a /clear leaves (it has no row, and its picked model keeps it when left) lends its title to no later
+// new session in that folder: that one is a new session.
+await command(page, '/clear');
+await expectSoon(async () => await page.locator('.draft-intro').isVisible() && await page.locator('#title').textContent() === title, 'a second /clear gives a draft with the title');
+await page.locator(`.folder[data-dir="${WORK}"] .folder-head`).hover();
+await page.click(`.folder[data-dir="${WORK}"] .folder-new`);
+await expectSoon(async () => await page.locator('.draft-intro').isVisible() && await page.locator('#title').textContent() === 'New session',
+  `a new session in the folder after a /clear is not titled as the cleared one (${await page.locator('#title').textContent()})`);
 
 await endSuite(suite);

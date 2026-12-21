@@ -518,6 +518,8 @@ function newDraft(dir, from, title) {
     sessions[sid] = { engine, draft: true, cwd: dir, title: 'New session', state: 'draft', events: [], ...picks };
   }
   if (title) Object.assign(sessions[sid], { title, keepTitle: true });
+  // (a plain new session: not the title a /clear left on the folder's draft, kept, unseen, by its picked model)
+  else if (!from) Object.assign(sessions[sid], { title: 'New session', keepTitle: false });
   unfold(dir);
   select(sid);
 }
