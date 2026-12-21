@@ -35,6 +35,8 @@ jobs:
       - run: npm ci --prefix test
       - run: npx --prefix test playwright-core install --with-deps chromium-headless-shell
       - run: node test/run.mjs --shard ${{ matrix.part }}/4
+        env:
+          IRO_TEST_JOBS: '1' # (a runner's few cores: one suite at a time; the shards already run side by side)
       - name: Logs and screenshots
         if: failure()
         uses: actions/upload-artifact@v4
