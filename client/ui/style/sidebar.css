@@ -261,21 +261,22 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
               appearance: none; -webkit-appearance: none; /* the arrow is drawn here, so its distance from the edge is ours to set */
               background: var(--card) no-repeat right 13px center / 10px 6px;
               background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%23857f76' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E"); }
-.uc-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
-/* Usage Glance: an engine's name over its meters; the engines one under another, a hairline between them. Many engines
+.uc-head { display: flex; align-items: center; justify-content: space-between; font-size: 13.5px; font-weight: 600; }
+/* Usage Glance: an engine's name over its meters; the engines one under another, a hairline over each. Many engines
    scroll inside the card, so the sessions above keep their room. */
-.uc-list { display: flex; flex-direction: column; gap: 8px; max-height: 40vh; overflow-y: auto; }
+.uc-list { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; max-height: 40vh; overflow-y: auto; }
 .uc-list:empty { display: none; }
-.uc-group { display: flex; flex-direction: column; gap: 6px; }
-.uc-group + .uc-group { padding-top: 8px; border-top: 1px solid var(--line2); }
-.uc-engine { display: flex; justify-content: space-between; font-size: 11px; font-weight: 500; }
-.uc-spent { display: flex; gap: 10px; font-family: var(--mono); font-weight: 400; }
+.uc-group { display: flex; flex-direction: column; padding-top: 8px; border-top: 1px solid var(--line2); }
+.uc-engine { display: flex; align-items: baseline; justify-content: space-between; font-size: 12.5px; font-weight: 500; }
+.uc-spent { font-family: var(--mono); font-size: 11px; font-weight: 400; }
+.uc-spent span + span::before { content: "|"; margin: 0 6px; color: var(--faint); opacity: .5; }
 /* a limit on one line: what it is, its bar, how far it is */
-.uc-group .uc-meter { display: grid; grid-template-columns: 20% 60% 20%; align-items: center; gap: 0; }
-.uc-track { position: relative; padding: 0 6px; }
+.uc-group .uc-meter { display: grid; grid-template-columns: 20% 70% 10%; align-items: center; gap: 0; }
+.uc-engine + .uc-meter { margin-top: 6px; }
+.uc-track { position: relative; padding: 0 10px 0 6px; }
 .uc-track .uc-bar { display: block; }
-.uc-group .uc-time { position: absolute; left: 6px; right: 6px; top: 100%; margin-top: 1px; }
-.uc-group .uc-pct { text-align: right; }
+.uc-group .uc-time { position: absolute; left: 6px; right: 10px; top: 100%; margin-top: 1px; }
+.uc-group .uc-pct { justify-self: end; } /* (100% is wider than its column: it reaches into the bar's margin) */
 .uc-meter { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .uc-meter[hidden] { display: none; }
 .uc-top { display: flex; justify-content: space-between; }
