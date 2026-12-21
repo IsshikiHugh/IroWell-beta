@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { execFile, spawn, execFileSync } from "node:child_process";
 import path from "node:path";
 import net from "node:net";
-import { lines } from "../shared.mjs";
+import { lines, every, later } from "../shared.mjs";
 
 export function createHandover(context) {
   let retiring = null; // { sock, target: the new daemon's connection, ready }
@@ -102,7 +102,7 @@ export function createHandover(context) {
         fs.renameSync(context.SOCK, sock); // still listening, under the new name
         releaseLock(); // the main socket is the new release's now
         retiring = { sock, target: null, ready: false };
-        setInterval(tryHandover, 1000);
+        every('handover', 1000, tryHandover); // (a look each second for sessions gone quiet)
       }
       const out = fs.openSync(path.join(context.DIR, 'daemon.log'), 'a');
       spawn(process.execPath, [file], { detached: true, stdio: ['ignore', out, out], cwd: context.DIR, env: { ...process.env, IRO_TAKEOVER_ENGINES: [...new Set(liveOwn().map((s) => s.engine))].join(',') } }).unref();
@@ -245,7 +245,7 @@ export function createHandover(context) {
     // are retiring ourselves (then the daemon after us does).
     if (link.adopted && link.pid && link.pid !== process.pid && context.pidAlive(link.pid) && left.some(([, r]) => !r.closed)) {
       context.log(`lost the link to ${path.basename(link.path)}, which still runs`);
-      if (!retiring && !context.exiting) setTimeout(() => readopt(link, left), 1000);
+      if (!retiring && !context.exiting) later('readopt', 1000, () => readopt(link, left));
       return;
     }
     // It went away with sessions still on it (killed, crashed): they show as detached, ready to reattach.

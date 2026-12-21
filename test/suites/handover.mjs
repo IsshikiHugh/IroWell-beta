@@ -4,7 +4,7 @@
 // event log throughout, over several updates in a row. Then Detach from the page: a session that moved, one
 // started on the new daemon, and one after the client restarted under the open page. (The update restarts
 // the daemon from this checkout.)
-import { PORT, log, check, until, startClient, openPage, eventStream, hold, cleanEnv, workDir, seen, endSuite } from '../lib.mjs';
+import { PORT, log, check, until, startClient, openPage, eventStream, hold, cleanEnv, workDir, seen, endSuite, fire } from '../lib.mjs';
 import { fakeSlack } from '../fakeslack.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -16,6 +16,25 @@ const WORK = workDir('work-handover');
 const daemonLog = () => { try { return fs.readFileSync(path.join(DIR, 'daemon.log'), 'utf8'); } catch { return ''; } };
 const takenOver = (sid) => daemonLog().split('\n').filter((l) => l.includes(`[${sid}] taken over`)).length;
 const oldSocks = () => fs.readdirSync(DIR).filter((f) => /^old-[0-9a-f]{8}\.sock$/.test(f));
+// Runs now the timers `name` of the retiring daemon listening on `sock` (one of oldSocks), as lib.mjs fire() does the
+// main one's: its look for sessions gone quiet, which it has each second, comes at once. How many ran (0: it is gone).
+const fireOld = (sock, name) => new Promise((resolve) => {
+  const conn = net.connect(path.join(DIR, sock));
+  let buf = '';
+  const end = (n) => { conn.destroy(); resolve(n); };
+  conn.on('error', () => end(0));
+  conn.on('close', () => end(0));
+  conn.setEncoding('utf8');
+  conn.on('data', (d) => {
+    buf += d;
+    for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
+      let m;
+      try { m = JSON.parse(buf.slice(0, i)); } catch { continue; }
+      if (m.type === 'hello') conn.write(JSON.stringify({ type: 'testFire', name, id: 1 }) + '\n');
+      else if (m.type === 'reply' && m.id === 1) end(m.data ?? 0);
+    }
+  });
+});
 
 // A process as a session's Bash tool leaves it: the session's id in its environment, and the pid of a CLI
 // that has exited (one that just did: a made-up pid can be a process that runs).
@@ -55,7 +74,10 @@ const jobB = leave(cidB);
 // An update: the page is on the new daemon once its log has come again.
 async function update(n) {
   const resets = T.resets;
-  const r = await cmd({ type: 'deploy' });
+  // (the client reconnects to the new daemon at once, not after its back-off: that timer is run as soon as it waits)
+  let r = null;
+  cmd({ type: 'deploy' }).then((x) => { r = x; });
+  await until(async () => { await cmd({ type: 'testFire', name: 'reconnect' }); return r; }, 30000, `update ${n}: the switch ends`);
   check(r.error == null, `update ${n} goes through${r.error ? ': ' + r.error : ''}`);
   await until(() => T.resets > resets && T.up && question(C) && results(B).length, 20000, `update ${n}: the page is on the new daemon`);
 }
@@ -84,7 +106,7 @@ const answered = await cmd({ type: 'answer', sid: A, rid: qA.ev.id, answers: { [
 check(answered.error == null, `the answer reaches the old daemon${answered.error ? ': ' + answered.error : ''}`);
 await until(() => results(A).length >= 1, 10000, 'A finishes its turn on the old daemon');
 check(lastText(A) === 'Blue', `A's reply comes through the new daemon (${lastText(A)})`);
-await until(() => takenOver(A) >= 1, 15000, 'A moves once idle');
+await until(async () => { await fireOld(first[0], 'handover'); return takenOver(A) >= 1; }, 15000, 'A moves once idle');
 const saidA = await ask(A, 'Which color did I pick?');
 check(saidA === 'Blue', `A kept its conversation (${saidA})`);
 
@@ -108,13 +130,15 @@ await cmd({ type: 'forwardStop', cid: cidB });
 // it back, and C neither shows as detached nor gets its conversation twice.
 const created = () => of(C).filter((e) => e.kind === 'created').length;
 const nC = of(C).length;
+const lost = () => daemonLog().split('\n').filter((l) => /lost the link to old-/.test(l)).length, lostBefore = lost(); // (the updates above lose it too, for a moment)
 const thief = net.connect(path.join(DIR, first[0]));
 let dropped = false;
 thief.on('error', () => {});
 thief.on('end', () => (dropped = true));
 thief.resume();
 thief.on('connect', () => thief.write(JSON.stringify({ type: 'adopt', id: 1 }) + '\n'));
-await until(() => /lost the link to old-/.test(daemonLog()), 5000, 'the main daemon notices the lost link');
+await until(() => lost() > lostBefore, 5000, 'the main daemon notices the lost link');
+await fire('readopt'); // (it adopts it again a moment later: now)
 await until(() => dropped, 5000, 'it adopts that daemon again');
 thief.destroy();
 await until(async () => (await cmd({ type: 'activity', sid: C })).data?.state === 'waiting', 5000, 'C answers commands again');
@@ -124,7 +148,7 @@ check(!closed(C) && created() === 1 && of(C).length === nC, `C is not detached, 
 const c = await cmd({ type: 'close', sid: C });
 check(c.error == null, `C detaches${c.error ? ': ' + c.error : ''}`);
 await until(() => closed(C), 10000, 'C shows as detached');
-await until(() => !oldSocks().length && /retired: every session/.test(daemonLog()), 15000, 'the first daemon exits once C is gone');
+await until(async () => { await fireOld(first[0], 'handover'); return !oldSocks().length && /retired: every session/.test(daemonLog()); }, 15000, 'the first daemon exits once C is gone');
 const rc = await cmd({ type: 'resume', engine: 'claude', nativeSessionId: cidC, cwd: WORK, title: 'charlie' });
 const C2 = rc.data?.sid;
 check(rc.error == null && C2 && C2 !== C && !rc.data.existing, `C reattaches under a new sid (${JSON.stringify(rc.data ?? rc.error)})`);

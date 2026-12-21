@@ -5,8 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
-import { REPO, check, until, finish, seen } from '../lib.mjs';
-import { updateRig } from './_update.mjs';
+import { REPO, PORT, check, until, finish, seen, fireClient } from '../lib.mjs';
+import { updateRig, kick } from './_update.mjs';
 
 const r = await updateRig('upa');
 const { page, button, up, note, label, reason, pid, one, args, current, flag } = r;
@@ -22,7 +22,7 @@ try {
   // ---- a host without IroWell: the client installs it by itself. The first try fails (npm offline), which
   // leaves the Install button; once npm works, the button installs it ----
   fs.writeFileSync(flag.fail, '');
-  await r.start({ IRO_TEST_TAKEOVER_MS: '3000' }); // (a new daemon that never comes up, below: given up on after 3 s)
+  await r.start();
   await until(async () => /Install failed/.test(await note()), 20000, 'the automatic install fails');
   check(/npm: no network/.test(await note()), `the failure says why (${await note()})`);
   check(await label() === 'Install server', 'a failed install leaves an Install server button');
@@ -34,7 +34,7 @@ try {
   check(['system-prompt.md', '.claude-plugin/plugin.json'].every((f) => fs.readFileSync(path.join(r.RDIR, 'current', 'skills', f), 'utf8') === fs.readFileSync(path.join(r.SKILLS, f), 'utf8')), 'skills/ was installed next to it');
   check(one(pid()) && args(pid()).includes(current()), 'the daemon runs from its release folder');
   r.client.kill('SIGUSR2'); // the ssh pipe drops
-  check(await until(async () => (await up.count()) === 0, 5000) && await seen(up, 15000), 'reconnects after the ssh connection drops');
+  check(await until(async () => (await up.count()) === 0, 5000) && await until(async () => { await kick(); return (await up.count()) > 0; }, 15000), 'reconnects after the ssh connection drops');
 
   // ---- newer code here: the update is installed by itself, Reconnect switches. The new daemon dies on start:
   // the update says so (it used to report success and leave the old daemon retiring, after which the button
@@ -51,11 +51,14 @@ try {
   check(/Starting the new version… ?1\/2/.test(await progress.textContent().catch(() => '')) && await button.count() === 0
     && await progress.locator('.uc-bar').count() === 2 && await progress.locator('.uc-fill.now').count() === 1,
     `the switch shows its steps (${await progress.textContent().catch(() => '')})`);
+  // Once it has died, the client's wait for it (a minute) is run out at once.
+  const hostLog = () => { try { return fs.readFileSync(path.join(r.RDIR, 'daemon.log'), 'utf8'); } catch { return ''; } };
+  await until(async () => /Error: boom/.test(hostLog()) && await fireClient(PORT, 'takeover') > 0, 10000, 'the new daemon dies on start, and the client gives up waiting for it');
   await until(async () => /Update failed: the new daemon did not take over/.test(await note()), 15000, 'a new daemon that never comes up is an error');
   check(await label() === 'Try again' && pid() === before, `the old daemon still serves, and the button offers to try again (${await label()}; ${await note()})`);
   fs.rmSync(flag.brk);
-  // (from here on a new daemon has the usual time to take over; and the client's heartbeat is every second)
-  await r.restart({ IRO_PING_MS: '1000' });
+  // (from here on the client's heartbeat is every 0.3 s: a daemon that stops answering, below, is noticed within a second)
+  await r.restart({ IRO_PING_MS: '300' });
   await r.prepared('newer code, the client started again');
   await r.update('newer code, the second try');
 
@@ -65,7 +68,7 @@ try {
   fs.writeFileSync(r.LINGER, '');
   r.client.kill('SIGUSR2'); // (the connection the update ends must be one made since)
   await until(async () => (await up.count()) === 0, 5000);
-  await up.waitFor({ timeout: 15000 });
+  await until(async () => { await kick(); return (await up.count()) > 0; }, 15000);
   r.newer();
   await r.prepared('ssh outlives attach');
   await r.update('ssh outlives attach');
@@ -81,7 +84,7 @@ try {
   check(await until(async () => (await up.count()) === 0, 15000), 'a daemon that stops answering shows as not connected');
   const again = page.locator('#reconnectNow');
   check(await seen(again, 5000), 'while it reconnects, the page offers Reconnect now');
-  check(await until(() => attaches().length === 1, 10000), `an attempt is under way (attach ${attaches().join(' ')})`);
+  check(await until(async () => { await kick(); return attaches().length === 1; }, 10000), `an attempt is under way (attach ${attaches().join(' ')})`);
   const hanging = attaches()[0];
   await again.click();
   check(await until(() => attaches().length === 1 && attaches()[0] !== hanging, 5000), `Reconnect now drops the attempt that hangs and makes another (attach ${hanging} -> ${attaches().join(' ')})`);

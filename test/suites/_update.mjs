@@ -5,9 +5,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
-import { REPO, PORT, openPage, check, until, fakeHost, startClient, workDir, seen, pageUrl } from '../lib.mjs';
+import { REPO, PORT, openPage, check, until, fakeHost, startClient, workDir, seen, pageUrl, fireClient } from '../lib.mjs';
 
 export const RECONNECT = 'Reconnect to update';
+// How often the client looks at its code here (IRO_AUTO_UPDATE_MS): an edit is noticed, and the update prepared, at once.
+export const LOOK_MS = 100;
+// The client's reconnect, run now if one waits out its back-off (client/connections.mjs; a timer of server/shared.mjs later).
+// (And first the moment given an ssh that stays after its attach.mjs has ended, before it is stopped: test/fakebin/ssh.)
+export const kick = async () => { await fireClient(PORT, 'linger').catch(() => 0); return fireClient(PORT, 'reconnect').catch(() => 0); };
 
 // The rig for host `name` (short: see fakeHost); `installed`: IroWell is on it already (else the client installs
 // it by itself on the first start); `env`: more for the client; `home`: its home (fakeHost's), `sub`: where in
@@ -47,7 +52,8 @@ exit 0
   const LINGER = path.join(BIN, 'ssh-linger'); // see test/fakebin/ssh
   // (IRO_SKILLS_DIR is the client's only: a release has its own skills/)
   const host = fakeHost(name, { home, installed, bin: [BIN], shellEnv: { IRO_SKILLS_DIR: '' },
-    extra: { IRO_SKILLS_DIR: SKILLS, IRO_AUTO_UPDATE_MS: '500', IRO_UPDATE_RETRY_MS: '2000', FAKE_SSH_LINGER: LINGER, ...extra } });
+    // (an update that failed is tried again only when a test runs that timer: fireClient(PORT, 'updateRetry'))
+    extra: { IRO_SKILLS_DIR: SKILLS, IRO_AUTO_UPDATE_MS: String(LOOK_MS), IRO_UPDATE_RETRY_MS: String(3600e3), FAKE_SSH_LINGER: LINGER, ...extra } });
   const RDIR = path.join(host.dir, sub);
 
   const daemonPat = `${RDIR}/.*daemon[.]mjs`; // every release's daemon
@@ -110,7 +116,8 @@ exit 0
     await button.click();
     if (!ahead) await until(() => current() !== rel, 20000, `${what}: a new release is installed`);
     await until(() => { const p = pid(); return one(p) && p !== old && args(p).includes(current()); }, 20000, `${what}: the old daemon hands over and exits (${old} -> ${pid()})`);
-    await seen(up, 20000);
+    // (the client lets go of the old daemon and reconnects, which ends the switch: its steps go)
+    await until(async () => { await kick(); return (await up.count()) > 0 && (await page.locator('#updateProgress').count()) === 0; }, 20000);
     check(!retiring(), `${what}: no retiring daemon left behind`);
     if (!fixed) return;
     check(await page.waitForFunction(() => !document.getElementById('updateServer') && !document.querySelector('#conn .conn-err'), null, { timeout: 30000 }).then(() => true, () => false),

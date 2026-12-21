@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { onHost, shq } from './root.mjs';
 import { SSH_OPTS, run, tarTo, waitFor } from './run.mjs';
+import { later } from '../server/shared.mjs';
 
 export function createUpdates({ dir: LOCAL_DIR, stateDir: STATE_DIR, serverDir: SERVER_DIR, remoteNode, release, via: viaForwards, conns, withRestart }) {
   const { shipCode } = release;
@@ -19,7 +20,7 @@ export function createUpdates({ dir: LOCAL_DIR, stateDir: STATE_DIR, serverDir: 
     installed: true, // false once the host turned out to have no IroWell
     autoInstalled: false, // the first install happens on its own; a failed one waits for the button
     deploying: false, deployError: '', steps: null, step: '', // (steps: of a switch under way, see deploy)
-    ready: null, preparing: null, prepareError: '', tried: { code: '', runtimes: '' }, failures: 0, failedAt: 0, // an update installed ahead (see prepare)
+    ready: null, preparing: null, prepareError: '', tried: { code: '', runtimes: '' }, failures: 0, retryMark: null, // an update installed ahead (see prepare)
   }).get(c);
   const stale = (c) => !!c.lastHello && c.lastHello.code !== shipCode(c); // the server runs other daemon code than an update would install
   const newerOut = (c) => Object.values(c.runtimes || {}).filter((r) => r?.newer);
@@ -114,7 +115,13 @@ export function createUpdates({ dir: LOCAL_DIR, stateDir: STATE_DIR, serverDir: 
     step(c, 'start'); // ('connect' follows when the retiring daemon lets this connection go: down)
     const r = await request(c, { type: 'retire', daemon });
     if (r.error != null) throw new Error(r.error);
-    if (!await waitFor(() => c.stopped || (c.up && c.lastHello?.boot !== was), Number(process.env.IRO_TEST_TAKEOVER_MS) || 60000)) {
+    // (given up on after a minute: a timer the tests run at once)
+    let late = false;
+    const limit = later('takeover', 60000, () => (late = true));
+    const took = () => c.stopped || (c.up && c.lastHello?.boot !== was);
+    await waitFor(() => late || took(), 61000);
+    clearTimeout(limit);
+    if (!took()) {
       throw new Error(`the new daemon did not take over (see ${c.local ? path.join(LOCAL_DIR, 'daemon.log') : `${there}/daemon.log on ${c.host}`}); the update is tried again shortly`);
     }
   }
@@ -129,9 +136,15 @@ export function createUpdates({ dir: LOCAL_DIR, stateDir: STATE_DIR, serverDir: 
   // (preparing, or the switch) is tried again later, less and less often; a newest package the host can't fetch is not.
   const AUTO_MS = Number(process.env.IRO_AUTO_UPDATE_MS) || 3000;
   const ready = (c) => !!state(c).ready && state(c).ready.code === shipCode(c) && (stale(c) || runtimeBehind(c));
-  const failed = (c) => { const u = state(c); u.failures++; u.failedAt = Date.now(); };
-  const RETRY_MS = Number(process.env.IRO_UPDATE_RETRY_MS) || AUTO_MS * 20; // (IRO_UPDATE_RETRY_MS: shorter in the tests)
-  const retryDue = (c) => { const u = state(c); return u.failures > 0 && Date.now() - u.failedAt >= Math.min(RETRY_MS * 2 ** (u.failures - 1), 30 * 60e3); };
+  // (IRO_UPDATE_RETRY_MS: the tests make it long, and run the retry's timer when they mean it to come)
+  const RETRY_MS = Number(process.env.IRO_UPDATE_RETRY_MS) || AUTO_MS * 20;
+  // A retry is due once its timer has run; that of a failure before is ignored.
+  const failed = (c) => {
+    const u = state(c), mark = u.retryMark = { due: false };
+    u.failures++;
+    later('updateRetry', Math.min(RETRY_MS * 2 ** (u.failures - 1), 30 * 60e3), () => { mark.due = true; }).unref();
+  };
+  const retryDue = (c) => { const u = state(c); return u.failures > 0 && !!u.retryMark?.due; };
   async function prepare(c) {
     const u = state(c);
     const code = shipCode(c);

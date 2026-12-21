@@ -6,8 +6,8 @@
 // offered again and again, and on this machine Reconnect installs it into server/ first.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, check, until, finish, startClient, pageUrl } from '../lib.mjs';
-import { updateRig, RECONNECT } from './_update.mjs';
+import { PORT, check, until, finish, startClient, pageUrl, fire, fireClient, wait } from '../lib.mjs';
+import { updateRig, RECONNECT, LOOK_MS } from './_update.mjs';
 
 const r = await updateRig('upb');
 const { page, button, up, note, label, reason, pid, current, newest, flag } = r;
@@ -44,19 +44,22 @@ try {
   await until(async () => /Update failed: Claude Code at .*does not run \(--version: 1\.4\.3\)/.test(await note()), 15000, 'Reconnect to a release whose Claude Code does not run: the update fails');
   check(Date.now() - t0 < 6000 && pid() === serving && current() === inUse && !r.retiring(),
     `…at once, and says why; the daemon in use did not retire, and its release is still current (${Date.now() - t0} ms; ${await note()})`);
+  await fireClient(PORT, 'updateRetry'); // (later: the time a failed update waits before it is tried again)
   await r.prepared('a release that broke, tried again later');
   await r.update('a release that broke, the second try');
 
   // ---- up-to-date code, but a newer Agent SDK on npm: prepared the same way ----
   r.npmReset();
   await r.restart({ IRO_TEST_SDK_LATEST: '99.0.0' }); // (a daemon that is told 99.0.0 is out)
+  await fire('runtimes', r.RDIR); // (it asks a moment after it starts: now)
   await r.prepared('newer SDK');
   check(/99\.0\.0 is out/.test(await reason()), `a newer Claude Code is the reason (${await reason()})`);
   await r.update('newer SDK', { fixed: false });
   check(/install .*@anthropic-ai\/claude-agent-sdk@latest/.test(r.npmCalls()), `the update installs the newest SDK (${r.npmCalls().trim().split('\n').join(' | ')})`);
-  // (the stub can't really install 99.0.0: it is still out, but not offered again and again; the client looks
-  // every 0.5 s)
-  await new Promise((res) => setTimeout(res, 1000));
+  // (the stub can't really install 99.0.0: it is still out, as the new daemon says once it has asked, but not offered
+  // again and again; the client looks every 0.1 s)
+  await fire('runtimes', r.RDIR);
+  await wait(5 * LOOK_MS);
   check(await button.count() === 0, 'a newest SDK that did not come is not offered again');
   // The host can't fetch the newest SDK: the update goes through on the pinned one, and says so.
   fs.writeFileSync(flag.latestFail, '');
@@ -69,12 +72,16 @@ try {
 
   // ---- this machine, with a newer SDK out: Reconnect installs it into server/ (without touching package.json or
   // the lock file) before restarting the daemon ----
+  const exited = r.client.exitCode == null && r.client.signalCode == null && new Promise((res) => r.client.once('exit', res));
   r.client.kill('SIGTERM');
   r.killDaemons();
   r.npmReset();
   const LDIR = process.env.IRO_DIR;
-  ({ client: r.client } = await startClient(PORT, { env: { ...r.env, HOME: process.env.HOME, IRO_TEST_SDK_LATEST: '99.0.0', IRO_SKILLS_DIR: '' } }));
+  await exited; // (its port is free again; and no daemon runs here yet, so none is stopped first)
+  ({ client: r.client } = await startClient(PORT, { env: { ...r.env, HOME: process.env.HOME, IRO_TEST_SDK_LATEST: '99.0.0', IRO_SKILLS_DIR: '' }, fresh: false }));
   await page.goto(pageUrl(PORT));
+  await up.waitFor({ timeout: 20000 });
+  await fire('runtimes', LDIR); // (the daemon asks a moment after it starts: now)
   check(await until(async () => (await label()) === RECONNECT, 15000), `this machine: Reconnect (${await label()})`);
   check(/99\.0\.0 is out/.test(await reason()) && !/npm install/.test(await reason()), `this machine: the reason, and no npm by hand (${await reason()})`);
   check(/@latest/.test(r.npmCalls()) && !/--prefer-offline/.test(r.npmCalls()) && !fs.existsSync(path.join(LDIR, 'sdk-fetch')),

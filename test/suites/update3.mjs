@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execSync, spawn } from 'node:child_process';
 import { REPO, PORT, CLIENT, check, until, finish, seen, wait, workDir, pageUrl } from '../lib.mjs';
-import { updateRig, RECONNECT } from './_update.mjs';
+import { updateRig, RECONNECT, LOOK_MS, kick } from './_update.mjs';
 
 const r = await updateRig('upc');
 const { page, up, label, pid, one, args, current, newest } = r;
@@ -20,7 +20,7 @@ try {
   await r.prepared('prepared, then the daemon dies');
   const inUse = current(), waiting = newest();
   process.kill(Number(pid()), 'SIGKILL');
-  await until(() => one(pid()), 20000, 'the client starts a daemon again');
+  await until(async () => { await kick(); return one(pid()); }, 20000, 'the client starts a daemon again');
   check(args(pid()).includes(inUse) && current() === inUse, `a daemon started meanwhile runs the release in use, not the prepared one (${path.basename(current())}; prepared: ${waiting})`);
   await seen(up, 20000);
   check(await until(async () => (await label()) === RECONNECT, 10000), 'and Reconnect still offers the prepared one');
@@ -38,7 +38,7 @@ try {
   await page.reload();
   await up.waitFor({ timeout: 20000 });
   await until(async () => (await label()) === RECONNECT, 5000);
-  await new Promise((res) => setTimeout(res, 1000)); // (a switch the reload started would be under way by now)
+  await wait(5 * LOOK_MS); // (a switch the reload started would be under way by now: it shows at once)
   check(pid() === kept && (await label()) === RECONNECT && !r.retiring(),
     `reloading the page switches nothing: the same daemon, nothing retiring, and Reconnect still shows (${await label()})`);
 
@@ -91,7 +91,7 @@ try {
   const installed = newest();
   fs.appendFileSync(path.join(CLONE, 'server', 'daemon.mjs'), '\n// committed later\n');
   fs.appendFileSync(path.join(CLONE, 'skills', 'system-prompt.md'), '\nNot committed.\n');
-  await wait(1500); // (three of the client's looks at the code: an update would be under way by now)
+  await wait(10 * LOOK_MS); // (ten of the client's looks at the code: an update would be under way by now)
   check(await r.button.count() === 0 && newest() === installed, `edits not committed: nothing is prepared, no Reconnect (${installed} -> ${newest()})`);
   git('add', 'server/daemon.mjs'); git('commit', '-qm', 'edit');
   await r.prepared('a commit');

@@ -74,14 +74,17 @@ export function createRelease({ serverDir: SERVER_DIR, skillsDir: SKILLS_DIR }) 
       else fs.copyFileSync(from, path.join(dir, f)); // (with its mode, as scp did)
     }
   }
-  // The modules of server/ in `dir`: one that doesn't parse would make a daemon that dies at start.
+  // The modules of server/ in `dir`: one that doesn't parse would make a daemon that dies at start. Checked eight at a
+  // time (one by one, the ~50 of them took a second); the first in CODE_FILES's order that doesn't parse is said.
   async function checkParses(dir) {
-    for (const f of CODE_FILES.filter((x) => x.endsWith('.mjs'))) {
-      await new Promise((resolve, reject) => execFile(process.execPath, ['--check', path.join(dir, f)], (e, _out, err) => {
-        if (!e) return resolve();
-        const why = String(err).split('\n').find((l) => /Error/.test(l)) || e.message;
-        reject(new Error(`server/${f} does not parse (${why.trim()})`));
-      }));
+    const files = CODE_FILES.filter((x) => x.endsWith('.mjs'));
+    const why = (f) => new Promise((resolve) => execFile(process.execPath, ['--check', path.join(dir, f)], (e, _out, err) => {
+      resolve(!e ? '' : (String(err).split('\n').find((l) => /Error/.test(l)) || e.message).trim());
+    }));
+    for (let i = 0; i < files.length; i += 8) {
+      const said = await Promise.all(files.slice(i, i + 8).map(why));
+      const bad = said.findIndex(Boolean);
+      if (bad >= 0) throw new Error(`server/${files[i + bad]} does not parse (${said[bad]})`);
     }
   }
   return { loaded, localCode, shipCode, shipHead, readHead, head: () => head, writeTo, checkParses };

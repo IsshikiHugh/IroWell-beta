@@ -19,7 +19,7 @@ import { createCore } from './core/index.mjs';
 import { openEngine } from './engines/registry.mjs';
 import { claudeEngine } from './engines/claude/index.mjs';
 import codexEngine from './engines/codex/index.mjs';
-import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, fireTimers, sessionNotes, isSessionMessage, taskNotifications, readRange, writeFileAtomic, isPort, isHostReport, hostNotes } from './shared.mjs';
+import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, fireTimers, later, sessionNotes, isSessionMessage, taskNotifications, readRange, writeFileAtomic, isPort, isHostReport, hostNotes } from './shared.mjs';
 import { ago, grep, oneLine, outline, show, stamp, turnsOf } from './history.mjs';
 import { KEEP_DAYS, engineUsage } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
@@ -712,7 +712,7 @@ async function checkRuntimes() {
   runtimes = next;
   partial('', { op: 'runtimes', runtimes });
 }
-setTimeout(checkRuntimes, 3000);
+later('runtimes', 3000, checkRuntimes);
 core.checkSignins(); // (each engine's sign-in, before a page asks: an engine's account is what its usage is kept by)
 setInterval(checkRuntimes, 6 * 3600 * 1000).unref?.();
 
