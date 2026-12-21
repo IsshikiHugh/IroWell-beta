@@ -43,8 +43,16 @@ if [ -n "$master" ]; then
   exit 0
 fi
 case "$*" in *"node attach.mjs'"*) [ -n "$FAKE_SSH_LINGER" ] && [ -e "$FAKE_SSH_LINGER" ] || exec "$SHELL" -c "$*";; *) exec "$SHELL" -c "$*";; esac
-"$SHELL" -c "$*"
+# (stopped, it stops what it runs, as a real one's end makes the remote command's end: the command runs in the
+# background for that, with the input kept on 3 first, as above)
+exec 3<&0
+"$SHELL" -c "$*" <&3 3<&- &
+child=$!
+trap 'kill $child 2>/dev/null; exit 143' TERM INT
+wait $child
 status=$?
 [ $status -eq 0 ] || exit $status
 exec >&-
-sleep 20
+sleep 20 &
+child=$!
+wait $child
