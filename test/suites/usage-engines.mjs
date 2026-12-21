@@ -144,16 +144,19 @@ for (const [name, limits] of [['Claude', true], ['Codex', true], ['Codex', false
 // ---- Usage Glance: every engine with limits, one under another, in the engines' order ----
 await tab('Codex').click();
 await page.evaluate(() => { document.getElementById('usageBack').click(); });
+const three = (n) => `${String(n).padStart(3, '0')}%`; // (the card's numbers: always three digits)
 const glance = () => page.locator('#usageBtn .uc-group').evaluateAll((els) => els.map((g) => `${g.querySelector('.uc-engine').firstChild.textContent} ${[...g.querySelectorAll('.uc-meter')].map((m) => m.lastChild).map((x) => x.textContent).join(' ')}`).join(' | '));
-await soon(glance, (t) => t.startsWith(`Claude ${last.five.pct}% ${last.week.pct}% | Codex ${codexFive}% ${last.week.pct + 1}%`) && !t.includes('Fake B'), 'the card stacks every engine\'s limits (Fake B, with none, is left out)');
+await soon(glance, (t) => t.startsWith(`Claude ${three(last.five.pct)} ${three(last.week.pct)} | Codex ${three(codexFive)} ${three(last.week.pct + 1)}`) && !t.includes('Fake B'), 'the card stacks every engine\'s limits (Fake B, with none, is left out)');
 
 // One line a limit, and beside the engine's name what Daily peek has under today and under the week.
 const lines1 = await page.locator('#usageBtn [data-engine=codex] .uc-meter').evaluateAll((els) => els.map((m) => {
   const r = m.getBoundingClientRect(), [a, b, c] = [...m.children].map((x) => x.getBoundingClientRect()), bar = m.querySelector('.uc-bar').getBoundingClientRect();
-  return [m.firstChild.textContent, Math.round((b.width / r.width) * 100), Math.abs(a.top + a.height / 2 - (b.top + b.height / 2)) < 2, m.firstChild.scrollWidth <= m.firstChild.clientWidth + 1, Math.round(c.right) === Math.round(r.right), Math.abs(bar.left + bar.right - r.left - r.right) < 1 && bar.right < c.left, bar.height, m.querySelector('.uc-fill').getBoundingClientRect().height].join();
+  return [m.firstChild.textContent, Math.abs(a.top + a.height / 2 - (b.top + b.height / 2)) < 2, m.firstChild.scrollWidth <= m.firstChild.clientWidth + 1, Math.round(c.right) === Math.round(r.right), Math.round(bar.left - a.right) === 8 && Math.round(c.left - bar.right) >= 8 && c.left - bar.right < 14, bar.height, m.querySelector('.uc-fill').getBoundingClientRect().height].join();
 }));
 await page.locator('#usageBtn').screenshot({ path: path.join(work, 'card.png') });
-check(lines1.join(' ') === '5h,85,true,true,true,true,4,4 7d,85,true,true,true,true,4,4', `each limit is one line: what it is, its bar in the card's middle and clear of the number, the number at the right (${lines1})`);
+check(lines1.join(' ') === '5h,true,true,true,true,4,4 7d,true,true,true,true,4,4', `each limit is one line: what it is, its bar close to both, the number at the right (${lines1})`);
+const ends = await page.locator('#usageBtn .uc-bar').evaluateAll((els) => [...new Set(els.map((x) => { const r = x.getBoundingClientRect(); return `${r.left.toFixed(1)}-${r.right.toFixed(1)}`; }))]);
+check(ends.length === 1, `every bar starts and ends at the same place, whatever its number (${ends})`);
 for (const engine of ['claude', 'codex', 'fake-a']) {
   await page.click('#usageBtn');
   await tab(LABELS[engine]).click();

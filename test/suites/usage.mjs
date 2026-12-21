@@ -21,7 +21,7 @@ await page.locator(`.folder[data-dir="${WORK}"] .sess`).first().click({ timeout:
 await page.locator('#feed').waitFor({ timeout: 5000 });
 
 // ---- the usage card: the server's latest level (the synthetic history's last sample), pushed, not polled ----
-await soon(() => page.locator('#usageBtn [data-engine=claude] [data-window=week]').textContent(), (t) => /7d50%/.test(t), 'the usage card shows the server\'s level');
+await soon(() => page.locator('#usageBtn [data-engine=claude] [data-window=week]').textContent(), (t) => /7d050%/.test(t), 'the usage card shows the server\'s level');
 // under each bar a triangle marks how far the reset window has run (the synthetic week resets in 4 days: 3/7 in)
 const tickAt = (id) => page.locator(`${id} .uc-tick`).evaluate((t) => parseFloat(t.style.left), null, { timeout: 1000 }).catch(() => NaN);
 const weekTick = await tickAt('#usageBtn [data-engine=claude] [data-window=week]'), fiveTick = await tickAt('#usageBtn [data-engine=claude] [data-window=five]');

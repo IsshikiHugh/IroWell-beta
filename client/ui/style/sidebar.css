@@ -270,16 +270,17 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
 .uc-group { display: flex; flex-direction: column; padding-top: 5px; border-top: 1px solid var(--line2); }
 .uc-engine { display: flex; align-items: baseline; justify-content: space-between; font-size: 12.5px; font-weight: 500; }
 /* (its figures and labels in the serif's italic, which the page loads; the mono has none of its own) */
-.uc-group .uc-meter, .uc-group .uc-pct { font: italic 400 12.5px/18.5px var(--serif); font-variant-numeric: lining-nums proportional-nums; }
-.uc-spent { font: 400 11px var(--mono); color: var(--faint); opacity: .5; } /* (the mono of Daily peek's sums) */
+.uc-group .uc-meter, .uc-group .uc-pct { font: italic 400 12.5px/18.5px var(--serif); font-variant-numeric: lining-nums tabular-nums; }
+.uc-spent { font: 400 11px var(--mono); } /* (the mono of Daily peek's sums) */
+.uc-spent, .uc-zero { color: var(--faint); opacity: .5; }
 .uc-spent span + span::before { content: "|"; margin: 0 6px; }
 /* a limit on one line: what it is, its bar, how far it is */
-.uc-group .uc-meter { display: grid; grid-template-columns: 7.5% 85% 7.5%; align-items: center; gap: 0; }
+.uc-group .uc-meter { display: grid; grid-template-columns: minmax(16px, max-content) 1fr minmax(34px, max-content); align-items: center; gap: 8px; } /* (the bar takes what the two texts leave) */
 .uc-engine + .uc-meter { margin-top: 2px; }
-.uc-track { position: relative; padding: 0 19px; } /* (as much on both sides: the bar sits in the card's middle) */
+.uc-track { position: relative; }
 .uc-track .uc-bar { display: block; }
-.uc-group .uc-time { position: absolute; left: 19px; right: 19px; top: 100%; margin-top: 1px; }
-.uc-group .uc-pct { justify-self: end; } /* (wider than its column: it reaches into the bar's margin) */
+.uc-group .uc-time { position: absolute; left: 0; right: 0; top: 100%; margin-top: 1px; }
+.uc-group .uc-pct { justify-self: end; }
 .uc-meter { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .uc-meter[hidden] { display: none; }
 .uc-top { display: flex; justify-content: space-between; }

@@ -35,7 +35,10 @@ export function createStatus(context) {
     }
     const track = h('span', 'uc-track');
     track.append(fillBar('uc-bar', 'uc-fill', Math.min(100, pct || 0)), time);
-    el.append(h('span', null, label), track, h('span', 'uc-pct', pct == null ? '—' : `${Math.round(pct)}%`));
+    // (always three digits, the zeros that fill it up pale: every number as wide, every bar as long)
+    const n = pct == null ? '' : String(Math.round(pct)), num = h('span', 'uc-pct', n ? null : '—');
+    if (n) num.append(h('span', 'uc-zero', '0'.repeat(Math.max(0, 3 - n.length))), `${n}%`);
+    el.append(h('span', null, label), track, num);
     el.title = [title, extra && `resets in ${extra}`].filter(Boolean).join('\n');
   }
   // A meter's line: what it measures, and at its right how far it is (`pct`, as text). (the usage page's sync
