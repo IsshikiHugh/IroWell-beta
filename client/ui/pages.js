@@ -87,7 +87,8 @@ export function createPages(context) {
     const priced = async () => {
       if (!fresh || Date.now() - costAt < 60 * 1000) return;
       costAt = Date.now();
-      const out = await context.post('usageCost', { engine, days: 35 }).catch(() => null);
+      const out = await context.post('usageCost', { engine, days: 35 }, { quiet: true }).catch(() => null);
+      if (!out?.data) costAt = 0; // (the connection was lost, say: asked again at the next level)
       if (out?.data && open()) { cost = out.data; noPrice = out.noPrice || []; costFresh = true; context.status.gotCost(engine, out); keepUsage(engine, { samples, forecast, cost, noPrice }); draw(); }
     };
     const redraw = () => { draw(); priced(); };
@@ -99,7 +100,7 @@ export function createPages(context) {
       if (fresh || !s) return;
       const f = s.length ? await context.call('usageForecast', { engine, cached: true }, { quiet: true }) : null;
       if (s.length && open() && !fresh) { samples = s; forecast = f; draw(); }
-      const c = fresh ? null : await context.post('usageCost', { engine, days: 35, cached: true }).catch(() => null);
+      const c = fresh ? null : await context.post('usageCost', { engine, days: 35, cached: true }, { quiet: true }).catch(() => null);
       if (!open() || !c?.data || costFresh || !(s.length || c.data.length)) return;
       if (!fresh) samples ||= s; // (a login with no limits to sample: what its work cost is on file all the same)
       cost = c.data;

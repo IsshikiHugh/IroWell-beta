@@ -27,19 +27,21 @@ export function createLink({ sessionOf, onStream, brandLogo, setConn }) {
     return tokenAsk;
   }
   // Every command is a request: { data } or { error }.
-  async function post(type, body = {}, retried = false) {
+  // `quiet`: a query the page makes by itself; out of reach of the server it fails at once, where what the user does waits a
+  // little for the connection (client/main.mjs).
+  async function post(type, body = {}, { quiet = false, retried = false } = {}) {
     const owner = sessionOf(body.sid);
     if (owner) body = { engine: owner.engine, nativeSessionId: nativeId(owner), ...body };
     let r;
     try {
       r = await fetch('/cmd', {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-token': TOKEN, ...(serverId && { 'x-target': serverId }) }, body: JSON.stringify({ type, ...body }),
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-token': TOKEN, ...(serverId && { 'x-target': serverId }), ...(quiet && { 'x-quiet': '1' }) }, body: JSON.stringify({ type, ...body }),
       });
     } catch {
       return { error: 'Lost contact with the local client (client.mjs). Is it still running?' };
     }
     // The client was restarted since this page loaded: take its new token, pick up its stream, send again.
-    if (r.status === 403 && !retried && await newToken() === true) { openStream(); return post(type, body, true); }
+    if (r.status === 403 && !retried && await newToken() === true) { openStream(); return post(type, body, { quiet, retried: true }); }
     if (!r.ok) return { error: r.status === 503 ? 'Not connected to the server right now.' : r.status === 413 ? 'Too large (images?)' : 'Command failed: ' + r.status };
     return r.json();
   }
@@ -47,7 +49,7 @@ export function createLink({ sessionOf, onStream, brandLogo, setConn }) {
   async function call(type, body = {}, { quiet = false, failed } = {}) { // (failed: gets the error, instead of telling it)
     if (quiet && !connected) return undefined; // background refreshes wait for the connection
     const on = serverId;
-    const out = await post(type, body);
+    const out = await post(type, body, { quiet });
     // The tab went to another server meanwhile: this answer is the old one's. (From none to the one the
     // client picked for the tab is no change: a request without a server went to that one.)
     if (on && serverId !== on) return undefined;

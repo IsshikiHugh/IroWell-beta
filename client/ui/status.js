@@ -197,7 +197,8 @@ export function createStatus(context) {
     if (!context.connected() || context.engines.missing(engine, 'usage.spend') || Date.now() - now.costAt < 60 * 1000) return;
     now.costAt = Date.now();
     const ask = async (cached) => {
-      const r = await context.post('usageCost', { engine, days: 35, ...(cached ? { cached } : {}) }).catch(() => null);
+      const r = await context.post('usageCost', { engine, days: 35, ...(cached ? { cached } : {}) }, { quiet: true }).catch(() => null);
+      if (!cached && !r?.data) now.costAt = 0; // (the connection was lost, say: asked again once it is back)
       if (r?.data && levels.get(engine) === now && !(cached && now.cost)) { gotCost(engine, r); if (engine === usageEngine) redrawUsagePage?.(); }
     };
     if (!now.cost) void ask(true);

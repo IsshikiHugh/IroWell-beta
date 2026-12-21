@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
-import { REPO, PORT, check, until, finish, seen, fireClient } from '../lib.mjs';
+import { REPO, PORT, check, until, finish, seen, fireClient, clientApi } from '../lib.mjs';
 import { updateRig, kick } from './_update.mjs';
 
 const r = await updateRig('upa');
@@ -81,6 +81,9 @@ try {
   await until(async () => (await page.locator('#updateProgress').count()) === 0, 15000, 'the update before has finished');
   const stuck = Number(pid());
   process.kill(stuck, 'SIGSTOP');
+  // (reloaded now, the page asks all it shows of a daemon that doesn't answer: more than the six connections a browser
+  // keeps to the client. Reconnect now, below, must not wait behind them.)
+  await page.reload();
   check(await until(async () => (await up.count()) === 0, 15000), 'a daemon that stops answering shows as not connected');
   const again = page.locator('#reconnectNow');
   check(await seen(again, 5000), 'while it reconnects, the page offers Reconnect now');
@@ -88,9 +91,16 @@ try {
   const hanging = attaches()[0];
   await again.click();
   check(await until(() => attaches().length === 1 && attaches()[0] !== hanging, 5000), `Reconnect now drops the attempt that hangs and makes another (attach ${hanging} -> ${attaches().join(' ')})`);
+  // What the page asks by itself is told at once that the server is away; what the user does waits for it to be back.
+  const api = await clientApi(PORT), ask = (more) => api.req('POST', '/cmd', { headers: { 'content-type': 'application/json', 'x-token': api.token, ...more }, body: JSON.stringify({ type: 'folders' }) });
+  let held = true;
+  const mine = ask({}).finally(() => { held = false; });
+  const told = await ask({ 'x-quiet': '1' });
+  check(/Not connected/.test(JSON.stringify(told)) && held, `a query of the page's own is told at once, a command of the user's waits (${JSON.stringify(told)}, ${held ? 'waits' : 'answered'})`);
   process.kill(stuck, 'SIGCONT');
   check(await seen(up, 15000), 'once it answers again, the page is connected again');
   check(await again.count() === 0, 'connected, there is no Reconnect now');
+  await mine;
   check(r.errors.length === 0, 'no page errors' + (r.errors.length ? ': ' + r.errors.join(' | ') : ''));
 } finally {
   await r.close();

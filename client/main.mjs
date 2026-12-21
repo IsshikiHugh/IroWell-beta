@@ -286,6 +286,9 @@ function handle(req, res) {
       if (c?.up && cmd?.type === 'usageCost') { const data = await usage.costFor(c, cmd).catch(() => null); if (data || cmd.cached) return json({ data, ...(data ? { noPrice: usage.noPriceFor(cmd.engine) } : {}) }); }
       // And so is the plan usage: one history, one estimate and one level per account, whichever machine the page is on.
       if (c?.up && ['usageHistory', 'usageForecast', 'limits'].includes(cmd?.type)) { const data = await usage.usageFor(c, cmd).catch(() => undefined); if (data !== undefined) return json({ data }); }
+      // A query the page makes by itself (x-quiet) is told at once: held, a handful of them took every connection the browser
+      // keeps to this client (six), and Reconnect now waited behind them. The page asks again once it is connected.
+      if (c && !c.up && req.headers['x-quiet']) return json({ error: 'Not connected to the server right now.' });
       // Reconnecting (e.g. the daemon was just updated): wait a little rather than fail the command.
       for (let i = 0; i < 50 && c && !c.gone && !c.stopped && (!c.pipe || !c.up); i++) await new Promise((r) => setTimeout(r, 200));
       if (!c?.pipe || !c.up) return res.writeHead(503).end('not connected');

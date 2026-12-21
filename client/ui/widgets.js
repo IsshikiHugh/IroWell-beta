@@ -96,7 +96,7 @@ function apiFor(p, post, leaveModal, connected) {
     // could only answer 503, which the browser logs as an error)
     machine: async ({ procs = false } = {}) => {
       if (!connected()) throw new Error('Not connected to the server right now.');
-      const r = await post('machine', { procs });
+      const r = await post('machine', { procs }, { quiet: true });
       if (r.error != null) throw new Error(r.error);
       return r.data;
     },

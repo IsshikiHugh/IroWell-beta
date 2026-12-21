@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountKey } from '../../server/usage.mjs';
-import { PORT, REPO, addFolder, check, codexFixture, command, daemonAsk, endSuite, eventStream, newDraft, outDir, startSuite, until, wait, routeCmd, reloadPage } from '../lib.mjs';
+import { PORT, REPO, addFolder, check, codexFixture, command, daemonAsk, endSuite, eventStream, newDraft, outDir, startSuite, until, wait, routeCmd, reloadPage, fireClient } from '../lib.mjs';
 import { usageHistory, costTranscripts, soon, openSettings, FAKE_CLAUDE_ACCOUNT } from './_qb.mjs';
 
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'usage-eng-'));
@@ -164,6 +164,24 @@ for (const engine of ['claude', 'codex', 'fake-a']) {
     [[...document.querySelectorAll('.week-sum')][[...document.querySelectorAll('.week-day')].findIndex((x) => x.classList.contains('today'))], document.querySelector('.week-tot-sum')].map((x) => x?.children[1].textContent).join(' ')], engine);
   await soon(both, ([card, peek]) => /\$/.test(card) && card === peek, `${LABELS[engine]}: what today and this week cost, as under Daily peek`);
   await page.click('#usageBack');
+}
+
+// The costs asked for as the connection went are asked for again once it is back (they are asked at most once a minute). The
+// usage page is closed: open, it asks by itself.
+{
+  const asked = new Set();
+  const lost = await routeCmd(page, 'usageCost', (route, c) => { if (!c.cached) asked.add(c.engine); return route.fulfill({ json: c.cached ? { data: null } : { error: 'connection lost' } }); });
+  await page.reload();
+  await page.locator('#usageBack').click();
+  await until(() => asked.has('claude'), 10000, 'the card asks what the work cost');
+  const spent = page.locator('#usageBtn [data-engine=claude] .uc-spent');
+  await page.locator('#usageBtn [data-engine=claude] .uc-meter').first().waitFor({ timeout: 10000 });
+  check(await spent.count() === 0, 'no answer: the card shows no costs');
+  await lost();
+  client.kill('SIGUSR2'); // (the client drops its connection to the daemon)
+  await page.locator('#conn .dot.down').waitFor({ timeout: 10000 });
+  await until(async () => { await fireClient(PORT, 'reconnect').catch(() => 0); return await page.locator('#conn .dot.up').count() > 0; }, 15000, 'connected again');
+  await soon(() => spent.allInnerTexts().then((x) => x.join()), (x) => /\$/.test(x), 'connected again, the card has them', 10000);
 }
 
 // ---- an engine switched off in Settings is seen only there ----
