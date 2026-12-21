@@ -268,7 +268,14 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
 .uc-list:empty { display: none; }
 .uc-group { display: flex; flex-direction: column; gap: 6px; }
 .uc-group + .uc-group { padding-top: 8px; border-top: 1px solid var(--line2); }
-.uc-engine { font-size: 11px; font-weight: 500; }
+.uc-engine { display: flex; justify-content: space-between; font-size: 11px; font-weight: 500; }
+.uc-spent { display: flex; gap: 10px; font-family: var(--mono); font-weight: 400; }
+/* a limit on one line: what it is, its bar, how far it is */
+.uc-group .uc-meter { display: grid; grid-template-columns: 20% 60% 20%; align-items: center; gap: 0; }
+.uc-track { position: relative; padding: 0 6px; }
+.uc-track .uc-bar { display: block; }
+.uc-group .uc-time { position: absolute; left: 6px; right: 6px; top: 100%; margin-top: 1px; }
+.uc-group .uc-pct { text-align: right; }
 .uc-meter { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .uc-meter[hidden] { display: none; }
 .uc-top { display: flex; justify-content: space-between; }

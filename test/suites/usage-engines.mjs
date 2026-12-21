@@ -52,7 +52,7 @@ const frame = () => page.evaluate(() => {
     out.push(`${el.closest('section')?.className}: ${el.textContent || el.getAttribute('aria-label')}`);
   }
   const at = (el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(); };
-  return { parts: out, boxes: [...document.querySelectorAll('#usageView .stat, #usageView .chart-sec, #usageView .week-sec')].map(at), card: [...document.querySelectorAll('#usageBtn .uc-meter')].filter(seen).map((el) => el.querySelector('.uc-top span').textContent) };
+  return { parts: out, boxes: [...document.querySelectorAll('#usageView .stat, #usageView .chart-sec, #usageView .week-sec')].map(at), card: [...document.querySelectorAll('#usageBtn .uc-meter')].filter(seen).map((el) => el.firstChild.textContent) };
 });
 if (await page.locator('#usageView').isHidden()) await page.click('#usageBtn');
 check((await page.locator('#usageProvider button').allInnerTexts()).join() === Object.values(LABELS).join(), `a tab for every engine of the server (${await page.locator('#usageProvider button').allInnerTexts()})`);
@@ -128,8 +128,24 @@ for (const [name, limits] of [['Claude', true], ['Codex', true], ['Codex', false
 // ---- Usage Glance: every engine with limits, one under another, in the engines' order ----
 await tab('Codex').click();
 await page.evaluate(() => { document.getElementById('usageBack').click(); });
-const glance = () => page.locator('#usageBtn .uc-group').evaluateAll((els) => els.map((g) => `${g.querySelector('.uc-engine').textContent} ${[...g.querySelectorAll('.uc-pct')].map((x) => x.textContent).join(' ')}`).join(' | '));
+const glance = () => page.locator('#usageBtn .uc-group').evaluateAll((els) => els.map((g) => `${g.querySelector('.uc-engine').firstChild.textContent} ${[...g.querySelectorAll('.uc-meter')].map((m) => m.lastChild).map((x) => x.textContent).join(' ')}`).join(' | '));
 await soon(glance, (t) => t.startsWith(`Claude ${last.five.pct}% ${last.week.pct}% | Codex ${codexFive}% ${last.week.pct + 1}%`) && !t.includes('Fake B'), 'the card stacks every engine\'s limits (Fake B, with none, is left out)');
+
+// One line a limit, and beside the engine's name what Daily peek has under today and under the week.
+const lines1 = await page.locator('#usageBtn [data-engine=codex] .uc-meter').evaluateAll((els) => els.map((m) => {
+  const r = m.getBoundingClientRect(), [a, b, c] = [...m.children].map((x) => x.getBoundingClientRect());
+  return [m.firstChild.textContent, Math.round((b.width / r.width) * 100), Math.abs(a.top + a.height / 2 - (b.top + b.height / 2)) < 2, m.firstChild.scrollWidth <= m.firstChild.clientWidth + 1, Math.round(c.right) === Math.round(r.right), m.querySelector('.uc-bar').getBoundingClientRect().height, m.querySelector('.uc-fill').getBoundingClientRect().height].join();
+}));
+await page.locator('#usageBtn').screenshot({ path: path.join(work, 'card.png') });
+check(lines1.join(' ') === '5h,60,true,true,true,4,4 Weekly,60,true,true,true,4,4', `each limit is one line: what it is, its bar in the middle 60%, the number at the right (${lines1})`);
+for (const engine of ['claude', 'codex', 'fake-a']) {
+  await page.click('#usageBtn');
+  await tab(LABELS[engine]).click();
+  const both = () => page.evaluate((e) => [[...document.querySelectorAll(`#usageBtn [data-engine="${e}"] .uc-spent span`)].map((x) => x.textContent).join(' '),
+    [[...document.querySelectorAll('.week-sum')][[...document.querySelectorAll('.week-day')].findIndex((x) => x.classList.contains('today'))], document.querySelector('.week-tot-sum')].map((x) => x?.children[1].textContent).join(' ')], engine);
+  await soon(both, ([card, peek]) => /\$/.test(card) && card === peek, `${LABELS[engine]}: what today and this week cost, as under Daily peek`);
+  await page.click('#usageBack');
+}
 
 // ---- an engine switched off in Settings is seen only there ----
 const tabsNow = () => page.locator('#usageProvider button').allInnerTexts().then((t) => t.join());
@@ -169,6 +185,18 @@ for (const [engine, name] of Object.entries(LABELS)) {
 const shape = ({ heads, stats, cols }) => JSON.stringify({ heads, stats, cols });
 check(new Set(Object.values(dialogs).map(shape)).size === 1, `/usage opens the same dialog in every engine's conversation (${Object.values(dialogs).map((d) => JSON.stringify(d)).join(' | ')})`);
 check(['claude', 'codex', 'fake-a'].every((e) => dialogs[e].limits[0] === '5-hour window' && dialogs[e].limits[1] === 'Weekly limit'), 'with the limits named alike');
+
+// ---- Codex's limits are what its answers bring, not what its login on the host has ----
+{
+  await ask('send', { sid: sids.codex, text: 'Through a gateway' });
+  const codexCard = () => page.locator('#usageBtn [data-engine=codex]').evaluate((g) => [g.querySelectorAll('.uc-meter').length, g.querySelectorAll('.uc-spent span').length].join());
+  await soon(codexCard, (t) => t === '0,2', 'an answer that brings no limits: Codex keeps its name and costs on the card, with no bars', 10000);
+  await page.locator('#usageBtn').screenshot({ path: path.join(work, 'card-no-limits.png') });
+  await page.click('#usageBtn');
+  await tab('Codex').click();
+  await soon(() => page.locator('.usage-page .chart-note').allInnerTexts(), (n) => n.filter((x) => /No plan limits reported/.test(x)).length === 2, 'and its limit charts say there are none');
+  await page.screenshot({ path: path.join(work, 'usage-no-limits.png') });
+}
 
 // ---- samples are taken, kept and merged the same way, each engine's and account's apart ----
 {

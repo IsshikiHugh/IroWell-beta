@@ -71,8 +71,10 @@ export function createPages(context) {
     // Nothing to draw yet: the logo turns until there is. What comes mid-turn is drawn as the turn ends (the
     // latest by then): the logo never stops half way.
     let wait = samples ? null : startUsageWait(), ending = false;
+    const sharedCost = () => { const c = context.status.levelOf(engine).cost; return c ? { cost: c.rows, noPrice: c.noPrice } : {}; };
     const lacks = () => ({ limits: context.engines.missing(engine, 'usage.limits'), spend: context.engines.missing(engine, 'usage.spend') });
-    const paint = () => $('usageBody').replaceChildren(usagePage(samples, { forecast, live: context.status.levelOf(engine).limits, cost, noPrice, lacks: lacks(), interval: context.appSettings?.usageInterval || 30, pos: usagePos }));
+    // (the cost: the card's when it has it, so the two never differ)
+    const paint = () => $('usageBody').replaceChildren(usagePage(samples, { forecast, live: context.status.levelOf(engine).limits, cost, noPrice, ...sharedCost(), lacks: lacks(), interval: context.appSettings?.usageInterval || 30, pos: usagePos }));
     const draw = () => {
       if (!samples) return;
       if (!wait) return paint();
@@ -86,7 +88,7 @@ export function createPages(context) {
       if (!fresh || Date.now() - costAt < 60 * 1000) return;
       costAt = Date.now();
       const out = await context.post('usageCost', { engine, days: 35 }).catch(() => null);
-      if (out?.data && open()) { cost = out.data; noPrice = out.noPrice || []; costFresh = true; keepUsage(engine, { samples, forecast, cost, noPrice }); draw(); }
+      if (out?.data && open()) { cost = out.data; noPrice = out.noPrice || []; costFresh = true; context.status.gotCost(engine, out); keepUsage(engine, { samples, forecast, cost, noPrice }); draw(); }
     };
     const redraw = () => { draw(); priced(); };
     context.status.redrawUsagePage = redraw;

@@ -269,6 +269,12 @@ const clockMin = (t) => { const d = new Date(t); return ((d.getHours() - DAY_FRO
 const rowTime = (min) => { const m = DAY_FROM * 60 + min; return `${two(Math.floor(m / 60) % 24)}:${two(m % 60)}`; };
 const money = (v) => (v > 0 && v < 0.005 ? '<$0.01' : v >= 100 ? `$${Math.round(v)}` : v >= 10 ? `$${v.toFixed(1)}` : `$${v.toFixed(2)}`);
 const dollars = (v) => (v >= 10 ? `$${Math.round(v)}` : v >= 1 ? `$${v.toFixed(1)}` : money(v)); // (under the strips)
+// What the work of `t`'s day and week cost, as Daily peek has them under its strips (the card's, status.js).
+export function spentNow(cost, t = Date.now()) {
+  const wk = weekOf(weekStart(t)), today = wk.dayOf(t), sum = { day: 0, week: 0 };
+  for (const [at, usd] of cost) { const d = wk.dayOf(at); if (d >= 0) sum.week += usd; if (d === today) sum.day += usd; }
+  return { day: sum.day ? dollars(sum.day) : '—', week: sum.week ? dollars(sum.week) : '—' };
+}
 const hrs = (n) => `${+n.toFixed(1)}h`;
 // A day's sums under the strips (or the week's): the points the limit rose, what it cost, the hours anything was spent.
 function sumRow(cls, pts, spent, hours) {
@@ -582,6 +588,7 @@ export function usagePage(samples, { forecast, live, cost = null, noPrice = [], 
   const now = Date.now();
   const every = interval * 60 * 1000;
   const root = h('div', 'usage-page');
+  if (live && !live.five && !live.week) { samples = []; forecast = null; } // (the engine says it has no limits: none are shown)
   const sampled = [...samples].reverse().find((x) => x.five || x.week);
   const latest = live && (live.five || live.week) && (!sampled || live.t > sampled.t) ? live : sampled;
   // The server's estimate for the rest of the cycle, when it has one for this window.

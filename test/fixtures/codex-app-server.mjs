@@ -36,17 +36,21 @@ function change(threadId, item, how) {
   if (how) step(t, turn, item, how);
 }
 const later = (id, fn, ms = 80) => timers.set(id, setTimeout(fn, ms));
+// The plan's limits, as an answer brings them (IRO_TEST_CODEX_LIMITS); none to a message that says "Through a gateway".
+const limits = (turn) => (/Through a gateway/.test(textOf(turn)) ? { primary: null, secondary: null } : { primary: null, secondary: null, ...JSON.parse(process.env.IRO_TEST_CODEX_LIMITS || '{"primary":{"usedPercent":25,"windowDurationMins":300,"resetsAt":2000000000}}') });
+const kept = (w) => w && { used_percent: w.usedPercent, window_minutes: w.windowDurationMins, resets_at: w.resetsAt };
 function usage(t, turn) {
   const last = { totalTokens: 42000, inputTokens: 40000, cachedInputTokens: 30000, outputTokens: 2000, reasoningOutputTokens: 500 };
   t.total = Object.fromEntries(Object.entries(last).map(([k, n]) => [k, n + (t.total?.[k] || 0)]));
   notify('thread/tokenUsage/updated', { threadId: t.id, turnId: turn.id, tokenUsage: { last, total: t.total, modelContextWindow: 200000 } });
+  notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', ...limits(turn) } });
   // (and in the log Codex keeps of every conversation but an ephemeral one, which it keeps nowhere)
   if (t.ephemeral) return;
   const file = path.join(process.env.CODEX_HOME || dir, 'sessions', `rollout-${t.id}.jsonl`), old = fs.existsSync(file), line = (type, payload) => JSON.stringify({ timestamp: new Date().toISOString(), type, payload }) + '\n';
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const row = (u) => ({ input_tokens: u.inputTokens, cached_input_tokens: u.cachedInputTokens, output_tokens: u.outputTokens, total_tokens: u.totalTokens });
   fs.appendFileSync(file, (old ? '' : line('session_meta', { id: t.id, model_provider: 'openai' })) + line('turn_context', { model: turn.model || 'fixture-model' })
-    + line('event_msg', { type: 'token_count', info: { last_token_usage: row(last), total_token_usage: row(t.total) } }));
+    + line('event_msg', { type: 'token_count', info: { last_token_usage: row(last), total_token_usage: row(t.total) }, rate_limits: { limit_id: 'codex', primary: kept(limits(turn).primary), secondary: kept(limits(turn).secondary) } }));
 }
 function over(threadId, status = 'completed', error) {
   const t = read(threadId), turn = t.turns.at(-1);
@@ -241,10 +245,8 @@ const ANSWERS = {
   'account/login/cancel': () => ({}),
   'account/logout'() { signIn(null); return {}; },
   'account/read'() { const mode = provider(); return { account: mode === 'env' ? null : mode === 'key' ? { type: 'apiKey' } : account(), requiresOpenaiAuth: mode !== 'env' }; },
-  'account/rateLimits/read'() {
-    if (provider() === 'key' || account()?.type !== 'chatgpt') throw Error('chatgpt authentication required to read rate limits');
-    return { rateLimitsByLimitId: { codex: process.env.IRO_TEST_CODEX_LIMITS ? JSON.parse(process.env.IRO_TEST_CODEX_LIMITS) : { primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 2000000000 } } } };
-  },
+  // (the ChatGPT login's, whoever the work runs on: IroWell never shows these)
+  'account/rateLimits/read': () => ({ rateLimitsByLimitId: { codex: { primary: { usedPercent: 99, windowDurationMins: 300, resetsAt: 2000000000 } } } }),
   'thread/start': (p) => opened(p),
   'thread/fork': (p) => opened(p, read(p.threadId)),
   'thread/read': (p) => ({ thread: read(p.threadId) }),

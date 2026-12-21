@@ -196,6 +196,8 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
   const saveUsage = () => { try { fs.mkdirSync(LOCAL_DIR, { recursive: true }); writeAtomic(USAGE_STORE, JSON.stringify(usageAll)); } catch {} };
   const accounts = new Map(); // connection id -> { engine: the account its daemon is logged in to (once it has said) }
   const accountIn = (id, engine) => accounts.get(id)?.[engine] || '';
+  const saysNone = (l) => !!l && !l.five && !l.week; // (the daemon's engine said it has no limits)
+  const without = new Set(); // `${connection id} ${engine}`: there it has none, whatever other machines of the account read
   const knowAccount = (id, engine, account) => accounts.set(id, { ...accounts.get(id), [engine]: account });
   const forgetAccounts = (id) => accounts.delete(id);
   const usageOf = (engine, account) => (usageAll[`${engine}:${account}`] ||= { samples: {}, live: null });
@@ -209,13 +211,15 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
     if (a.live && (l.t <= a.live.t || olderReading(five, a.live.five) || olderReading(week, a.live.week))) return;
     a.live = { t: l.t, five, week };
     saveUsage();
-    for (const o of conns.all()) if (accountIn(o.id, engine) === account) broadcast(o, { type: 'partial', op: 'limits', engine, limits: a.live });
+    for (const o of conns.all()) if (accountIn(o.id, engine) === account && !without.has(`${o.id} ${engine}`)) broadcast(o, { type: 'partial', op: 'limits', engine, limits: a.live });
   }
   // A daemon's level goes to the pages by way of the account's (see gotLevel): its own may be the older one. Each
   // engine's says whose it is each time; the pages are told of every engine's alike.
   function limitsOf(c, m) {
-    const same = m.account && accountIn(c.id, m.engine) === m.account;
+    const key = `${c.id} ${m.engine}`, none = saysNone(m.limits), same = m.account && accountIn(c.id, m.engine) === m.account && !without.has(key);
     knowAccount(c.id, m.engine, m.account);
+    if (none) { without.add(key); broadcast(c, { type: 'partial', op: 'limits', engine: m.engine, limits: m.limits, other: true }); return; }
+    without.delete(key);
     gotLevel(m.engine, m.account, m.limits);
     // (`other`: of another account than the one shown, so it takes its place, older or not)
     if (!same) broadcast(c, { type: 'partial', op: 'limits', engine: m.engine, limits: m.account ? usageOf(m.engine, m.account).live : m.limits, other: true });
@@ -260,7 +264,7 @@ export function createUsage({ dir: LOCAL_DIR, sock: LOCAL_SOCK, conns }) {
     if (cmd.cached && cmd.type !== 'limits') return mine() ? historyOf(usageOf(engine, mine()), cmd) : undefined;
     if (cmd.type === 'limits' && mine()) { // the daemon is still asked: that is what makes it look the level up
       const r = await request(c, cmd), account = mine();
-      if (!account) return r.data ?? null;
+      if (!account || saysNone(r.data)) return r.data ?? null;
       if (r.error == null) gotLevel(engine, account, r.data);
       return usageOf(engine, account).live ?? r.data ?? null;
     }

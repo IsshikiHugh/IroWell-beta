@@ -650,6 +650,7 @@ const status = createStatus({
   get activity() { return activity; },
   get engines() { return engines; },
   get call() { return call; },
+  get post() { return post; },
   get connected() { return connected; },
   loadOverview,
   renderControls

@@ -26,7 +26,7 @@ Codex shares Claude’s model/effort panel, dropdowns, tool cards and diff rende
 
 An existing native Codex login is recognized automatically. **Runtime & account** shows the runtime and who is signed in, and signs in and out; it opens with `/login` in a Codex conversation, or from Settings → Codex. The subscription windows are in the usage card, `/usage` and the Usage page, as Claude's are. Checking them never sends a model request.
 
-The Usage page’s **Codex** tab is the same page as Claude’s: limits sampled on the clock (while the Codex runtime is up on that host), their history and estimate, and tokens and cost by half hour, read off Codex’s own session records. With a provider that reports no limits, the limit charts say so and the rest works.
+The Usage page’s **Codex** tab is the same page as Claude’s: limits sampled on the clock (while the Codex runtime is up on that host), their history and estimate, and tokens and cost by half hour, read off Codex’s own session records. The limits are those Codex’s answers bring, whatever the provider: when they bring none, no limits are shown and the rest works.
 
 Custom providers configured through native Codex settings (including cc-switch) are supported. The account panel names the model provider separately from any native Codex login. Provider credentials stay in Codex configuration or the execution host’s environment. Third-party balance and usage are checked with that provider, not through ChatGPT subscription limits.
 

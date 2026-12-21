@@ -34,7 +34,7 @@ check(Math.abs(weekTick - 300 / 7) < 0.5 && ((fiveTick >= 0 && fiveTick <= 100) 
 // (found and measured in one look: the card is drawn anew now and then, and a row found a moment before is
 // no longer on the page, all zeros)
 const cardBoxes = () => page.evaluate(() => {
-  const els = [...document.querySelectorAll('#usageBtn, #usageBtn .uc-top, #usageBtn .uc-bar, #usageBtn .uc-tick')];
+  const els = [...document.querySelectorAll('#usageBtn, #usageBtn .uc-pct, #usageBtn .uc-spent, #usageBtn .uc-bar, #usageBtn .uc-tick')];
   return els.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(','); }).join(' ')
     + ' ' + getComputedStyle(els[0]).borderWidth + ' ' + getComputedStyle(els[0]).boxShadow.replace(/.*inset[^,]*,\s*/, '');
 });

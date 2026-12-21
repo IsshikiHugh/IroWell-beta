@@ -47,15 +47,19 @@ export function usageStore({ file, write, off = () => false, idle = false, told,
   let last = read().at(-1) || {}; // the newest sample on file
   let level = last.t ? { t: last.t, five: last.five, week: last.week } : null;
   const store = {
-    // The level on screen: the newest reading there is. Every change is told; nothing on the page polls.
+    // The level on screen: the newest reading there is; with neither limit when the engine said it has none (null: not
+    // known). Every change is told; nothing on the page polls.
     level: () => level,
     setLevel(l) {
-      if (!l || (!l.five && !l.week) || (level && (l.t <= level.t || isOlder(l, level)))) return;
+      if (!l || (!l.five && !l.week && level && !level.five && !level.week) || (level && (l.t <= level.t || isOlder(l, level)))) return;
       level = { t: l.t, five: l.five, week: l.week };
       told(level);
     },
     lastAt: () => last.t || 0,
     record(l) {
+      // (a reading may be from before its window's reset, of an engine not used since: no reading of the time it is kept for)
+      const now = (w) => (w?.resets && Date.parse(w.resets) <= l.t ? null : w);
+      if (l) l = { t: l.t, five: now(l.five), week: now(l.week) };
       if (idle || !l || (!l.five && !l.week) || l.t <= (last.t || 0) || isOlder(l, last)) return;
       last = { t: l.t, five: l.five, week: l.week };
       try { fs.appendFileSync(file, JSON.stringify(last) + '\n'); } catch {}

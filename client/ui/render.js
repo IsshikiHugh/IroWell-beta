@@ -397,13 +397,14 @@ export const timeUntil = (iso, now = Date.now()) => {
 // A limit's window as it is at `now` ({ pct, resets }): one whose reset has passed is empty ({ pct: 0 }) until a new reading.
 export const windowNow = (w, now = Date.now()) => (w?.resets && new Date(w.resets) <= now ? { pct: 0 } : w);
 // How long a limit's window is, in ms (`key`: 'five' or 'week', of a reading { five, week }): 5 hours and 7 days, unless
-// the reading says otherwise (`minutes`). And what it is called: `short` on the usage card, `limit` on the Usage page.
+// the reading says otherwise (`minutes`). And what it is called: `brief` on the usage card, `limit` on the Usage page.
 const USUAL = { five: 300, week: 7 * 24 * 60 };
 export const windowMs = (w, key) => (w?.minutes || USUAL[key]) * 60000;
 export function windowName(w, key) {
-  const m = w?.minutes || USUAL[key], n = m % 1440 ? (m % 60 ? `${m}-minute` : `${m / 60}-hour`) : `${m / 1440}-day`;
-  if (m === USUAL.week) return { short: 'Weekly', limit: 'Weekly limit' };
-  return key === 'five' ? { short: `${n} window`, limit: `${n} window` } : { short: n, limit: `${n} limit` };
+  const m = w?.minutes || USUAL[key];
+  if (m === USUAL.week) return { brief: 'Weekly', limit: 'Weekly limit' };
+  const [n, unit] = m % 60 ? [m, 'minute'] : m % 1440 ? [m / 60, 'hour'] : [m / 1440, 'day'];
+  return { brief: n + unit[0], limit: `${n}-${unit} ${key === 'five' ? 'window' : 'limit'}` };
 }
 // Whether a reading ({ five, week }) is of a plan without the limit `key`: the other one is there, it is not.
 export const lacksLimit = (l, key) => !!l && !l[key] && !!l[key === 'five' ? 'week' : 'five'];

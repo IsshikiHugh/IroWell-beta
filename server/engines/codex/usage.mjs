@@ -1,6 +1,6 @@
 // What Codex's work costs, read off its own records (the rollouts under the Codex home).
 import { createReadStream } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream';
@@ -61,6 +61,32 @@ async function files(home) {
   await scan(path.join(home, 'sessions'));
   await scan(path.join(home, 'archived_sessions'));
   return out;
+}
+
+// The plan's limits as Codex's stream last said them, off the end of its newest rollouts (it keeps there what each answer
+// brought): by limit, as translate.mjs windowsOf reads them; {} when none says. An answer that brought none says so
+// (a provider that passes no limits on): then there are none to show.
+const TAIL = 512 << 10, NEWEST = 20;
+export async function saidLimits(home) {
+  const list = (await files(home)).filter(([f]) => f.endsWith('.jsonl')).sort(([, a], [, b]) => b.mtimeMs - a.mtimeMs).slice(0, NEWEST);
+  for (const [file, st] of list) {
+    const by = {};
+    let text = '', fh;
+    try {
+      fh = await open(file);
+      const buf = Buffer.alloc(Math.min(TAIL, st.size)), { bytesRead } = await fh.read(buf, 0, buf.length, st.size - buf.length);
+      text = buf.toString('utf8', 0, bytesRead);
+    } catch { continue; } finally { await fh?.close(); }
+    for (const line of text.split('\n')) {
+      if (!line.includes('"rate_limits"')) continue;
+      let r;
+      try { r = JSON.parse(line).payload?.rate_limits; } catch { continue; } // (cut at the tail's start, or still being written)
+      const win = (w) => w && { usedPercent: w.used_percent, windowDurationMins: w.window_minutes, resetsAt: w.resets_at };
+      if (r) by[r.limit_id || 'codex'] = { limitName: r.limit_name, primary: win(r.primary), secondary: win(r.secondary) };
+    }
+    if (Object.keys(by).length) return by;
+  }
+  return {};
 }
 
 // The contract's rows of a time, of every conversation on this machine or only of `ids`.

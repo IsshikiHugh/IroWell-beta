@@ -12,7 +12,7 @@ import { within } from '../util.mjs';
 import { CodexRpc, codexInstallation } from './rpc.mjs';
 import support from './support.mjs';
 import { INSIDE, accountOf, accessOf, bareCommand, configProfile, deltaOf, itemEvent, modelsOf, picture, profileId, profileSettings, readEvents, requestOf, SANDBOX, serverOf, startedBy, tokensOf, turnEnd, windowsOf } from './translate.mjs';
-import { codexRows, costOf } from './usage.mjs';
+import { codexRows, costOf, saidLimits } from './usage.mjs';
 import { PAGE, PRICES, pageName, parsePage } from './prices.mjs';
 import { priceLearner } from '../../prices-learn.mjs';
 
@@ -176,7 +176,8 @@ function create(host) {
         if (signing && (!p.loginId || p.loginId === signing.id)) Object.assign(signing, p.success ? { done: true } : { error: p.error || 'The sign-in failed' });
         return void account().then((a) => host.event(null, { type: 'account', account: a }), () => {});
       case 'account/updated': return void account().then((a) => host.event(null, { type: 'account', account: a }), () => {});
-      case 'account/rateLimits/updated': return host.event(null, { type: 'limits', windows: windowsOf(p) });
+      // (of Codex's own limit: another product's comes by itself too, and is in the records, see limits)
+      case 'account/rateLimits/updated': return (p.rateLimits.limitId || 'codex') === 'codex' ? host.event(null, { type: 'limits', windows: windowsOf(p) }) : undefined;
       case 'thread/started':
         if (p.thread.parentThreadId) { adopt(p.thread.id, p.thread.parentThreadId); spawnedBy(live.get(rootOf(p.thread.id)), p.thread.id, p.thread.parentThreadId); }
         return;
@@ -548,8 +549,9 @@ function create(host) {
     },
     async loginCancel({ id }) { const s = signing; if (s?.id !== id) return; signing = null; if (!s.method) await rpc.call('account/login/cancel', { loginId: id }); },
     async logout() { await rpc.call('account/logout'); },
-    // (asked whatever the provider: one of config.toml may still run on the host's ChatGPT login; without one Codex answers an error)
-    async limits() { return { windows: windowsOf(await rpc.call('account/rateLimits/read').catch(() => null)) }; },
+    // As its answers brought them, whatever the provider; never by account/rateLimits/read, which asks for the ChatGPT login
+    // on the host, whether or not the work runs on it.
+    async limits() { return { windows: windowsOf({ rateLimitsByLimitId: await saidLimits(codexHome) }) }; },
     async spend({ from, to = Date.now(), id }) {
       const rows = await rowsOf({ from, to, ids: id && [id, ...[...tree].filter(([, root]) => root === id).map(([child]) => child)] });
       void learned.poke();
