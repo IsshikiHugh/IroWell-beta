@@ -269,8 +269,9 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
 .uc-group { display: flex; flex-direction: column; padding-top: 5px; border-top: 1px solid var(--line2); }
 .uc-engine { display: flex; align-items: baseline; justify-content: space-between; font-size: 12.5px; font-weight: 500; }
 /* (its figures and labels in the serif's italic, which the page loads; the mono has none of its own) */
-.uc-spent, .uc-group .uc-meter, .uc-group .uc-pct { font: italic 400 12.5px/18.5px var(--serif); font-variant-numeric: lining-nums proportional-nums; }
-.uc-spent span + span::before { content: "|"; margin: 0 6px; font-style: normal; color: var(--faint); opacity: .5; }
+.uc-group .uc-meter, .uc-group .uc-pct { font: italic 400 12.5px/18.5px var(--serif); font-variant-numeric: lining-nums proportional-nums; }
+.uc-spent { font: 400 11px var(--mono); color: var(--faint); opacity: .5; } /* (the mono of Daily peek's sums) */
+.uc-spent span + span::before { content: "|"; margin: 0 6px; }
 /* a limit on one line: what it is, its bar, how far it is */
 .uc-group .uc-meter { display: grid; grid-template-columns: 20% 70% 10%; align-items: center; gap: 0; }
 .uc-engine + .uc-meter { margin-top: 2px; }
