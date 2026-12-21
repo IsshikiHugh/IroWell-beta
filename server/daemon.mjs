@@ -563,8 +563,8 @@ function call(cmd) {
 function dispatch(c, cmd) {
   if (cmd.sid && handover.transferring.has(cmd.sid)) { handover.transferring.get(cmd.sid).then(() => dispatch(c, cmd)); return; }
   // Auto Host: what a page may not send a hosted session (refused here, before it is forwarded anywhere), and the host's
-  // tool and its end, done by this daemon whichever runs the host's session.
-  const refused = autohost.guard(cmd), own = (cmd.type === 'sessionTool' && cmd.tool === 'auto_host') || cmd.type === 'autoHostStop';
+  // tool, its pause and its end, done by this daemon whichever runs the host's session.
+  const refused = autohost.guard(cmd), own = cmd.type === 'sessionTool' ? cmd.tool === 'auto_host' : ['autoHostStop', 'autoHostPause', 'autoHostResume'].includes(cmd.type);
   const r = !refused && !own && cmd.sid && handover.remote.get(cmd.sid);
   // (A branch is made here even from a session that still lives on the previous daemon: a session born
   // there would never reach us, its events being relayed only for sessions we adopted. It needs only the
@@ -574,7 +574,7 @@ function dispatch(c, cmd) {
   try {
     if (refused) throw new Error(refused);
     // A session being handed over answers "moved" once the new daemon knows it (which then runs the command).
-    out = own ? (cmd.type === 'autoHostStop' ? handlers.autoHostStop(c, cmd) : autohost.tool(cmd.sid, cmd.args)) : cmd.sid && handover.moving.has(cmd.sid) ? handover.moving.get(cmd.sid).then(() => {
+    out = own ? (cmd.type === 'sessionTool' ? autohost.tool(cmd.sid, cmd.args) : handlers[cmd.type](c, cmd)) : cmd.sid && handover.moving.has(cmd.sid) ? handover.moving.get(cmd.sid).then(() => {
       if (sessions.has(cmd.sid)) return handlers[cmd.type](c, cmd);
       throw new Error(handover.MOVED);
     }) : handlers[cmd.type](c, cmd);
@@ -658,7 +658,7 @@ taps.push(fwd.tap);
 Object.assign(handlers, fwd.handlers);
 Object.assign(slackHooks, { wants: fwd.wants, heard: fwd.heard, clicked: fwd.clicked, changed: fwd.changed });
 // ---- Auto Host (./autohost.mjs): a session that hosts another for the user ----
-autohost = createAutoHost({ DIR, log, core, sessions, events, call, partial, retiring: () => !!handover.retiring || exiting, link: slackLink, forwarded: (cid) => fwd.has(cid) });
+autohost = createAutoHost({ DIR, log, core, sessions, events, call, partial, retiring: () => !!handover.retiring || exiting, link: slackLink, notesOf: notesIn, forwarded: (cid) => fwd.has(cid) });
 rawTaps.push(autohost.tap);
 Object.assign(handlers, autohost.handlers);
 

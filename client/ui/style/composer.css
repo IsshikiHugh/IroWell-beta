@@ -169,7 +169,7 @@ select { font: inherit; font-size: 12px; color: inherit; background: var(--card)
 .pop-desc { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop-skill .pop-main { max-width: 55%; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
 .pop-note { padding: 7px 12px; color: var(--muted); font-size: 12px; }
-/* Auto Host (ui/autohost.js): one line in place of the input, in a session that hosts another (with × held to stop) or is hosted */
+/* Auto Host (ui/autohost.js): one line in place of the input, in a session that hosts another (with a button: pressed, it pauses or goes on; held, it stops) or is hosted */
 #composer.hosted .row, #composer.hosted #attach, #composer.hosted #popup { display: none; }
 #hostbar { max-width: 860px; display: flex; align-items: center; gap: 12px; padding: 6px 6px 6px 20px; border-radius: 24px; font-size: 13.5px;
            background: var(--card); border: 1px solid var(--line2); box-shadow: 0 6px 20px var(--shadow); }
@@ -179,3 +179,8 @@ select { font: inherit; font-size: 12px; color: inherit; background: var(--card)
 .hostbar-link { font-family: var(--mono); font-size: 13px; color: var(--accent-text); }
 .hostbar-stop { flex: none; width: 36px; height: 36px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 0; }
 .hostbar-stop[hidden] { display: none; }
+/* its sign: pause, or go on while paused; × once it is held past a click (hold.js grace), and while hosting ends */
+.hostbar-stop .hb-sign { position: absolute; opacity: 0; transition: opacity .12s; }
+.hostbar-stop[data-sign="pause"] .hb-pause, .hostbar-stop[data-sign="play"] .hb-play, .hostbar-stop[data-sign="stop"] .hb-stop { opacity: 1; }
+.hostbar-stop.holding .hb-sign { opacity: 0; transition-delay: var(--hold-grace, 0s); }
+.hostbar-stop.holding .hb-stop { opacity: 1; }

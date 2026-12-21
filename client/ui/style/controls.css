@@ -42,7 +42,7 @@ details[open] > summary::before, .steps.open .steps-head .chev::before, .trig.op
 .hold-ring-svg { position: absolute; inset: -4px; width: calc(100% + 8px); height: calc(100% + 8px); transform: rotate(-90deg); pointer-events: none; overflow: visible; }
 .hold-ring-svg circle { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; opacity: 0;
                         transition: stroke-dashoffset .2s ease-out, opacity .2s ease-out; }
-.hold-ring.holding .hold-ring-svg circle { stroke-dashoffset: 0; opacity: 1; transition: stroke-dashoffset var(--hold-ms, 1s) linear, opacity .1s; }
+.hold-ring.holding .hold-ring-svg circle { stroke-dashoffset: 0; opacity: 1; transition: stroke-dashoffset var(--hold-ms, 1s) linear var(--hold-grace, 0s), opacity .1s linear var(--hold-grace, 0s); }
 /* the ⏻ icon is tiny: a little more room for its fill, without moving anything */
 .conn-icon.hold { padding: 4px 5px; margin: -4px -2px; border-radius: 5px; }
 /* a confirmation is a small popover at the pointer (the right-click menu's card), it grows out of it */

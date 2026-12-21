@@ -47,7 +47,7 @@ async function daemonOnly() {
 
     // ---- the page may not write to either; who sent a message is the daemon's to say ----
     const toHost = await ask({ type: 'send', sid: L.sid, text: 'hello' }), toTarget = await ask({ type: 'send', sid: T.sid, text: 'hello' });
-    check(/hosts session .*hold × to stop/.test(toHost.error || '') && /hosts this session/.test(toTarget.error || ''), `a page's message to the host or the target is refused (${toHost.error} / ${toTarget.error})`);
+    check(/hosts session .*hold its pause button to stop/.test(toHost.error || '') && /hosts this session/.test(toTarget.error || ''), `a page's message to the host or the target is refused (${toHost.error} / ${toTarget.error})`);
     await ask({ type: 'send', sid: U.sid, text: 'Reply with just: as slack', via: 'slack' });
     await until(() => ends(U.sid).length >= 2, 10000, 'the other session answers');
     check(!of(U.sid).find((e) => e.kind === 'user_text' && e.text === 'Reply with just: as slack')?.via, 'a page can\'t say a message came from elsewhere');
@@ -147,6 +147,40 @@ async function daemonOnly() {
     const users = past.filter((x) => x.ev.type === 'item' && x.ev.kind === 'user');
     check(users.find((x) => x.ev.text === 'Reply with just: done 42')?.ev.via === 'autohost' && !users.find((x) => x.ev.text === 'Reply with just: target ready')?.ev.via,
       `read again, the host's messages are its own, the user's the user's (${users.map((x) => `${x.ev.text.slice(0, 20)}:${x.ev.via || '-'}`).join(', ')})`);
+
+    // ---- paused: the user writes to the target, the host acts on nothing; resumed, it is told what was said meanwhile ----
+    await until(() => of(L.sid).findLast((e) => e.kind === 'state')?.state === 'idle' && of(T.sid).findLast((e) => e.kind === 'state')?.state === 'idle', 10000, 'both wait');
+    await tool(L.sid, { action: 'send', text: 'Work for 60000' }); // (until fire('fakeWait') ends it)
+    await until(() => of(T.sid).findLast((e) => e.kind === 'state')?.state === 'running', 3000, 'the target works');
+    await tool(L.sid, { action: 'send', text: 'Reply with just: too late' });
+    await until(() => of(T.sid).findLast((e) => e.kind === 'queue')?.items.length === 1, 3000, 'the host\'s next message is queued');
+    r1 = reports(L.sid).length;
+    const paused = (await ask({ type: 'autoHostPause', sid: L.sid })).data;
+    check(paused?.pause && paused.hosts[0]?.phase === 'paused' && paused.hosts[0].pausedAt > 0 && paused.hosts[0].target.sid === T.sid, `paused, the target is still the host's (${JSON.stringify(paused)})`);
+    await until(() => !of(T.sid).findLast((e) => e.kind === 'queue')?.items.length, 3000, 'the host\'s queued message is taken back');
+    const early = await tool(L.sid, { action: 'send', text: 'Reply with just: not now' }), looked = await tool(L.sid, { action: 'status' });
+    check(/has paused hosting/.test(early.error || '') && /paused by the user/.test(looked.data?.text || ''), `the host may look, not act (${early.error} / ${looked.error || looked.data?.text.split('\n')[0]})`);
+    const stillHost = await ask({ type: 'send', sid: L.sid, text: 'hello' }), stillFwd = await ask({ type: 'forwardStart', sid: T.sid });
+    check(/hosts session/.test(stillHost.error || '') && /Auto Host/.test(stillFwd.error || ''), `the host still takes no messages, nor may the target be forwarded (${stillHost.error} / ${stillFwd.error})`);
+    await fire('fakeWait', dir);
+    const own = await ask({ type: 'send', sid: T.sid, text: 'Reply with just: my own words' });
+    await until(() => said(T.sid).includes('my own words'), 10000, 'the user writes to the target');
+    check(!own.error && !of(T.sid).find((e) => e.kind === 'user_text' && e.text === 'Reply with just: my own words')?.via, `as the user (${own.error || ''})`);
+    await ask({ type: 'send', sid: T.sid, text: 'Ask me' }); // (left for the host)
+    await until(() => of(T.sid).findLast((e) => e.kind === 'state')?.state === 'waiting', 10000, 'the target asks');
+    await idle();
+    check(reports(L.sid).length === r1, 'the host is told nothing meanwhile');
+    const resumed = (await ask({ type: 'autoHostResume', sid: L.sid })).data;
+    await until(() => reports(L.sid).length > r1, 10000, 'resumed, the host is told');
+    const sync = reports(L.sid)[r1].body;
+    check(resumed?.hosts[0]?.phase === 'hosting' && !resumed.hosts[0].pausedAt && /has resumed it/.test(sync) && /USER: Reply with just: my own words\n+ASSISTANT: my own words/.test(sync) && /taken back: “Reply with just: too late”/.test(sync) && !/HOST-READS/.test(sync),
+      `first what was said there meanwhile, that alone, and what was taken back (${sync.slice(0, 900)})`);
+    const askedAgain = () => reports(L.sid).slice(r1).map((n) => /asks a question \(request ([^)]+)\)/.exec(n.body)?.[1]).find(Boolean);
+    await until(askedAgain, 10000, 'then what the target asks');
+    check(!(await tool(L.sid, { action: 'answer', request: askedAgain(), answers: { colour: 'red' } })).error, 'which is the host\'s to answer again');
+    r1 = reports(L.sid).length;
+    await until(() => reports(L.sid).slice(r1).some((n) => /Its turn ended/.test(n.body)) && said(T.sid).includes('You chose red.'), 10000, 'and it is woken as before');
+    check(!said(T.sid).includes('too late'), 'what was taken back never went');
 
     // ---- stopped while the target works and the host waits: hosting ends at once; the target finishes its turn; the
     // host's queued message is taken back; then the handover ----
@@ -251,12 +285,33 @@ async function page() {
     await page.screenshot({ path: `${process.env.IRO_TEST_OUT}/autohost-target.png` });
     await page.locator('#hostbar .hostbar-link').click();
     await until(async () => (await page.locator(`.sess.active[data-sid="${L}"]`).count()) === 1, 5000, 'its link opens the host');
-    // × held for a second: hosting ends; a short press does nothing
-    const x = page.locator('#hostbar .hostbar-stop');
+    // its button: a press pauses (the target has its input back, still under the host) and resumes; let go before the ring is
+    // full it does nothing; held, hosting ends
+    const x = page.locator('#hostbar .hostbar-stop'), phase = async () => (await daemon({ type: 'autoHostState' })).data.hosts[0]?.phase;
+    check((await x.getAttribute('data-sign')) === 'pause', 'it shows a pause');
     await x.click();
-    await wait(300);
-    check((await daemon({ type: 'autoHostState' })).data.hosts.length === 1, 'a click on × does nothing');
+    await until(async () => /· paused for 0m$/.test(await page.locator('#hostbar .hostbar-text').textContent()) && (await x.getAttribute('data-sign')) === 'play', 5000, 'pressed, it pauses, and offers to go on');
+    check(await page.locator('#composer .row').isHidden(), 'the host still takes no messages');
+    await until(() => x.evaluate((el) => getComputedStyle(el.querySelector('.hb-play')).opacity === '1' && getComputedStyle(el.querySelector('.hb-pause')).opacity === '0'), 5000, 'its sign is a play');
+    await page.screenshot({ path: `${process.env.IRO_TEST_OUT}/autohost-paused.png` });
+    await page.locator(`.sess[data-sid="${T}"]`).click();
+    await until(async () => (await page.locator('#hostbar').isHidden()) && (await page.locator('#composer .row').isVisible()), 5000, 'the target has its input back');
+    check((await page.locator(`.sess[data-sid="${L}"] + .sess.child[data-sid="${T}"]`).count()) === 1, 'still under the host');
+    await page.locator('#input').fill('Reply with just: from me');
+    await page.locator('#send').click();
+    await until(async () => (await page.locator('#feed').textContent()).includes('from me'), 10000, 'the user writes to it');
+    await page.locator(`.sess[data-sid="${L}"]`).click();
+    await x.focus();
+    await page.keyboard.press('Enter');
+    await until(async () => (await phase()) === 'hosting' && (await x.getAttribute('data-sign')) === 'pause', 5000, 'pressed again (by Enter), it goes on');
     const box = await x.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await until(() => x.evaluate((el) => getComputedStyle(el.querySelector('.hb-stop')).opacity === '1' && getComputedStyle(el.querySelector('.hb-pause')).opacity === '0' && getComputedStyle(el.querySelector('.hold-ring-svg circle')).opacity === '1'), 5000, 'held, it turns into a ×, and the ring fills');
+    await page.screenshot({ path: `${process.env.IRO_TEST_OUT}/autohost-held.png` });
+    await page.mouse.up();
+    await wait(300); // (nothing follows such a press: no later thing to wait for)
+    check((await phase()) === 'hosting', 'let go before the ring is full, it does nothing');
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
     await until(async () => !(await daemon({ type: 'autoHostState' })).data.hosts.length, 10000, 'hosting ends'); // (let go once it has)
