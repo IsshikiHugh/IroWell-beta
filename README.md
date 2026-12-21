@@ -156,7 +156,7 @@ Right-click in the conversation for a menu of what is under the pointer: quote a
 
 ```sh
 cd test && npm install           # once: playwright-core (uses an installed Chromium, or $IRO_CHROMIUM)
-node test/run.mjs                # every suite in test/suites: no model calls (Claude is test/fakeclaude), ~6 min one at a time
+node test/run.mjs                # every suite in test/suites: no model calls (Claude is test/fakeclaude), two at a time; CI runs them all
 node test/run.mjs input render   # just those suites
 node test/run.mjs real           # test/real: real Claude turns (uses plan quota)
 node test/remote.mjs <ssh-host>  # a real round trip against a host
