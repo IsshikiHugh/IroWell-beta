@@ -274,12 +274,12 @@ body.fwd-open #feed .approval .btns, body.fwd-open #feed .approval .q { pointer-
 .uc-spent { font: 400 11px var(--mono); color: var(--faint); opacity: .5; } /* (the mono of Daily peek's sums) */
 .uc-spent span + span::before { content: "|"; margin: 0 6px; }
 /* a limit on one line: what it is, its bar, how far it is */
-.uc-group .uc-meter { display: grid; grid-template-columns: 20% 70% 10%; align-items: center; gap: 0; }
+.uc-group .uc-meter { display: grid; grid-template-columns: 7.5% 85% 7.5%; align-items: center; gap: 0; }
 .uc-engine + .uc-meter { margin-top: 2px; }
-.uc-track { position: relative; padding: 0 13px 0 6px; }
+.uc-track { position: relative; padding: 0 19px; } /* (as much on both sides: the bar sits in the card's middle) */
 .uc-track .uc-bar { display: block; }
-.uc-group .uc-time { position: absolute; left: 6px; right: 13px; top: 100%; margin-top: 1px; }
-.uc-group .uc-pct { justify-self: end; } /* (100% is wider than its column: it reaches into the bar's margin) */
+.uc-group .uc-time { position: absolute; left: 19px; right: 19px; top: 100%; margin-top: 1px; }
+.uc-group .uc-pct { justify-self: end; } /* (wider than its column: it reaches into the bar's margin) */
 .uc-meter { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .uc-meter[hidden] { display: none; }
 .uc-top { display: flex; justify-content: space-between; }

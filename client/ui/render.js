@@ -402,9 +402,8 @@ const USUAL = { five: 300, week: 7 * 24 * 60 };
 export const windowMs = (w, key) => (w?.minutes || USUAL[key]) * 60000;
 export function windowName(w, key) {
   const m = w?.minutes || USUAL[key];
-  if (m === USUAL.week) return { brief: 'Weekly', limit: 'Weekly limit' };
   const [n, unit] = m % 60 ? [m, 'minute'] : m % 1440 ? [m / 60, 'hour'] : [m / 1440, 'day'];
-  return { brief: n + unit[0], limit: `${n}-${unit} ${key === 'five' ? 'window' : 'limit'}` };
+  return { brief: n + unit[0], limit: m === USUAL.week ? 'Weekly limit' : `${n}-${unit} ${key === 'five' ? 'window' : 'limit'}` };
 }
 // Whether a reading ({ five, week }) is of a plan without the limit `key`: the other one is there, it is not.
 export const lacksLimit = (l, key) => !!l && !l[key] && !!l[key === 'five' ? 'week' : 'five'];

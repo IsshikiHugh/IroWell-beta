@@ -149,11 +149,11 @@ await soon(glance, (t) => t.startsWith(`Claude ${last.five.pct}% ${last.week.pct
 
 // One line a limit, and beside the engine's name what Daily peek has under today and under the week.
 const lines1 = await page.locator('#usageBtn [data-engine=codex] .uc-meter').evaluateAll((els) => els.map((m) => {
-  const r = m.getBoundingClientRect(), [a, b, c] = [...m.children].map((x) => x.getBoundingClientRect());
-  return [m.firstChild.textContent, Math.round((b.width / r.width) * 100), Math.abs(a.top + a.height / 2 - (b.top + b.height / 2)) < 2, m.firstChild.scrollWidth <= m.firstChild.clientWidth + 1, Math.round(c.right) === Math.round(r.right), m.querySelector('.uc-bar').getBoundingClientRect().height, m.querySelector('.uc-fill').getBoundingClientRect().height].join();
+  const r = m.getBoundingClientRect(), [a, b, c] = [...m.children].map((x) => x.getBoundingClientRect()), bar = m.querySelector('.uc-bar').getBoundingClientRect();
+  return [m.firstChild.textContent, Math.round((b.width / r.width) * 100), Math.abs(a.top + a.height / 2 - (b.top + b.height / 2)) < 2, m.firstChild.scrollWidth <= m.firstChild.clientWidth + 1, Math.round(c.right) === Math.round(r.right), Math.abs(bar.left + bar.right - r.left - r.right) < 1 && bar.right < c.left, bar.height, m.querySelector('.uc-fill').getBoundingClientRect().height].join();
 }));
 await page.locator('#usageBtn').screenshot({ path: path.join(work, 'card.png') });
-check(lines1.join(' ') === '5h,70,true,true,true,4,4 Weekly,70,true,true,true,4,4', `each limit is one line: what it is, its bar in the middle 70%, the number at the right (${lines1})`);
+check(lines1.join(' ') === '5h,85,true,true,true,true,4,4 7d,85,true,true,true,true,4,4', `each limit is one line: what it is, its bar in the card's middle and clear of the number, the number at the right (${lines1})`);
 for (const engine of ['claude', 'codex', 'fake-a']) {
   await page.click('#usageBtn');
   await tab(LABELS[engine]).click();
