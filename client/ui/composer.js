@@ -1,6 +1,6 @@
 // Message input, attachments, local history, and completion.
 import { imeKey } from './render.js';
-import { chipOf, refLabel, isQuote, IMAGE_ONLY, OBJ, mentionedSkills, composeMessage, requestTitle, fromParts, fromSent, mergeRefs, joinText, mergeSkills, imagesIn, numberAttachments } from "./message.js";
+import { chipOf, refLabel, isQuote, IMAGE_ONLY, OBJ, mentionedSkills, composeMessage, requestTitle, fromParts, fromSent, mergeRefs, joinText, mergeSkills, tooManyImages, numberAttachments } from "./message.js";
 import { richInput } from "./richinput.js";
 import { $, alive, nativeId, nonce } from "./shared.js";
 import { h, ago, fmtK } from "./render.js";
@@ -123,6 +123,8 @@ export function createComposer(context) {
     if (sending || (!text.trim() && !attachments.length) || !context.current || context.sessions[context.current]?.pending || context.forwarded(context.sessions[context.current])) return;
     const { text: composed, images, shown } = composeMessage(text, attachments);
     if ($('send').disabled && !localCommand(composed)) return void tell('Not connected to the server right now: what you typed stays here'); // (the input stays on while the connection is down)
+    const why = tooManyImages(attachments, context.maxImages); // (messages taken back into one input can add up to more)
+    if (why) return void tell(why);
     remember(composed.replaceAll(OBJ, ''));
     context.turns.sentAt = Date.now();
     const local = !images.length && localCommand(composed);
@@ -239,13 +241,15 @@ export function createComposer(context) {
   }
 
   const IMAGE_TYPES = /^image\/(png|jpeg|gif|webp)$/; // what Claude takes
-  const reading = new WeakMap(); // an input's attachments -> how many images are still being read into it
+  const reading = new WeakMap(); // an input's attachments -> the images still being read into it: { count, bytes }
   function addImageFile(file) {
     if (!IMAGE_TYPES.test(file.type)) return;
     if (file.size > 5 * 1024 * 1024) return tell(`${file.name || 'image'} is larger than 5 MB`);
-    const into = attachments, busy = reading.get(into) || 0; // the session it was added to, even if you move on meanwhile
-    if (imagesIn(into).length + busy >= 5) return tell('At most 5 images per message'); // (several dropped at once: the ones still read count too)
-    reading.set(into, busy + 1);
+    const into = attachments, busy = reading.get(into) || { count: 0, bytes: 0 }; // the session it was added to, even if you move on meanwhile
+    const more = { count: busy.count + 1, bytes: busy.bytes + file.size }; // (several dropped at once: the ones still read count too)
+    const why = tooManyImages(into, context.maxImages, more);
+    if (why) return tell(why);
+    reading.set(into, more);
     const reader = new FileReader();
     reader.onload = () => {
       const url = reader.result;
@@ -253,7 +257,7 @@ export function createComposer(context) {
       numberAttachments(into);
       if (into === attachments) { renderAttachments(); fitInput(); }
     };
-    reader.onloadend = () => reading.set(into, reading.get(into) - 1);
+    reader.onloadend = () => { const { count, bytes } = reading.get(into); reading.set(into, { count: count - 1, bytes: bytes - file.size }); };
     reader.readAsDataURL(file);
   }
   // Images pasted or dropped into the input: those Claude takes are attached; when none is, it says so.

@@ -22,8 +22,15 @@ export function numberAttachments(list) {
   for (const a of list) if (!a.n) a.n = 1 + Math.max(0, ...list.filter((b) => b.n && isQuote(b) === isQuote(a)).map((b) => b.n));
   return list;
 }
-// At most 5 images per message (what Claude takes); quotes don't count.
-export function capImages(list) { let k = 0; return list.filter((a) => isQuote(a) || ++k <= 5); }
+// Why a message can't go with these images, or null: `max` of them (the server's limit; quotes don't count), and so much
+// together (as base64 it has to fit in what the client takes: MAX_BODY, client/main.mjs). (`more`: images still being read,
+// { count, bytes })
+const MAX_BYTES = 34 << 20;
+export function tooManyImages(list, max, more = { count: 0, bytes: 0 }) {
+  const images = imagesIn(list);
+  if (images.length + more.count > max) return `At most ${max} images per message`;
+  return images.reduce((n, a) => n + a.data.length * 3 / 4, more.bytes) > MAX_BYTES ? 'The images of one message can be at most 34 MB together' : null;
+}
 // Two inputs' attachments as one list, the first's then the second's: the second's are numbered on from the
 // first's, and its text (`text`) names them by their new numbers.
 export function mergeRefs(first, second, text = '') {
@@ -35,7 +42,7 @@ export function mergeRefs(first, second, text = '') {
     numberAttachments(out);
     if (was) map.set(was, refLabel(b));
   }
-  return { list: capImages(out), text: text.replace(REF, (m, l) => (map.has(l) ? `<${map.get(l)}>` : m)) };
+  return { list: out, text: text.replace(REF, (m, l) => (map.has(l) ? `<${map.get(l)}>` : m)) };
 }
 export const excerpt = (t, n) => { t = t.replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
 // A chip for an attachment named in a text (the input's, a sent request's): `label` (p1, q1) and a quote or an image's src.

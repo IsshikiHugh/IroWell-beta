@@ -102,6 +102,10 @@ check(runsStill(jobB), 'an update keeps what a session left running');
 const saidB = await ask(B, 'What was the codeword?');
 check(saidB === 'PELICAN' && !closed(B) && claudeId(B) === cidB, `B kept its sid, its Claude session and its conversation (${saidB})`);
 
+// more images than the old daemon takes (it says how many in its hello): refused, not cut short there
+const many = await cmd({ type: 'send', sid: C, text: 'x', images: Array(21).fill({ media_type: 'image/png', data: 'AA==' }) });
+check(/At most 20 images .* until this session has moved/.test(many.error || ''), `a message with too many images for the old daemon is refused (${JSON.stringify(many)})`);
+
 // A: answered through the new daemon (relayed to the old one), then it moves too
 const answered = await cmd({ type: 'answer', sid: A, rid: qA.ev.id, answers: { [qA.ev.questions[0].id]: ['Blue'] } });
 check(answered.error == null, `the answer reaches the old daemon${answered.error ? ': ' + answered.error : ''}`);

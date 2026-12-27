@@ -122,6 +122,7 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
     const u = updates.view(c);
     return {
       type: 'transport', up: c.up, older: c.up && older(c), target: c.id, host: c.local ? 'local' : c.host, error: u.error || (c.up ? (older(c) ? 'It runs an older IroWell than this page can show: update it to see its sessions.' : '') : c.lastError), home: c.home, user: c.user,
+      maxImages: c.lastHello?.maxImages, // (per message; a daemon from before doesn't say)
       ready: u.ready, stale: u.stale, retry: u.retry,
       // Whether each engine with an account is signed in there ({ id: { label, signedIn, command? } }): the page's notice.
       signins: c.up ? c.signins || {} : {},

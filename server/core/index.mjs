@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { COLD_TOKENS, queuedSessionCommand, later } from '../shared.mjs';
+import { COLD_TOKENS, MAX_IMAGES, queuedSessionCommand, later } from '../shared.mjs';
 import { KEEP_DAYS, accountKey, slotsOf } from '../usage.mjs';
 import { OPS } from '../engines/contract.mjs';
 import { openEngine } from '../engines/registry.mjs';
@@ -310,7 +310,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
     const idle = s.answeredAt ? Date.now() - s.answeredAt : 0;
     return idle >= ms && (s.context?.used || 0) >= COLD_TOKENS ? { idle, tokens: s.context.used } : null;
   }
-  const message = (input) => ({ qid: input.messageId || randomUUID(), text: String(input.text || ''), images: (Array.isArray(input.images) ? input.images : []).filter((im) => IMAGE.test(im?.media_type) && typeof im.data === 'string').slice(0, 5),
+  const message = (input) => ({ qid: input.messageId || randomUUID(), text: String(input.text || ''), images: (Array.isArray(input.images) ? input.images : []).filter((im) => IMAGE.test(im?.media_type) && typeof im.data === 'string').slice(0, MAX_IMAGES),
     skills: input.skills || [], shown: shownOf(input.shown), ...(input.via ? { via: input.via } : {}) });
   async function send(s, input) {
     if (s.leaving) throw new Error('Wait for the session to finish closing');

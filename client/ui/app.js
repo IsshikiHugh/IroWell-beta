@@ -16,7 +16,7 @@ import { LogoMotion } from './logo-motion.js';
 import { createEngines } from './engines.js';
 import { keyOf, matches } from './keys.js';
 import { $, alive, nonce, nativeId, identity, isEv, covered, typingIn } from './shared.js';
-import { IMAGE_ONLY } from './message.js';
+import { IMAGE_ONLY, tooManyImages } from './message.js';
 import { toast, createModal } from './modal.js';
 import { createTheme } from './theme.js';
 import { createLink } from './link.js';
@@ -58,6 +58,7 @@ let replaying = false; // from a 'reset' until the client's copy of the log has 
 let lastSeq = 0, current = null, wantNonce = null, wantFrom = null, restoreSid = null, restoreId = null;
 const INPUT_PLACEHOLDER = document.getElementById('input').getAttribute('aria-placeholder');
 let wantDraft = null;         // the draft being turned into a real session by its first message
+let maxImages = 5;             // how many images a message to this server may have (5: one that doesn't say, server/shared.mjs MAX_IMAGES)
 let remoteHome = null;        // $HOME on the server, for ~/ paths
 const tilde = (p) => (remoteHome && (p === remoteHome || p.startsWith(remoteHome + '/')) ? '~' + p.slice(remoteHome.length) : p);
 // What is typed into each session's input (text and images) while another session is open; every
@@ -159,6 +160,7 @@ function onStream(d) {
   } else if (d.type === 'transport') {
     const was = connected(), up = d.up && !d.older; // (an older server: only its update is offered)
     if (d.target && d.target !== serverId()) setServer(d.target); // (the server picked last)
+    maxImages = d.maxImages || 5;
     if (d.home && d.home !== remoteHome) { remoteHome = d.home; renderList(); }
     // Your initial on your messages (the first letter of the host's user name; "Y" for "you" without one).
     const initial = [...(d.user || '').trim()][0]?.toUpperCase() || 'Y';
@@ -475,6 +477,8 @@ const { forwarded, loadForward, gotForward, canForward, renderForward, toggleFor
 async function sendNow() {
   const s = sessions[current];
   const text = composer.input.value;
+  const why = tooManyImages(composer.attachments, maxImages);
+  if (why) return void tell(why);
   const images = composer.attachments.map(({ media_type, data }) => ({ media_type, data }));
   remember(text);
   const ok = await call('send', { sid: current, text: text.trim() ? text : IMAGE_ONLY, images });
@@ -911,6 +915,7 @@ const composer = createComposer({
   get sessions() { return sessions; },
   get current() { return current; },
   get skew() { return activity.skew; },
+  get maxImages() { return maxImages; },
   get forwarded() { return forwarded; },
   localCommand,
   get turns() { return turns; },

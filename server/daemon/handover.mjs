@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { execFile, spawn, execFileSync } from "node:child_process";
 import path from "node:path";
 import net from "node:net";
-import { lines, every, later } from "../shared.mjs";
+import { lines, every, later, MAX_IMAGES_BEFORE } from "../shared.mjs";
 
 export function createHandover(context) {
   let retiring = null; // { sock, target: the new daemon's connection, ready }
@@ -206,7 +206,7 @@ export function createHandover(context) {
     let m;
     try { m = JSON.parse(l); } catch { return; }
     const r = m.sid && remote.get(m.sid);
-    if (m.type === 'hello') link.pid = m.pid;
+    if (m.type === 'hello') { link.pid = m.pid; link.maxImages = m.maxImages || MAX_IMAGES_BEFORE; }
     else if (m.type === 'reply') {
       const done = link.pending.get(m.id);
       if (done) { link.pending.delete(m.id); done(m); }
@@ -263,6 +263,8 @@ export function createHandover(context) {
   // A command for a session on a retiring daemon goes there; its reply comes back as ours.
   async function forward(c, cmd, link) {
     const { id, ...asked } = cmd;
+    // (the page goes by our limit; that daemon would drop the images beyond its own without a word)
+    if (cmd.type === 'send' && cmd.images?.length > link.maxImages) return reply(c, { type: id != null ? 'reply' : 'error', id, [id != null ? 'error' : 'text']: `At most ${link.maxImages} images per message until this session has moved to the updated server (once it is idle)` });
     const r = await link.request(asked);
     if (r.error === MOVED) return dispatch(c, cmd); // it moved here meanwhile (the handover came first)
     if (id != null) reply(c, { type: 'reply', id, ...(r.error != null ? { error: r.error } : { data: r.data ?? null }) });

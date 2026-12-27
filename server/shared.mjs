@@ -118,6 +118,9 @@ export const COLD_MS = 3600e3, COLD_TOKENS = 100_000;
 // What the page and a daemon say to each other, as a number: raised when a page could no longer work with a daemon of
 // before (2: Codex's sessions follow the engine contract; 3: every engine's do). A page shows an older daemon only its Update.
 export const PROTOCOL = 3;
+// How many images a message may have. A daemon says its own in its hello (`maxImages`); one that doesn't is from when it
+// was 5, and drops the ones beyond: MAX_IMAGES_BEFORE.
+export const MAX_IMAGES = 20, MAX_IMAGES_BEFORE = 5;
 // Text from elsewhere, put in a user message to Claude: an @ that starts a word gets a zero-width space after it,
 // so Claude Code reads no `@path` in it as a file to attach (it does so before any permission check).
 export const noMentions = (text) => String(text).replace(/(^|\s)@/g, '$1@\u200b');

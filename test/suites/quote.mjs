@@ -1,6 +1,6 @@
 // Quoting the conversation and naming attachments in the text: the conversation's right-click menu, > on a
 // selection, the row above the input (q1, p1), their chips in the box (<q1>, <p1>: typed, or dragged in), and what
-// goes to the engine (a quote and an image where the text names them, the others first). On the fake engine; how
+// goes to the engine (a quote and an image where the text names them, the others first); how many images a message takes. On the fake engine; how
 // Claude gets the picture in its place: test/suites/claude-feed.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -80,12 +80,12 @@ const select = (what) => page.evaluate((what) => {
   await page.screenshot({ path: path.join(outDir(), 'quote-sent.png') });
 }
 
+// (the conversations the fake engine keeps: each message as it got it)
+const dir = path.join(process.env.IRO_DIR, 'engines', 'fake-a');
+const got = () => fs.readdirSync(dir).filter((f) => f.endsWith('.json')).flatMap((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).turns)
+  .flatMap((t) => t.events).filter((e) => e.type === 'item' && e.kind === 'user' && e.images?.length);
 // what the engine got: the quote where it was named, the picture's mark (OBJ) where it was named in the text
 {
-  // (the conversations the fake engine keeps: each message as it got it)
-  const dir = path.join(process.env.IRO_DIR, 'engines', 'fake-a');
-  const got = () => fs.readdirSync(dir).filter((f) => f.endsWith('.json')).flatMap((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).turns)
-    .flatMap((t) => t.events).filter((e) => e.type === 'item' && e.kind === 'user' && e.images?.length);
   const m = await expectSoon(() => got().at(-1), 'the message with the picture reaches the engine', 10000);
   check(m?.text === '> Every replayed event carries the server time\nWhat does this mean, next to \uFFFC?' && m.images.length === 1 && m.images[0].type === 'image/png',
     `the engine gets the quote as a quote block, and the picture's mark where it was named (${JSON.stringify(m && { text: m.text, images: m.images.map((i) => i.type) })})`);
@@ -190,6 +190,27 @@ const select = (what) => page.evaluate((what) => {
   await page.keyboard.press('Escape');
   await page.locator('.md.assistant p').first().click({ button: 'right', modifiers: ['Shift'] });
   check(await page.locator('.ctx-menu').count() === 0, 'Shift+right-click leaves the browser its own menu');
+}
+
+// at most 20 images, and 34 MB of them; what fits is attached, and sent whole
+{
+  const thumbs = () => page.locator('#attach .thumb').count(), note = (text) => seen(page.locator('.toast.note', { hasText: text }), 5000);
+  const paste = (n, bytes) => page.evaluate(([n, bytes]) => {
+    const dt = new DataTransfer();
+    for (let i = 0; i < n; i++) dt.items.add(new File([new Uint8Array(bytes)], `${i}.png`, { type: 'image/png' }));
+    document.getElementById('input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, [n, bytes]);
+  await paste(8, 4.5 * 1024 * 1024);
+  check(await note('at most 34 MB together'), 'images that are too much together: it says so as they are added');
+  await expectSoon(async () => await thumbs() === 7, 'those that fit are attached', 10000);
+  while (await thumbs()) await page.locator('#attach .thumb button').first().click();
+  await paste(21, 8);
+  check(await note('At most 20 images per message'), 'a 21st image: it says how many a message takes');
+  await expectSoon(async () => await thumbs() === 20, 'the 20 are attached', 10000);
+  await page.fill('#input', 'Reply with just: twenty');
+  await page.keyboard.press('Enter');
+  const m = await expectSoon(() => got().find((e) => e.text === 'Reply with just: twenty'), 'they are sent', 10000);
+  check(m?.images.length === 20, `the engine gets all 20 (${m?.images.length})`);
 }
 
 await endSuite(S);

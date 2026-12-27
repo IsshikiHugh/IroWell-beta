@@ -19,7 +19,7 @@ import { createCore } from './core/index.mjs';
 import { openEngine } from './engines/registry.mjs';
 import { claudeEngine } from './engines/claude/index.mjs';
 import codexEngine from './engines/codex/index.mjs';
-import { PROTOCOL, CODE_FILES, conversation, fingerprint, lines, privateDir, fireTimers, moveClock, later, every, sessionNotes, isSessionMessage, taskNotifications, readRange, writeFileAtomic, isPort, isHostReport, hostNotes } from './shared.mjs';
+import { PROTOCOL, MAX_IMAGES, CODE_FILES, conversation, fingerprint, lines, privateDir, fireTimers, moveClock, later, every, sessionNotes, isSessionMessage, taskNotifications, readRange, writeFileAtomic, isPort, isHostReport, hostNotes } from './shared.mjs';
 import { ago, grep, oneLine, outline, show, stamp, turnsOf } from './history.mjs';
 import { KEEP_DAYS, engineUsage } from './usage.mjs';
 import { createSlackLink } from './slack.mjs';
@@ -688,7 +688,7 @@ const INTERNAL = new Set(['sync', 'ping', 'retire', 'adopt', 'adopted', 'usageDu
 function serve(c) {
   if (c.destroyed) return;
   reply(c, { type: 'hello', boot: BOOT, seq, pid: process.pid, host: os.hostname(), code: code(), home: os.homedir(), dir: DIR, runtimes, signins: core.signins(), user: USER_NAME, release: RELEASE,
-    engines: core.ids(), protocol: PROTOCOL,
+    engines: core.ids(), protocol: PROTOCOL, maxImages: MAX_IMAGES,
     sessionVars: processes.SESSION_VARS, // (for a skill's script: scriptSession)
     commands: Object.keys(handlers).filter((n) => !INTERNAL.has(n)) });
   c.on('data', lines((l) => {
