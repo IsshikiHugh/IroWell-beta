@@ -118,16 +118,17 @@ export function createComposer(context) {
 
 
   let sending = false; // a send waiting for the server: Enter again must not send it twice
-  async function send() {
+  // (`forwarding`: forward mode has just begun, and what was typed goes first: to the session as it is, with no question)
+  async function send({ forwarding = false } = {}) {
     const text = input.value;
-    if (sending || (!text.trim() && !attachments.length) || !context.current || context.sessions[context.current]?.pending || context.forwarded(context.sessions[context.current])) return;
+    if (sending || (!text.trim() && !attachments.length) || !context.current || context.sessions[context.current]?.pending || (!forwarding && context.forwarded(context.sessions[context.current]))) return;
     const { text: composed, images, shown } = composeMessage(text, attachments);
     if ($('send').disabled && !localCommand(composed)) return void tell('Not connected to the server right now: what you typed stays here'); // (the input stays on while the connection is down)
     const why = tooManyImages(attachments, context.maxImages); // (messages taken back into one input can add up to more)
     if (why) return void tell(why);
     remember(composed.replaceAll(OBJ, ''));
     context.turns.sentAt = Date.now();
-    const local = !images.length && localCommand(composed);
+    const local = !forwarding && !images.length && localCommand(composed);
     if (local) { clearComposer(); return local(); }
     const sent = [...attachments];
     const body = composed.trim() ? composed : IMAGE_ONLY;
@@ -156,7 +157,7 @@ export function createComposer(context) {
           sid = r.sid;
         }
         const msg = { sid, text: body, images, shown, skills, messageId: nonce() };
-        ok = await context.call('send', { ...msg, cold: 'ask' });
+        ok = await context.call('send', forwarding ? msg : { ...msg, cold: 'ask' });
         if (ok?.cold) {
           // Not sent: after an hour idle the cache of the conversation is gone (another engine's: it may be), and a long one costs a lot to write again.
           const { idle, tokens } = ok.cold;
@@ -191,7 +192,7 @@ export function createComposer(context) {
     renderAttachments(); fitInput();
     hidePopup(); // (it draws the grey suggestion again too)
   }
-  $('send').onclick = send;
+  $('send').onclick = () => send();
   // Held for a second: forward mode on (or off again): see toggleForward.
   holdToRun($('send'), () => context.toggleForward(), { ms: 1000, ring: true, keys: false, when: context.canForward });
   // Stop (Ctrl+C). Right after a message is sent the server still holds it (a moment, before Claude gets it):

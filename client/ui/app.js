@@ -16,7 +16,7 @@ import { LogoMotion } from './logo-motion.js';
 import { createEngines } from './engines.js';
 import { keyOf, matches } from './keys.js';
 import { $, alive, nonce, nativeId, identity, isEv, covered, typingIn } from './shared.js';
-import { IMAGE_ONLY, tooManyImages } from './message.js';
+import { IMAGE_ONLY } from './message.js';
 import { toast, createModal } from './modal.js';
 import { createTheme } from './theme.js';
 import { createLink } from './link.js';
@@ -471,19 +471,7 @@ const { renderList, gotSeen, setFolders, loadFolders, openHistory, folders, now:
 // Forward mode: the open session's conversation goes on in a Slack thread.
 const { forwarded, loadForward, gotForward, canForward, renderForward, toggleForward, forget: forgetForward } = createForward({
   sessions: () => sessions, current: () => current, connected, call, reopen, renderControls, renderList,
-  typed: () => composer.input.value.trim() || composer.attachments.length, sendTyped: () => sendNow() });
-
-// send(), for the message typed before forwarding began.
-async function sendNow() {
-  const s = sessions[current];
-  const text = composer.input.value;
-  const why = tooManyImages(composer.attachments, maxImages);
-  if (why) return void tell(why);
-  const images = composer.attachments.map(({ media_type, data }) => ({ media_type, data }));
-  remember(text);
-  const ok = await call('send', { sid: current, text: text.trim() ? text : IMAGE_ONLY, images });
-  if (ok !== undefined && sessions[current] === s && composer.input.value.startsWith(text)) clearComposer(composer.input.value.slice(text.length).replace(/^\s*\n/, ''));
-}
+  typed: () => composer.input.value.trim() || composer.attachments.length, sendTyped: () => composer.send({ forwarding: true }) });
 
 // A new session starts with the defaults from Settings (model, effort, permissions, kept on the server per
 // engine); one of them left unset follows the engine's own configuration. What you pick in a draft (its `choice`)
@@ -940,7 +928,6 @@ function clearComposer(...args) { return composer.clearComposer(...args); }
 function updateGhost(...args) { return composer.updateGhost(...args); }
 function putBackAt(...args) { return composer.putBackAt(...args); }
 function putBack(...args) { return composer.putBack(...args); }
-function remember(...args) { return composer.remember(...args); }
 function renderAttachments(...args) { return composer.renderAttachments(...args); }
 function fitInput(...args) { return composer.fitInput(...args); }
 function gotUnsent(...args) { return composer.gotUnsent(...args); }

@@ -70,6 +70,18 @@ const select = (what) => page.evaluate((what) => {
   await page.keyboard.press('Backspace');
   await page.keyboard.press('Backspace');
   check(await value() === '<q1>\nWhat does this mean, next to ' && await page.locator('#input .ref-p').count() === 0, `Backspace takes the chip away whole (${JSON.stringify(await value())})`);
+  // the arrows step over a chip, stop before one that starts a line, and what is typed there goes before it
+  {
+    const was = await value(), at = () => page.$eval('#input', (e) => e.selectionStart);
+    await page.$eval('#input', (e) => { e.value = '<q1>\n<p1>'; e.setSelectionRange(0); });
+    const went = [];
+    for (const key of ['ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft']) { await page.keyboard.press(key); went.push(await at()); }
+    check(went.join() === '4,5,9,5,4,0', `→ and ← step over a chip, with a stop before one at a line's start (${went})`);
+    await page.$eval('#input', (e) => e.setSelectionRange(5));
+    await page.keyboard.type('ab');
+    check(await value() === '<q1>\nab<p1>', `typed before a chip at a line's start, it stays there (${JSON.stringify(await value())})`);
+    await page.$eval('#input', (e, v) => { e.value = v; }, was);
+  }
   await page.keyboard.type('<p1>?');
   await page.screenshot({ path: path.join(outDir(), 'quote-composer.png') });
   await page.keyboard.press('Enter');

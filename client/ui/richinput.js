@@ -6,9 +6,13 @@
 // The box stays flat: text nodes (newlines are '\n' in them; the box is pre-wrap) and chips. Whatever the
 // browser puts in besides (a <div> per line from a paste or a test's fill, a <br>) is turned back into that
 // after the edit. A value ending in '\n' carries one more in the box: the browser draws no empty last line
-// without it (and puts one there itself when Shift+Enter makes one).
+// without it (and puts one there itself when Shift+Enter makes one). Between a newline and the chip after it stands a
+// zero-width space (SPOT), never part of the value: without it Chromium has no place there for the caret, and what is
+// typed goes after the chip.
 
 export const REF = /<([pq][1-9]\d*)>/g;
+const SPOT = '\u200b';
+const plain = (t) => t.replaceAll(SPOT, '');
 
 // `chip(label)`: the element for a reference, or null when the message has no such attachment (then the
 // text stays as it was typed).
@@ -24,14 +28,14 @@ export function richInput(el, { chip }) {
   el.setAttribute('aria-multiline', 'true');
   el.spellcheck = false;
 
-  const lengthOf = (n) => (n.nodeType === 3 ? n.data.length : n.dataset?.ref ? n.dataset.ref.length + 2 : 0);
+  const lengthOf = (n) => (n.nodeType === 3 ? plain(n.data).length : n.dataset?.ref ? n.dataset.ref.length + 2 : 0);
 
   // The text of a part of the box (its nodes, or a fragment of them), in the value's terms.
   function textOf(root) {
     let out = '';
     const walk = (node) => {
       for (const n of node.childNodes) {
-        if (n.nodeType === 3) out += n.data;
+        if (n.nodeType === 3) out += plain(n.data);
         else if (n.nodeType !== 1) continue;
         else if (n.dataset.ref) out += `<${n.dataset.ref}>`;
         else if (n.tagName === 'BR') out += '\n';
@@ -54,7 +58,7 @@ export function richInput(el, { chip }) {
     for (const m of v.matchAll(REF)) {
       const c = chip(m[1]);
       if (!c) continue;
-      if (m.index > last) nodes.push(document.createTextNode(v.slice(last, m.index)));
+      if (m.index > last) nodes.push(document.createTextNode(v.slice(last, m.index) + (v[m.index - 1] === '\n' ? SPOT : '')));
       c.dataset.ref = m[1];
       c.contentEditable = 'false';
       nodes.push(c);
@@ -82,7 +86,11 @@ export function richInput(el, { chip }) {
     const kids = [...el.childNodes];
     for (let i = 0; i < kids.length; i++) {
       const k = kids[i], len = lengthOf(k);
-      if (k.nodeType === 3 && n <= acc + len) return [k, n - acc];
+      if (k.nodeType === 3 && n <= acc + len) {
+        let at = 0;
+        for (let left = n - acc; left > 0 || k.data[at] === SPOT; at++) if (k.data[at] !== SPOT) left--; // (after a SPOT, not before it)
+        return [k, at];
+      }
       if (k.nodeType !== 3 && n <= acc) return [el, i];
       acc += len;
     }
@@ -117,7 +125,9 @@ export function richInput(el, { chip }) {
   function tidy() {
     const odd = [...el.childNodes].some((n) => n.nodeType === 1 && !n.dataset.ref);
     const typed = [...el.childNodes].some((n) => n.nodeType === 3 && [...n.data.matchAll(REF)].some((m) => chip(m[1])));
-    if (odd || typed) {
+    // (a newline came before a chip, or a SPOT no longer stands between the two)
+    const spots = [...el.childNodes].some((n) => n.nodeType === 3 && n.data !== plain(n.data) + (/\n\u200b*$/.test(n.data) && n.nextSibling?.dataset?.ref ? SPOT : ''));
+    if (odd || typed || spots) {
       const at = range(), v = valueOf();
       draw(v);
       const len = v.length;
@@ -129,6 +139,30 @@ export function richInput(el, { chip }) {
   el.addEventListener('compositionend', () => { composing = false; tidy(); el.dispatchEvent(new Event('input')); });
   // (first, before the page's own listeners read the value)
   el.addEventListener('input', (ev) => { if (!composing && !ev.isComposing) tidy(); });
+
+  // ← and → beside a chip step over it, and stop between a line's start and the chip there (⇧: the selection's end does;
+  // ⌥: as a word; ⌘: over it, and the browser goes on to the line's end). Left to the browser, the caret stays stuck at a
+  // chip with no text on its other side.
+  el.addEventListener('keydown', (ev) => {
+    const right = ev.key === 'ArrowRight', sel = getSelection();
+    // (Backspace takes the newline before a SPOT, not the SPOT)
+    if (ev.key === 'Backspace' && sel.isCollapsed && inside(sel) && sel.anchorNode.data?.[sel.anchorOffset - 1] === SPOT) sel.collapse(sel.anchorNode, sel.anchorOffset - 1);
+    if ((!right && ev.key !== 'ArrowLeft') || ev.ctrlKey || composing || ev.isComposing) return;
+    if (!inside(sel) || (!sel.isCollapsed && !ev.shiftKey)) return; // (a selection let go: the browser goes to its end)
+    const at = offsetAt(sel.focusNode, sel.focusOffset), v = valueOf(), chips = [];
+    let end = 0;
+    for (const n of el.childNodes) { const start = end; end += lengthOf(n); if (n.dataset?.ref) chips.push({ n, start, end }); }
+    const over = (p) => { const c = chips.find((c) => (right ? c.start : c.end) === p); return c && (right ? c.end : c.start); };
+    let to = over(at);
+    if (ev.metaKey) for (let p = to; p != null; p = over(p)) to = p;
+    const lineEnd = (p) => (right ? p === v.length || v[p] === '\n' : p === 0 || v[p - 1] === '\n');
+    if (chips.length && (ev.metaKey ? lineEnd(to ?? at) : at === (right ? v.length : 0))) ev.preventDefault(); // (there already: the browser would go back over the chip)
+    else if (to == null && v[right ? at : at - 1] === '\n' && chips.some((c) => c.start === (right ? at + 1 : at))) to = right ? at + 1 : at - 1;
+    if (to == null) return;
+    if (!ev.metaKey) ev.preventDefault(); // (⌘ in the middle of a line: the browser goes on from there)
+    if (ev.shiftKey) sel.extend(...placeAt(to)); else sel.collapse(...placeAt(to));
+    chips.find((c) => c.start === to || c.end === to)?.n.scrollIntoView({ block: 'nearest' });
+  });
 
   // Copied or cut, a part of the box is its text as the value has it: a chip as its <q1> (pasted back, the chip
   // again), not the words it shows.

@@ -185,7 +185,10 @@ async function onPage() {
   await page.clock.resume();
   await page.waitForTimeout(300); // (time for a call it should not have made)
   check(!(await ask({ type: 'forwardState' })).data.sessions.length, 'let go early: nothing happens');
-  await page.locator('#input').fill('Reply with just: going now');
+  await page.evaluate(() => { document.activeElement?.blur(); getSelection().selectAllChildren([...document.querySelectorAll('.md.assistant:not(.live) p')].find((p) => /hi there/.test(p.textContent))); });
+  await page.keyboard.press('Shift+Period'); // (a quote of the reply: q1)
+  await page.locator('#attach .thumb.quote').waitFor({ timeout: 5000 });
+  await page.locator('#input').fill('Reply with just: going now\n<q1>');
   await send.hover();
   await page.mouse.down();
   await page.clock.fastForward(1000);
@@ -195,6 +198,9 @@ async function onPage() {
     && await page.locator('.sess.active .fwd-logo').count() === 1,
     'held a second: forwarded; send shows Slack\'s mark, the input is off, the logo turns over the dimmed conversation, the row has the logo');
   check(await until(async () => /going now/.test(await page.locator('#feed').textContent()), 5000) && await page.locator('#input').evaluate((e) => e.value) === '', 'what was typed goes first, as the session\'s message');
+  const dir = path.join(process.env.IRO_DIR, 'engines', 'fake-a');
+  const got = () => fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join();
+  check(await until(() => got().includes('Reply with just: going now\\n> hi there'), 5000) && await page.locator('.turn-q-text .ref-q').count() === 1 && await page.locator('#attach .thumb').count() === 0, 'with the text of what it quotes');
   const root = slack.posts().find((p) => !p.thread_ts);
   slack.message(ME, 'Reply with just: from the phone', root.ts);
   check(await until(async () => await page.locator('.turn-q.slack .turn-q-slack').count() === 1, 8000), 'what came from Slack has Slack\'s mark in place of your initial');
