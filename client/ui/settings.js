@@ -86,11 +86,11 @@ export function openSettings(ctx) {
   // here, and its MCP servers, each where the engine has it.
   async function engineTab(pane, e) {
     const has = (f) => e.supports[f] === true, op = (name, args = {}) => ctx.call('engine', { engine: e.id, op: name, args }, { quiet: true });
-    const on = enabledRow(e);
-    pane.append(on, note(`Loading ${e.label}…`));
+    const on = enabledRow(e), loading = note(`Loading ${e.label}…`);
+    pane.append(on, loading);
     const [rt, models, access] = await Promise.all([op('runtime'), has('model.list') ? op('models', { cwd: ctx.cwd }) : null, has('access') ? op('access', { cwd: ctx.cwd }) : null]);
-    if (!pane.isConnected) return;
-    pane.replaceChildren(on, link('Runtime & account', rt?.ok ? `${e.label} ${rt.version || ''}`.trim() : rt?.why || `${e.label} can’t run on ${host}`, 'Open', () => ctx.openAccount(e.id)));
+    if (!loading.isConnected) return;
+    loading.replaceWith(link('Runtime & account', rt?.ok ? `${e.label} ${rt.version || ''}`.trim() : rt?.why || `${e.label} can’t run on ${host}`, 'Open', () => ctx.openAccount(e.id)));
     if (!rt?.ok) return;
     const own = `Use ${e.label} config`, defaults = h('div');
     const update = (values) => save({ engine: e.id, defaults: values }).then((ok) => { if (ok) paint(); return ok; });

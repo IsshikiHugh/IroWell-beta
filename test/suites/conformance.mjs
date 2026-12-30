@@ -59,6 +59,21 @@ for (const f of Object.keys(FEATURES).filter((x) => !FEATURES[x].required)) {
   log(`codex: never reported ${unseen.join(', ') || 'nothing'}`);
 }
 
+// Gemini, through the stand-in for `agy` and `agy acp` (test/fixtures/gemini-acp-server.mjs).
+{
+  const state = folder(), home = folder(), appData = path.join(home, 'antigravity-cli'), cwd = folder();
+  fs.mkdirSync(appData, { recursive: true });
+  Object.assign(process.env, { IRO_TEST_GEMINI_BIN: path.join(REPO, 'test', 'fixtures', 'gemini-acp-server.mjs'), IRO_TEST_GEMINI_STATE: state, IRO_TEST_GEMINI_HOME: home, IRO_TEST_GEMINI_APP_DATA: appData, IRO_NO_LOCAL_GEMINI: '1' });
+  const { default: gemini } = await import('../../server/engines/gemini/index.mjs');
+  const { unseen } = await conformance(gemini, {
+    home: path.join(folder(), 'engines', 'gemini'), cwd, check,
+    words: 'all of it works', say: { text: 'Say all of it works', slow: 'stream-hold', fail: 'fail', given: 'given', thinking: 'think', tool: 'run', permission: 'approve' },
+    given: (text) => { const g = JSON.parse(text); return { instructions: g.instructions, skills: g.skills, tools: (g.tools || []).join(' '), notes: (g.notes || []).join('\n'), images: g.images }; },
+    signIn: [{ method: 'google' }, { answer: 'auth-code-ok' }],
+  });
+  log(`gemini: never reported ${unseen.join(', ') || 'nothing'}`);
+}
+
 // ---- what breaks a rule is caught ----
 {
   const rules = (...list) => { const step = follow(); return list.map((e) => step(e)).find(Boolean) || ''; };

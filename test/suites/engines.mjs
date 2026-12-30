@@ -115,7 +115,7 @@ const exactly = (problems, ...patterns) => problems.length === patterns.length &
 
 // ---- the engines there are ----
 const base = () => ({ id: 'x', label: 'X', vendor: 'Y', env: ['X_SESSION'], supports: Object.fromEntries(ids.map((id) => [id, true])) });
-check(same(ENGINES.map((e) => e.id), ['claude', 'codex']) && ENGINES.every((e) => !declarationProblems(e).length), 'what Claude and Codex declare fits');
+check(same(ENGINES.map((e) => e.id), ['claude', 'codex', 'gemini']) && ENGINES.every((e) => !declarationProblems(e).length), 'what Claude, Codex and Gemini declare fits');
 check(fs.readFileSync(FILE, 'utf8') === matrix(), 'docs/engines.md is up to date (else: node server/engines/matrix.mjs)');
 check(exactly(declarationProblems({ ...base(), icon: '<img src=x>' }), /^icon: not an SVG/) && !declarationProblems({ ...base(), icon: '<svg viewBox="0 0 24 24"></svg>' }).length, 'an icon is an SVG or nothing');
 

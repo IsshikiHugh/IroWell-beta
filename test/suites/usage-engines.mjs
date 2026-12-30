@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountKey } from '../../server/usage.mjs';
-import { PORT, REPO, addFolder, check, codexFixture, command, daemonAsk, endSuite, eventStream, newDraft, outDir, startSuite, until, wait, routeCmd, reloadPage, fireClient } from '../lib.mjs';
+import { PORT, REPO, addFolder, check, codexFixture, geminiFixture, command, daemonAsk, endSuite, eventStream, newDraft, outDir, startSuite, until, wait, routeCmd, reloadPage, fireClient } from '../lib.mjs';
 import { usageHistory, costTranscripts, soon, openSettings, FAKE_CLAUDE_ACCOUNT } from './_qb.mjs';
 
 const work = fs.mkdtempSync(path.join(fs.realpathSync(outDir()), 'usage-eng-'));
@@ -16,15 +16,23 @@ const past = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.pa
 const lower = (by) => past.map((x) => JSON.stringify({ ...x, five: { ...x.five, pct: Math.max(0, x.five.pct - by) }, week: { ...x.week, pct: Math.max(0, x.week.pct - by) } }) + '\n').join('');
 const sec = (iso) => Math.round(Date.parse(iso) / 1000);
 fs.writeFileSync(path.join(DIR, `usage-codex-${accountKey('codex fixture@example.invalid')}.jsonl`), lower(5));
+fs.writeFileSync(path.join(DIR, `usage-gemini-${accountKey('gemini-fixture@example.invalid')}.jsonl`), lower(7));
 fs.writeFileSync(path.join(DIR, `usage-fake-a-${accountKey('fake-a test@example.com')}.jsonl`), lower(10));
 // Codex: the level it reports (above what is on file: within a window a level only rises, for every engine), and its
 // records: an answer an hour for a day, priced, and one by a model with no price.
 const codexFive = last.five.pct + 3; // (above Claude's: below it, early in a 5-hour window it would be under 0)
+const geminiFive = last.five.pct + 2;
 // (the makers' price pages: none yet, and a model still lacking a price looked for again 2 s after)
 const pages = path.join(work, 'price-pages');
 codexFixture(work, { IRO_NO_USAGE_SYNC: '1', IRO_PRICE_PAGES: pages, IRO_PRICE_RETRY_MS: '2000',
   IRO_TEST_CODEX_LIMITS: JSON.stringify({ primary: { usedPercent: codexFive, windowDurationMins: 300, resetsAt: sec(last.five.resets) }, secondary: { usedPercent: last.week.pct + 1, windowDurationMins: 10080, resetsAt: sec(last.week.resets) } }),
   IRO_TEST_ENGINES: path.join(REPO, 'test/fixtures/fake-engines.mjs'), IRO_FAKE_ENGINES: 'fake-a,fake-b' });
+geminiFixture(work, {
+  IRO_TEST_GEMINI_LIMITS: JSON.stringify([{ name: 'Gemini Models', buckets: [
+    { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: (100 - geminiFive) / 100, reset_time: last.five.resets },
+    { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: (100 - (last.week.pct + 1)) / 100, reset_time: last.week.resets },
+  ] }]),
+});
 const rollouts = path.join(work, 'codex-home', 'sessions');
 fs.mkdirSync(rollouts, { recursive: true });
 const used = { input_tokens: 100000, cached_input_tokens: 50000, output_tokens: 10000 };
@@ -44,11 +52,11 @@ const ask = (type, args = {}) => must({ type, ...args });
 await addFolder(page, work);
 // A conversation of each engine with one turn (Fake A's is what its Usage page counts).
 const sids = {};
-for (const engine of ['claude', 'codex', 'fake-a', 'fake-b']) ({ sid: sids[engine] } = await ask('new', { engine, cwd: work, text: 'Say hello' }));
+for (const engine of ['claude', 'codex', 'gemini', 'fake-a', 'fake-b']) ({ sid: sids[engine] } = await ask('new', { engine, cwd: work, text: 'Say hello' }));
 await until(() => Object.values(sids).every((sid) => T.of(sid).some((e) => e.kind === 'state' && e.state === 'idle')), 30000, 'every engine answered');
 
 const tab = (name) => page.locator('#usageProvider button', { hasText: name });
-const LABELS = { claude: 'Claude', codex: 'Codex', 'fake-a': 'Fake A', 'fake-b': 'Fake B' };
+const LABELS = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', 'fake-a': 'Fake A', 'fake-b': 'Fake B' };
 // What the page is made of, the numbers left out: every title, row name and control, in order, with the card it is in.
 const frame = () => page.evaluate(() => {
   const seen = (el) => el.getClientRects().length > 0, out = [];
@@ -82,7 +90,7 @@ for (const [engine, name] of Object.entries(LABELS)) {
   await page.screenshot({ path: path.join(work, `usage-${engine}.png`) });
   check(await page.locator('#usageBtn .uc-head > span').innerText() === 'Usage Glance', `${name}: the card beside stays Usage Glance, whatever the tab`);
 }
-for (const engine of ['codex', 'fake-a', 'fake-b']) {
+for (const engine of ['codex', 'gemini', 'fake-a', 'fake-b']) {
   const [a, b] = [JSON.stringify(frames.claude), JSON.stringify(frames[engine])];
   check(a === b, `${LABELS[engine]}'s Usage page has Claude's cards, rows and controls, in the same places${a === b ? '' : `\n${a}\n${b}`}`);
 }
@@ -194,13 +202,13 @@ await enabledBox.uncheck();
 await soon(glance, (t) => !t.includes('Codex') && t.startsWith('Claude'), 'switched off: Codex leaves the card');
 await page.keyboard.press('Escape');
 await page.click('#usageBtn');
-await soon(tabsNow, (t) => t === 'Claude,Fake A,Fake B', 'and the usage page\'s tabs');
+await soon(tabsNow, (t) => t === 'Claude,Gemini,Fake A,Fake B', 'and the usage page\'s tabs');
 await page.click('#usageBack');
 await newDraft(page, work);
 await soon(() => page.locator('.draft-engine button').allInnerTexts().then((t) => t.join()), (t) => !!t && !t.includes('Codex'), 'and a new session\'s engines');
 await page.locator(`.sess[data-sid="${sids.codex}"]`).click();
 await page.locator('#modelBtn').click();
-await soon(() => page.locator('.model-pop .mp-tabs button').count(), (n) => n === 4, 'its own session\'s model panel still has its tab');
+await soon(() => page.locator('.model-pop .mp-tabs button').count(), (n) => n === 5, 'its own session\'s model panel still has its tab');
 await page.keyboard.press('Escape');
 await openSettings(page);
 await page.locator('.modal .set-tab[data-tab="codex"]').click();
@@ -221,7 +229,7 @@ for (const [engine, name] of Object.entries(LABELS)) {
 }
 const shape = ({ heads, stats, cols }) => JSON.stringify({ heads, stats, cols });
 check(new Set(Object.values(dialogs).map(shape)).size === 1, `/usage opens the same dialog in every engine's conversation (${Object.values(dialogs).map((d) => JSON.stringify(d)).join(' | ')})`);
-check(['claude', 'codex', 'fake-a'].every((e) => dialogs[e].limits[0] === '5-hour window' && dialogs[e].limits[1] === 'Weekly limit'), 'with the limits named alike');
+check(['claude', 'codex', 'gemini', 'fake-a'].every((e) => dialogs[e].limits[0] === '5-hour window' && dialogs[e].limits[1] === 'Weekly limit'), 'with the limits named alike');
 
 // ---- Codex's limits are what its answers bring, not what its login on the host has ----
 {

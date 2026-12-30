@@ -476,12 +476,14 @@ const { forwarded, loadForward, gotForward, canForward, renderForward, toggleFor
 // A new session starts with the defaults from Settings (model, effort, permissions, kept on the server per
 // engine); one of them left unset follows the engine's own configuration. What you pick in a draft (its `choice`)
 // stays (engines.js). A session cleared from another one starts with that one's.
-let appSettings = null; // from the server: { engineDefaults: { <engine>: { model, effort, access } }, usageInterval, intervals }
+let appSettings = null, settingsRev = 0; // from the server: { engineDefaults: { <engine>: { model, effort, access } }, usageInterval, intervals }
 async function loadSettings() {
+  const rev = settingsRev;
   const st = await call('getSettings', {}, { quiet: true });
-  if (st) gotSettings(st);
+  if (st && rev === settingsRev) gotSettings(st);
 }
 function gotSettings(st) {
+  settingsRev++;
   const interval = appSettings?.usageInterval, off = String(appSettings?.disabledEngines || []);
   appSettings = st;
   if ('color' in st) gotThemeColor(st.color);

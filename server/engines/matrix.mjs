@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { AREAS, FEATURES, WITHOUT } from './contract.mjs';
 import claude from './claude/support.mjs';
 import codex from './codex/support.mjs';
+import gemini from './gemini/support.mjs';
 
-export const ENGINES = [claude, codex];
+export const ENGINES = [claude, codex, gemini];
 export const FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'engines.md');
 
 const MARK = { no: '—', todo: '○' };
@@ -27,7 +28,7 @@ export function matrix(engines = ENGINES) {
 
 <!-- Made by \`node server/engines/matrix.mjs\` from server/engines/*/support.mjs. Don't edit it by hand. -->
 
-An engine is what runs a conversation: Claude Code, Codex. Everything that can differ between engines is a feature in \`server/engines/contract.mjs\`; each engine says in its \`support.mjs\` whether it has it. A feature that is missing looks the same for every engine.
+An engine is what runs a conversation: Claude Code, Codex, Gemini. Everything that can differ between engines is a feature in \`server/engines/contract.mjs\`; each engine says in its \`support.mjs\` whether it has it. A feature that is missing looks the same for every engine.
 
 ${table(['', 'Supported', 'Not finished', 'Not possible'], engines.map((e) => [e.label, `${count(e)} of ${optional.length}`, count(e, 'todo'), count(e, 'no')]))}
 

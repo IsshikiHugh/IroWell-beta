@@ -13,7 +13,8 @@ export const CODE_FILES = ['daemon.mjs', 'attach.mjs', 'install.sh', 'shared.mjs
   'core/index.mjs', 'engines/contract.mjs', 'engines/order.mjs', 'engines/registry.mjs',
   'engines/forms.mjs', 'engines/util.mjs',
   'engines/claude/cli.mjs', 'engines/claude/index.mjs', 'engines/claude/prices.mjs', 'engines/claude/support.mjs', 'engines/claude/transcripts.mjs', 'engines/claude/translate.mjs', 'engines/claude/usage.mjs',
-  'engines/codex/index.mjs', 'engines/codex/prices.mjs', 'engines/codex/rpc.mjs', 'engines/codex/runtime.json', 'engines/codex/support.mjs', 'engines/codex/translate.mjs', 'engines/codex/usage.mjs'];
+  'engines/codex/index.mjs', 'engines/codex/prices.mjs', 'engines/codex/rpc.mjs', 'engines/codex/runtime.json', 'engines/codex/support.mjs', 'engines/codex/translate.mjs', 'engines/codex/usage.mjs',
+  'engines/gemini/acp.mjs', 'engines/gemini/index.mjs', 'engines/gemini/prices.mjs', 'engines/gemini/support.mjs', 'engines/gemini/translate.mjs', 'engines/gemini/usage.mjs'];
 
 // IroWell's state folder (~/.iro-coding), made and kept private: only this user enters it. It holds what no
 // one else may read (pasted images, logs of tool inputs, side questions) or change (the releases and the socket

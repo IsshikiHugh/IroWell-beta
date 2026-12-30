@@ -11,6 +11,7 @@ process.env.IRO_PRICE_RETRY_MS = '300';
 const { priceLearner } = await import('../../server/prices-learn.mjs');
 const openai = await import('../../server/engines/codex/prices.mjs');
 const claude = await import('../../server/engines/claude/prices.mjs');
+const gemini = await import('../../server/engines/gemini/prices.mjs');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iro-prices-'));
 const pages = path.join(dir, 'pages');
 fs.mkdirSync(pages);
@@ -72,6 +73,10 @@ const CLAUDE = `# Pricing
     && same(c.get('haiku 9.5'), { input: 0.1, cached: 0.01, written: { '5m': 0.125, '1h': 0.2 }, output: 0.5, long: { over: 100000, input: 0.5, cached: 0.05, written: { '5m': 0.625, '1h': 1 }, output: 2.5 } }),
   `Claude: the model pricing table's rows, notes and footnotes aside, the long prompts' row as the model's long prices (${JSON.stringify(Object.fromEntries(c))})`);
   check(claude.pageName('claude-fable-9-2') === 'fable 9.2' && claude.pageName('claude-opus-9') === 'opus 9' && claude.pageName('claude-haiku-9-5-20261001') === 'haiku 9.5' && claude.pageName('claude-3-5-haiku-20241022') === '', 'Claude: a model id is named as on the page');
+  const GEMINI = `# Pricing\n\n## Standard Models\n\n| Model | Input | Output | Cached input |\n| --- | --- | --- | --- |\n| Gemini 4 Neon | $3.00 | $15.00 | $0.15 |\n| Gemini Helium | $1.50 | $7.50 | $0.075 |\n`;
+  const g = gemini.parsePage(GEMINI);
+  check(same([...g.keys()], ['gemini 4 neon', 'gemini helium']) && same(g.get('gemini 4 neon'), { input: 3, cached: 0.15, output: 15 }), `Gemini: pricing rows parse cleanly (${JSON.stringify(Object.fromEntries(g))})`);
+  check(gemini.pageName('gemini-4-neon-high') === 'gemini 4 neon' && gemini.pageName('gemini-helium-xhigh') === 'gemini helium', 'Gemini: model id strips effort suffix for page lookup');
 }
 
 // ---- learning ----

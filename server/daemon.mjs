@@ -19,6 +19,7 @@ import { createCore } from './core/index.mjs';
 import { openEngine } from './engines/registry.mjs';
 import { claudeEngine } from './engines/claude/index.mjs';
 import codexEngine from './engines/codex/index.mjs';
+import geminiEngine from './engines/gemini/index.mjs';
 import { PROTOCOL, MAX_IMAGES, CODE_FILES, conversation, fingerprint, lines, privateDir, fireTimers, moveClock, later, every, sessionNotes, isSessionMessage, taskNotifications, readRange, writeFileAtomic, isPort, isHostReport, hostNotes } from './shared.mjs';
 import { ago, grep, oneLine, outline, show, stamp, turnsOf } from './history.mjs';
 import { KEEP_DAYS, engineUsage } from './usage.mjs';
@@ -81,7 +82,7 @@ function code(fresh = false) {
   return codeTaken.code;
 }
 // The engines of this server, as the core runs them (none but the tests' with IRO_TEST_ENGINES_ONLY).
-const ENGINES = process.env.IRO_TEST_ENGINES_ONLY ? [] : [claudeEngine(), codexEngine];
+const ENGINES = process.env.IRO_TEST_ENGINES_ONLY ? [] : [claudeEngine(), codexEngine, geminiEngine];
 // An engine opened for one question alone (the flags below), in its own folder.
 const alone = (engine) => openEngine(engine, { home: path.join(DIR, 'engines', engine.id), event: () => {}, narrow: () => {}, log: () => {}, skills: () => skillList() });
 // Whether the engines installed here run, and those of `ids` (comma-separated) whether installed or not, as each one's

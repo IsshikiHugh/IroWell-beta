@@ -709,6 +709,15 @@ export function codexFixture(work, env = {}) {
   const wire = () => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   return { work, state, wire, dispatched: (text) => wire().filter((x) => x.method === 'turn/start' && x.params.input[0].text === text).length };
 }
+// Gemini for this suite's daemons: the stand-in for `agy` and `agy acp` (test/fixtures/gemini-acp-server.mjs).
+export function geminiFixture(work, env = {}) {
+  const state = path.join(work, 'gemini-native'), home = path.join(work, 'gemini-home'), appData = path.join(home, 'antigravity-cli');
+  fs.mkdirSync(state, { recursive: true });
+  fs.mkdirSync(appData, { recursive: true });
+  Object.assign(process.env, { IRO_TEST_GEMINI_BIN: path.join(REPO, 'test/fixtures/gemini-acp-server.mjs'), IRO_TEST_GEMINI_STATE: state, IRO_TEST_GEMINI_HOME: home, IRO_TEST_GEMINI_APP_DATA: appData, IRO_NO_LOCAL_GEMINI: '1', ...env });
+  const wire = () => fs.readFileSync(path.join(state, 'wire.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { work, state, home, appData, wire };
+}
 
 // A request of IroWell's guess at the next message (the core's, by an engine's helper agent): a fixture's log of what
 // it was asked holds them besides the session's own.
