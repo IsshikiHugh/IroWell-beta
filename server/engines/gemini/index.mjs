@@ -150,7 +150,7 @@ function create(host) {
         }
         return;
       case 'current_mode_update':
-        if (u.currentModeId && u.currentModeId !== 'plan') { S.mode = u.currentModeId; tellSettings(S); }
+        if (u.currentModeId) { syncAcpMode(S, u.currentModeId); tellSettings(S); }
         return;
       case 'config_option_update':
         if (Array.isArray(u.configOptions)) {
@@ -171,8 +171,8 @@ function create(host) {
     const S = live.get(p?.sessionId);
     if (!S || S.over) return acp.answer(id, { outcome: { outcome: 'cancelled' } });
     const perm = permissionOf(p);
-    // IroWell's own tools ask the user themselves where needed: never prompt twice.
-    if (isOwnToolsPermission(p, S.toolsName)) return acp.answer(id, { outcome: { outcome: 'selected', optionId: perm.allowId } });
+    // IroWell's own tools ask the user themselves where needed, and bypass mode approves every tool without asking.
+    if (S.mode === 'bypass' || isOwnToolsPermission(p, S.toolsName)) return acp.answer(id, { outcome: { outcome: 'selected', optionId: perm.allowId } });
     const aid = askId(id);
     S.asks.set(aid, { rpcId: id, ...perm });
     const itemId = p?.toolCall?.toolCallId ? String(p.toolCall.toolCallId) : null;
@@ -185,13 +185,29 @@ function create(host) {
     for (const S of [...live.values()]) lose(S, why);
   });
 
+  function syncAcpMode(S, reported) {
+    if (!reported) return;
+    S.acpMode = reported;
+    if (reported === 'plan') return;
+    if (S.mode === 'bypass' && reported === 'auto') return;
+    S.mode = reported;
+  }
+
+  function approvePendingAsks(S) {
+    for (const [id, a] of [...S.asks]) {
+      S.asks.delete(id);
+      try { acp.answer(a.rpcId, { outcome: { outcome: 'selected', optionId: a.allowId } }); } catch {}
+      emit(S, { type: 'ask.done', id, how: 'answered', choice: a.allowId });
+    }
+  }
+
   function applyConfigOptions(S, opts) {
     const m = opts.find((o) => o.id === 'model' || o.category === 'model');
     const e = opts.find((o) => o.id === 'thought_level' || o.category === 'thought_level');
     const mode = opts.find((o) => o.id === 'mode' || o.category === 'mode');
     if (m?.currentValue) S.model = m.currentValue;
     if (e?.currentValue) S.effort = e.currentValue;
-    if (mode?.currentValue && mode.currentValue !== 'plan') S.mode = mode.currentValue;
+    if (mode?.currentValue) syncAcpMode(S, mode.currentValue);
   }
 
   function cacheSessionMeta(r) {
@@ -271,9 +287,20 @@ function create(host) {
     if (access) {
       const why = accessValueProblem(accessOf(metaCache), access);
       if (why) throw new Error(why);
-      if (access.mode && access.mode !== S.mode) {
-        await acp.call('session/set_mode', { sessionId: S.id, modeId: access.mode });
+      if (access.mode) {
+        const prevMode = S.mode;
+        const targetAcpMode = access.mode === 'bypass' ? 'auto' : access.mode;
         S.mode = access.mode;
+        // Approve any already-open permission cards right away so switching to bypass unblocks ACP immediately.
+        if (S.mode === 'bypass') approvePendingAsks(S);
+        if (targetAcpMode !== S.acpMode) {
+          try {
+            await acp.call('session/set_mode', { sessionId: S.id, modeId: targetAcpMode });
+            S.acpMode = targetAcpMode;
+          } catch (e) {
+            if (S.mode !== 'bypass' || !S.run) { S.mode = prevMode; throw e; }
+          }
+        }
       }
     }
     if (model && model !== S.model) {
@@ -305,10 +332,13 @@ function create(host) {
     else if (r?._meta?.antigravity?.tier) tierCache = r._meta.antigravity.tier;
 
     const split = splitModelId(r?.models?.currentModelId);
+    const rawMode = r?.modes?.currentModeId || r?.configOptions?.find((o) => o.id === 'mode' || o.category === 'mode')?.currentValue || '';
     const S = {
       sid: a.sid, id, cwd: a.cwd, toolsName: a.tools?.name || null, over: false,
       run: null, turnSeq: 0, asks: new Map(), pendingNotes: [],
-      model: split.base || '', effort: split.effort || '', mode: r?.modes?.currentModeId === 'plan' ? 'default' : (r?.modes?.currentModeId || 'default'),
+      model: split.base || '', effort: split.effort || '',
+      acpMode: rawMode,
+      mode: rawMode === 'plan' ? 'default' : (rawMode || 'default'),
       told: '', context: null, lastUsage: null,
     };
     if (Array.isArray(r?.configOptions)) applyConfigOptions(S, r.configOptions);
@@ -316,8 +346,10 @@ function create(host) {
     try {
       emit(S, { type: 'session', id });
       // Never leave a session in plan mode (IroWell doesn't offer plan mode for any engine).
-      if (r?.modes?.currentModeId === 'plan' && !a.settings?.access) {
+      if (S.acpMode === 'plan' && !a.settings?.access) {
         await acp.call('session/set_mode', { sessionId: id, modeId: 'default' }).catch(() => {});
+        S.acpMode = 'default';
+        S.mode = 'default';
       }
       if (a.settings) await applySettings(S, a.settings);
       else tellSettings(S);
@@ -346,7 +378,9 @@ function create(host) {
     return {
       async send({ text, notes = [], images = [], skills = [], model, effort, access }) {
         idle();
-        if (model || effort || access) await applySettings(S, { model, effort, access });
+        const targetAcpMode = S.mode === 'bypass' ? 'auto' : S.mode;
+        const syncAccess = !access && targetAcpMode && targetAcpMode !== S.acpMode ? { mode: S.mode } : undefined;
+        if (model || effort || access || syncAccess) await applySettings(S, { model, effort, access: access || syncAccess });
         const extra = [...S.pendingNotes.splice(0), ...notes];
         const skillLines = skills.map((s) => `Use skill \`${s.name}\` (${s.path}).`);
         const prompt = [

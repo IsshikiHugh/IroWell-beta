@@ -18,10 +18,16 @@ export function createModel(context) {
     ['xhigh', 'Extra high', 'Deep thinking for hard problems'],
     ['max', 'Max', 'Everything it has; slowest'],
   ];
-  function effortBars(value) {
-    const level = { none: 0, minimal: 1, ultra: 5 }[value] ?? EFFORTS.findIndex((e) => e[0] === value) + 1;
+  function effortBars(value, efforts = []) {
+    const list = efforts.filter((e) => e.id !== 'none');
+    const total = list.length || EFFORTS.length;
+    const idx = list.findIndex((e) => e.id === value);
+    const level = value === 'none' ? 0
+      : idx >= 0 ? idx + 1
+      : value === 'ultra' ? total
+      : ({ minimal: 1 }[value] ?? EFFORTS.findIndex((e) => e[0] === value) + 1);
     const bars = h('span', 'bars' + (value === 'max' || value === 'ultra' ? ` ${value}` : ''));
-    for (let i = 1; i <= 5; i++) bars.append(h('span', i <= level ? 'on' : ''));
+    for (let i = 1; i <= total; i++) bars.append(h('span', i <= level ? 'on' : ''));
     return bars;
   }
 
@@ -75,15 +81,15 @@ export function createModel(context) {
     const s0 = context.sessions[context.current];
     if (!s0) { btn.disabled = true; return; }
     const c = context.engines.label(s0), live = context.connected() && (s0.draft || alive(s0));
-    const { name, effort: v, text: label } = c;
+    const { name, effort: v, efforts = [], text: label } = c;
     btn.disabled = !live || !!s0.pending || !!c.why;
     btn.title = c.why || MODEL_BTN_TITLE;
     // (redrawn only when it changes: the bars stay as they are while a turn streams, so Ultra's runs its course)
-    const shown = `${name}\n${v}\n${label}`;
+    const shown = `${name}\n${v}\n${label}\n${efforts.map((e) => e.id).join(',')}`;
     if (btn.dataset.shown === shown) return;
     btn.dataset.shown = shown;
     const eff = h('span', 'dd-effort');
-    eff.append(effortBars(v), h('span', 'dd-label', label));
+    eff.append(effortBars(v, efforts), h('span', 'dd-label', label));
     btn.replaceChildren(h('span', 'dd-label mb-name', name), ...(label ? [eff] : [])); // (a model without effort levels has none to show)
   }
 

@@ -56,7 +56,7 @@ for (const engine of ['claude', 'codex', 'gemini', 'fake-a', 'fake-b']) ({ sid: 
 await until(() => Object.values(sids).every((sid) => T.of(sid).some((e) => e.kind === 'state' && e.state === 'idle')), 30000, 'every engine answered');
 
 const tab = (name) => page.locator('#usageProvider button', { hasText: name });
-const LABELS = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', 'fake-a': 'Fake A', 'fake-b': 'Fake B' };
+const LABELS = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Google', 'fake-a': 'Fake A', 'fake-b': 'Fake B' };
 // What the page is made of, the numbers left out: every title, row name and control, in order, with the card it is in.
 const frame = () => page.evaluate(() => {
   const seen = (el) => el.getClientRects().length > 0, out = [];
@@ -111,7 +111,7 @@ for (const [engine, want] of [['claude', `${last.five.pct}% ${last.week.pct}%`],
   // (and the turn of the conversation above, by the fixture's model, which has no price: 40000 in, 30000 of it cached, 2000 out)
   check(rows.length >= 24 && Math.abs(sum(1) - 24 * 0.23) < 1e-9 && sum(2) === 25 * 50000 + 10000 && sum(3) === 25 * 50000 + 30000 && sum(4) === 25 * 10000 + 2000 && sum(5) === 110000 + 42000, `Codex's answers add up as Claude's do, the tokens with no price apart (${[1, 2, 3, 4, 5].map(sum)})`);
   // A model with no price is named on the page; once its maker's page has it, it is priced from there, every answer of it.
-  await tab('Codex').click();
+  await tab('OpenAI').click();
   const rest = () => page.locator('.usage-page .week-read').evaluate((el) => (el.classList.contains('rest') ? el.textContent : ''));
   await soon(rest, (t) => t === 'No price for fixture-model, gpt-unknown: not in the cost', 'Codex: the models whose work has no price are named under Daily peek');
   fs.mkdirSync(pages, { recursive: true });
@@ -119,7 +119,7 @@ for (const [engine, want] of [['claude', `${last.five.pct}% ${last.week.pct}%`],
   const priced = 24 * 0.23 + 0.05 * 1 + 0.05 * 0.1 + 0.01 * 2;
   await soon(async () => { const r = await ask('usageCost', { engine: 'codex' }); return [r.reduce((a, x) => a + x[1], 0), r.reduce((a, x) => a + x[5], 0)]; }, ([usd, none]) => Math.abs(usd - priced) < 1e-9 && none === 42000, 'its answers are priced from its maker\'s page, the fixture\'s model still not', 20000);
   await tab('Fake B').click();
-  await tab('Codex').click();
+  await tab('OpenAI').click();
   await soon(rest, (t) => t === 'No price for fixture-model: not in the cost', 'and it is no longer named');
   check((await ask('usageCost', { engine: 'fake-a' })).length === 1 && !(await ask('usageCost', { engine: 'fake-b' })).length && (await ask('usageCost', { engine: 'claude' })).every((r) => r.length === 6), 'and so do the engines of the contract');
 }
@@ -129,7 +129,7 @@ await soon(() => page.locator('.usage-page .chart-note').allInnerTexts(), (n) =>
 
 // ---- loading: what is on file at once, before any answer, for every engine ----
 const unroute = await routeCmd(page, ['usageHistory', 'usageForecast', 'usageCost', 'limits'], () => {}); // (nothing is answered)
-for (const name of ['Claude', 'Codex', 'Fake A']) {
+for (const name of ['Anthropic', 'OpenAI', 'Fake A']) {
   await tab('Fake B').click();
   await tab(name).click();
   await soon(lines, (n) => n >= 2, `${name}: the page drawn last is there at once, with no answer yet`, 1000);
@@ -137,7 +137,7 @@ for (const name of ['Claude', 'Codex', 'Fake A']) {
 await unroute();
 // A browser that has drawn none of it yet draws what the client has on file, before the machines have been asked: for an
 // engine whose login reports no limits too (its samples are none, what its work cost is there).
-for (const [name, limits] of [['Claude', true], ['Codex', true], ['Codex', false]]) {
+for (const [name, limits] of [['Anthropic', true], ['OpenAI', true], ['OpenAI', false]]) {
   await tab('Fake B').click();
   await page.evaluate(() => localStorage.removeItem('iro-usage-page'));
   const late = await routeCmd(page, ['usageHistory', 'usageForecast', 'usageCost'], (route, c) => {
@@ -150,11 +150,11 @@ for (const [name, limits] of [['Claude', true], ['Codex', true], ['Codex', false
 }
 
 // ---- Usage Glance: every engine with limits, one under another, in the engines' order ----
-await tab('Codex').click();
+await tab('OpenAI').click();
 await page.evaluate(() => { document.getElementById('usageBack').click(); });
 const three = (n) => `${String(n).padStart(3, '0')}%`; // (the card's numbers: always three digits)
 const glance = () => page.locator('#usageBtn .uc-group').evaluateAll((els) => els.map((g) => `${g.querySelector('.uc-engine').firstChild.textContent} ${[...g.querySelectorAll('.uc-meter')].map((m) => m.lastChild).map((x) => x.textContent).join(' ')}`).join(' | '));
-await soon(glance, (t) => t.startsWith(`Claude ${three(last.five.pct)} ${three(last.week.pct)} | Codex ${three(codexFive)} ${three(last.week.pct + 1)}`) && !t.includes('Fake B'), 'the card stacks every engine\'s limits (Fake B, with none, is left out)');
+await soon(glance, (t) => t.startsWith(`Anthropic ${three(last.five.pct)} ${three(last.week.pct)} | OpenAI ${three(codexFive)} ${three(last.week.pct + 1)}`) && !t.includes('Fake B'), 'the card stacks every engine\'s limits (Fake B, with none, is left out)');
 
 // One line a limit, and beside the engine's name what Daily peek has under today and under the week.
 const lines1 = await page.locator('#usageBtn [data-engine=codex] .uc-meter').evaluateAll((els) => els.map((m) => {
@@ -199,13 +199,13 @@ await page.locator('.modal .set-tab[data-tab="codex"]').click();
 const enabledBox = page.locator('.modal input[name="codex-enabled"]');
 check(await enabledBox.isChecked(), 'Settings: Codex is enabled to begin with, in its tab\'s first row');
 await enabledBox.uncheck();
-await soon(glance, (t) => !t.includes('Codex') && t.startsWith('Claude'), 'switched off: Codex leaves the card');
+await soon(glance, (t) => !t.includes('OpenAI') && t.startsWith('Anthropic'), 'switched off: OpenAI leaves the card');
 await page.keyboard.press('Escape');
 await page.click('#usageBtn');
-await soon(tabsNow, (t) => t === 'Claude,Gemini,Fake A,Fake B', 'and the usage page\'s tabs');
+await soon(tabsNow, (t) => t === 'Anthropic,Google,Fake A,Fake B', 'and the usage page\'s tabs');
 await page.click('#usageBack');
 await newDraft(page, work);
-await soon(() => page.locator('.draft-engine button').allInnerTexts().then((t) => t.join()), (t) => !!t && !t.includes('Codex'), 'and a new session\'s engines');
+await soon(() => page.locator('.draft-engine button').allInnerTexts().then((t) => t.join()), (t) => !!t && !t.includes('OpenAI'), 'and a new session\'s engines');
 await page.locator(`.sess[data-sid="${sids.codex}"]`).click();
 await page.locator('#modelBtn').click();
 await soon(() => page.locator('.model-pop .mp-tabs button').count(), (n) => n === 5, 'its own session\'s model panel still has its tab');
@@ -214,7 +214,7 @@ await openSettings(page);
 await page.locator('.modal .set-tab[data-tab="codex"]').click();
 await enabledBox.check();
 await page.keyboard.press('Escape');
-await soon(glance, (t) => t.includes('Codex'), 'switched on again: back on the card');
+await soon(glance, (t) => t.includes('OpenAI'), 'switched on again: back on the card');
 
 // ---- /usage: one dialog ----
 const dialogs = {};
@@ -238,7 +238,7 @@ check(['claude', 'codex', 'gemini', 'fake-a'].every((e) => dialogs[e].limits[0] 
   await soon(codexCard, (t) => t === '0,2', 'an answer that brings no limits: Codex keeps its name and costs on the card, with no bars', 10000);
   await page.locator('#usageBtn').screenshot({ path: path.join(work, 'card-no-limits.png') });
   await page.click('#usageBtn');
-  await tab('Codex').click();
+  await tab('OpenAI').click();
   await soon(() => page.locator('.usage-page .chart-note').allInnerTexts(), (n) => n.filter((x) => /No plan limits reported/.test(x)).length === 2, 'and its limit charts say there are none');
   await page.screenshot({ path: path.join(work, 'usage-no-limits.png') });
 }

@@ -63,7 +63,7 @@ await page.route('**/cmd', async (route) => {
 });
 await newDraft(page, work);
 const engines = page.getByRole('group', { name: 'Session engine' });
-await engines.getByRole('button', { name: 'Codex' }).click();
+await engines.getByRole('button', { name: 'OpenAI' }).click();
 check(await page.locator('#mode').isHidden() && await page.locator('.engine-access .dd-btn').count() === 1, 'a Codex draft has the engine’s permission control, not Claude’s');
 await until(async () => /Fixture mini/.test(await page.locator('#modelBtn .mb-name').innerText()), 8000, 'the model button shows the default from Settings');
 check((await page.locator('#modelBtn .dd-effort').innerText()).trim() === 'low', 'and the effort');

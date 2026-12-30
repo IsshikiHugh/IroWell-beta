@@ -98,7 +98,7 @@ const tokens = (text) => Math.max(1, Math.ceil(String(text).length / 4));
 const folderOwn = (cwd) => { try { return JSON.parse(fs.readFileSync(path.join(cwd, '.fake-engine.json'), 'utf8')) || {}; } catch { return {}; } };
 const accessIn = (cwd) => ({ ...ACCESS.default, ...folderOwn(cwd).access });
 
-export function fakeEngine({ id = 'fake-a', label = 'Fake A', vendor = 'Nobody', without = [], script = [], pace = 2 } = {}) {
+export function fakeEngine({ id = 'fake-a', label = 'Fake A', vendor = label, without = [], script = [], pace = 2 } = {}) {
   const off = Array.isArray(without) ? Object.fromEntries(without.map((f) => [f, 'switched off'])) : { ...without };
   for (const [f, { needs = [] }] of Object.entries(FEATURES)) { const n = needs.find((x) => off[x]); if (n) off[f] ||= off[n]; } // (what needs it goes too)
   return defineEngine({

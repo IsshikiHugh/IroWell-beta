@@ -63,7 +63,8 @@ export function createEngines({ call, open, defaults, enabled, mount, changed, a
   function label(s) {
     const { name, effort, models, model } = running(s);
     const why = missing(s, 'model.list') || (s.draft ? '' : missing(s, 'model.switch'));
-    return { name: name || 'Model', effort, text: models.find((m) => m.id === model)?.efforts?.find((e) => e.id === effort)?.label || '', why };
+    const efforts = models.find((m) => m.id === model)?.efforts || [];
+    return { name: name || 'Model', effort, efforts, text: efforts.find((e) => e.id === effort)?.label || '', why };
   }
   // The model panel's side for an engine (app.js openModelPanel).
   async function picker(s) {

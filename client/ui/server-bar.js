@@ -34,7 +34,7 @@ export function createServerBar(context) {
     const btn = h('button', 'primary', 'Log in');
     btn.id = 'loginBtn';
     btn.onclick = () => showAccount(id);
-    box.append(h('b', null, `${context.engines.of(id)?.label || x.label || id} is not logged in`), h('span', null, ` on ${signinOf.host}.`), btn);
+    box.append(h('b', null, `${context.engines.of(id)?.vendor || x.label || id} is not logged in`), h('span', null, ` on ${signinOf.host}.`), btn);
     if (x.command) {
       const cmd = h('code', null, x.command);
       cmd.title = 'Click to copy';

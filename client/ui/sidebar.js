@@ -454,8 +454,8 @@ export function createSidebar({ sessions, current, call, post, engines, forwarde
     all.type = 'checkbox';
     allLab.append(all, 'include headless / automated runs');
     const engine = h('select'); engine.id = 'historyEngine';
-    for (const { id, label } of engines.list) {
-      const o = h('option', null, label), why = engines.missing({ engine: id }, 'history');
+    for (const { id, vendor } of engines.list) {
+      const o = h('option', null, vendor), why = engines.missing({ engine: id }, 'history');
       Object.assign(o, { value: id, disabled: !!why, title: why });
       engine.append(o);
     }

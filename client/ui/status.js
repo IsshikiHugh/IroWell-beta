@@ -75,7 +75,7 @@ export function createStatus(context) {
     if (!first) return renderUsageCard();
     if ($('usageView').hidden) { usageEngine = first; renderUsageCard(); } else showUsagePage({ quiet: true, engine: first });
   }
-  const usageLabel = (id) => context.engineList().find((e) => e.id === id)?.label || id;
+  const usageLabel = (id) => context.engineList().find((e) => e.id === id)?.vendor || id;
   // The engines one under another, in the order of the engines (those switched on in Settings): the name with what its work
   // cost today and this week, as under Daily peek, then its limits, those it has. One with neither is left out.
   function renderUsageCard() {
@@ -84,7 +84,7 @@ export function createStatus(context) {
       const { limits, forecast, cost } = levelOf(e.id), any = limits?.five || limits?.week;
       if (!any && !cost?.rows.length) continue;
       const g = h('span', 'uc-group', null, { dataset: { engine: e.id } }), head = h('span', 'uc-engine');
-      head.append(h('span', null, e.label));
+      head.append(h('span', null, e.vendor));
       if (cost?.rows.length) {
         const { day, week } = spentNow(cost.rows, context.clockNow()), spent = h('span', 'uc-spent', null, { title: `Today ${day} · this week ${week}\nat API rates` });
         spent.append(h('span', null, day), h('span', null, week));

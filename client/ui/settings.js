@@ -51,7 +51,7 @@ export function openSettings(ctx) {
   const enabled = (id) => !st.disabledEngines?.includes(id);
 
   async function general(pane) {
-    const engine = select('default-engine', [['', 'Remember per project'], ...ctx.engines.filter((e) => enabled(e.id)).map((e) => [e.id, `${e.label} (${e.vendor})`])], st.defaultEngine, v => save({ defaultEngine: v || null }));
+    const engine = select('default-engine', [['', 'Remember per project'], ...ctx.engines.filter((e) => enabled(e.id)).map((e) => [e.id, e.vendor])], st.defaultEngine, v => save({ defaultEngine: v || null }));
     pane.append(group(`On this host (${host})`),
       row('Theme colour', 'The page colour when a session has none of its own (/color)', select('theme', [['', 'Clay (built in)'], ...ctx.colors.map(n => [n, n[0].toUpperCase() + n.slice(1)])], st.color, v => ctx.setThemeColor(v))),
       row('New session engine', 'Remember each project’s last choice, or start with a fixed engine', engine),
@@ -79,31 +79,31 @@ export function openSettings(ctx) {
       lock();
     };
     lock();
-    r.append(about('span', 'Enabled', `Off: ${e.label} is hidden everywhere but here (new sessions, models, usage)`), saved, box);
+    r.append(about('span', 'Enabled', `Off: ${e.vendor} is hidden everywhere but here (new sessions, models, usage)`), saved, box);
     return r;
   }
   // An engine on the contract (engines.js): whether it is on, its runtime and account, what its new sessions start with
   // here, and its MCP servers, each where the engine has it.
   async function engineTab(pane, e) {
     const has = (f) => e.supports[f] === true, op = (name, args = {}) => ctx.call('engine', { engine: e.id, op: name, args }, { quiet: true });
-    const on = enabledRow(e), loading = note(`Loading ${e.label}…`);
+    const on = enabledRow(e), loading = note(`Loading ${e.vendor}…`);
     pane.append(on, loading);
     const [rt, models, access] = await Promise.all([op('runtime'), has('model.list') ? op('models', { cwd: ctx.cwd }) : null, has('access') ? op('access', { cwd: ctx.cwd }) : null]);
     if (!loading.isConnected) return;
-    loading.replaceWith(link('Runtime & account', rt?.ok ? `${e.label} ${rt.version || ''}`.trim() : rt?.why || `${e.label} can’t run on ${host}`, 'Open', () => ctx.openAccount(e.id)));
+    loading.replaceWith(link('Runtime & account', rt?.ok ? `${e.label} ${rt.version || ''}`.trim() : rt?.why || `${e.vendor} can’t run on ${host}`, 'Open', () => ctx.openAccount(e.id)));
     if (!rt?.ok) return;
-    const own = `Use ${e.label} config`, defaults = h('div');
+    const own = `Use ${e.vendor} config`, defaults = h('div');
     const update = (values) => save({ engine: e.id, defaults: values }).then((ok) => { if (ok) paint(); return ok; });
     function paint() {
       const def = st.engineDefaults?.[e.id] || {}, list = models?.models || [];
       const model = list.find((m) => m.id === (def.model || models?.default));
-      defaults.replaceChildren(group('New session defaults'), note(`Defaults apply to new ${e.label} sessions on ${host}.`));
+      defaults.replaceChildren(group('New session defaults'), note(`Defaults apply to new ${e.vendor} sessions on ${host}.`));
       if (has('model.list')) defaults.append(
-        row('Model', models ? `${e.label}’s own: ${list.find((m) => m.id === models.default)?.label || models.default || 'its default'}` : `${e.label} gives no list of models here`,
+        row('Model', models ? `${e.vendor}’s own: ${list.find((m) => m.id === models.default)?.label || models.default || 'its default'}` : `${e.vendor} gives no list of models here`,
           select(`${e.id}-model`, [['', own], ...list.map((m) => [m.id, m.label])], def.model, (v) => update({ model: v || null, effort: null }))),
         row('Effort', 'How much it thinks before answering', select(`${e.id}-effort`, [['', own], ...(model?.efforts || []).map((x) => [x.id, x.label])], def.effort, (v) => update({ effort: v || null }))));
       for (const g of access?.groups || []) {
-        defaults.append(row(g.label, `${e.label}’s own: ${g.options.find((o) => o.id === access.default?.[g.id])?.label || 'its default'}`,
+        defaults.append(row(g.label, `${e.vendor}’s own: ${g.options.find((o) => o.id === access.default?.[g.id])?.label || 'its default'}`,
           select(`${e.id}-access-${g.id}`, [['', own], ...g.options.map((o) => ({ value: o.id, label: o.label, description: o.description, disabled: !!o.disabled }))], def.access?.[g.id], async (v) => {
             const o = g.options.find((x) => x.id === v);
             if (o?.confirm && !await ask(o.confirm, { ok: o.label })) return false;
@@ -116,14 +116,14 @@ export function openSettings(ctx) {
     paint();
     pane.append(defaults);
     pane.append(group('Environment'));
-    if (!has('mcp.status')) return void pane.append(row('MCP servers', e.supports['mcp.status']?.why || `${e.label} doesn’t say`, h('span')));
+    if (!has('mcp.status')) return void pane.append(row('MCP servers', e.supports['mcp.status']?.why || `${e.vendor} doesn’t say`, h('span')));
     const mcp = details('MCP servers'), list = h('div');
     mcp.append(list);
     list.append(note('Loading…'));
     // Each server with its controls, and a row to add one. Without mcp.manage the controls are there, greyed, with the
     // engine's reason. After each change the list is read again; what the change said stays on its row (the add row: '').
     const where = { cwd: ctx.cwd, ...(ctx.engine === e.id && ctx.nativeSessionId ? { id: ctx.nativeSessionId } : {}) };
-    const off = has('mcp.manage') ? '' : e.supports['mcp.manage']?.why || `${e.label} doesn’t say`;
+    const off = has('mcp.manage') ? '' : e.supports['mcp.manage']?.why || `${e.vendor} doesn’t say`;
     const state = { connected: 'Connected', starting: 'Connecting', failed: 'Failed', signin: 'Needs sign-in', off: 'Off', unknown: 'State unknown' };
     const said = new Map();
     const control = (el) => { if (off) { el.disabled = true; el.title = off; } return el; };
@@ -199,7 +199,7 @@ export function openSettings(ctx) {
     await (e ? engineTab(pane, e) : general(pane));
   }
   for (const name of ['general', ...ctx.engines.map((e) => e.id)]) {
-    tabs.append(button(name === 'general' ? 'General' : ctx.engines.find((e) => e.id === name).label, () => show(name),
+    tabs.append(button(name === 'general' ? 'General' : ctx.engines.find((e) => e.id === name).vendor, () => show(name),
       { cls: 'set-tab', dataset: { tab: name }, id: `settings-tab-${name}`, role: 'tab', 'aria-controls': `settings-${name}` }));
   }
   void show(ctx.engines.some((e) => e.id === ctx.engine) ? ctx.engine : 'general');

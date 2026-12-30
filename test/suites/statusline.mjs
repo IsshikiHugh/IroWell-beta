@@ -41,7 +41,7 @@ check(await page.locator('header .head-sub #sb-sid').count() === 1 && await page
 check(await page.evaluate(() => [...document.querySelectorAll('#statusbar select')].every((s) => getComputedStyle(s).opacity === '0' || !s.offsetParent)), 'the native selects are hidden');
 check(await page.locator('#statusbar .dd-btn').count() === 2, 'two pickers: mode, and model with effort');
 check(await page.locator('#statusbar .dd-modepick .mode-dot').count() === 1, 'the mode picker shows a coloured dot');
-check(await page.locator('#modelBtn .bars > span').count() === 5 && /Large/.test(await page.locator('#modelBtn').textContent()), 'one button shows the model and the effort');
+check(await page.locator('#modelBtn .bars > span').count() === 4 && await page.locator('#modelBtn .bars > span.on').count() === 2 && /Large/.test(await page.locator('#modelBtn').textContent()), 'one button shows the model and effort bars matching its levels (4 total, 2 lit for Medium)');
 
 // ---- what it shows ----
 check(await page.inputValue(MODE) === 'ask', `the mode (${await page.inputValue(MODE)})`);
@@ -67,7 +67,7 @@ await page.keyboard.press('Enter');
 // (the page draws it from the same event the stream has: either may come first)
 const raised = await until(async () => effortSet() && await effortShown() !== effBefore, 10000, 'the daemon recording the effort, and the page showing it') && effortSet();
 const effAfter = await effortShown();
-check(effAfter !== effBefore && !!raised, `button → panel → → raises the effort, recorded for the next message (${effBefore} → ${effAfter}, ${raised})`);
+check(effAfter !== effBefore && !!raised && await page.locator('#modelBtn .bars > span').count() === 4 && await page.locator('#modelBtn .bars > span.on').count() === 3, `button → panel → → raises the effort, recorded for the next message (${effBefore} → ${effAfter}, ${raised})`);
 
 // ⌥M toggles it: open, then ⌥M again closes it, applying the change (←); Esc closes it too
 await page.click('#input');

@@ -74,18 +74,21 @@ export function modelsOf(sessionResult, cliText = '') {
 }
 
 // ---- permissions (access) ----
-// Plan mode is not offered in IroWell for any engine.
+// Plan mode is not offered in IroWell for any engine. Bypass is enforced per-session by IroWell's ACP permission
+// handler on top of Antigravity's `auto` mode (so `--dangerously-skip-permissions` never leaks across sessions).
 const MODE_META = {
   'default': { label: 'Ask before edits', description: 'Ask before edits and commands, per your permission settings', tone: 'ask', cycle: true },
   'accept-edits': { label: 'Accept edits', description: 'Approve file edits in the workspace without asking', tone: 'auto', cycle: true },
   'auto': { label: 'Auto', description: 'Approve edits and safe commands; ask before irreversible actions', tone: 'auto', cycle: true },
+  'bypass': { label: 'Bypass permissions', description: 'Runs every tool without asking', tone: 'open', confirm: 'Gemini will run every tool without asking you first.' },
 };
 export function accessOf(sessionResult) {
   const raw = sessionResult?.modes?.availableModes || sessionResult?.configOptions?.find((o) => o.id === 'mode' || o.category === 'mode')?.options?.map((o) => ({ id: o.value, name: o.name, description: o.description })) || null;
   const list = raw?.length ? raw.filter((m) => m.id !== 'plan') : Object.keys(MODE_META).map((id) => ({ id }));
+  if (!list.some((m) => m.id === 'bypass')) list.push({ id: 'bypass' });
   const options = list.map((m) => {
     const meta = MODE_META[m.id] || { label: m.name || m.id, tone: 'ask' };
-    return { id: m.id, label: meta.label, ...defined({ description: m.description || meta.description || null }), tone: meta.tone, ...(meta.cycle ? { cycle: true } : {}) };
+    return { id: m.id, label: meta.label, ...defined({ description: m.description || meta.description || null }), tone: meta.tone, ...(meta.cycle ? { cycle: true } : {}), ...(meta.confirm ? { confirm: meta.confirm } : {}) };
   });
   const cur = sessionResult?.modes?.currentModeId || sessionResult?.configOptions?.find((o) => o.id === 'mode' || o.category === 'mode')?.currentValue;
   const def = options.some((o) => o.id === cur) ? cur : options[0]?.id;

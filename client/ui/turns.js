@@ -138,7 +138,7 @@ export function createTurns(context) {
       const pick = h('div', 'seg draft-engine');
       pick.setAttribute('role', 'group');
       pick.setAttribute('aria-label', 'Session engine');
-      pick.append(...engineSeg(s.engine, (e) => e.label, (engine) => { switchEngine(s, engine); context.input.focus(); }));
+      pick.append(...engineSeg(s.engine, (e) => e.vendor, (engine) => { switchEngine(s, engine); context.input.focus(); }));
       intro.append(h('div', 'di-t', 'New session'), h('div', 'di-dir', context.tilde(s.cwd)), pick);
       f.append(intro);
       return renderControls();

@@ -16,7 +16,9 @@ const { home, appData } = geminiFixture(work);
   check(parsed.models.length === 2 && parsed.models[0].efforts?.map((e) => e.id).join() === 'low,high' && !parsed.models[1].efforts, `CLI model fallback groups efforts per base model (${JSON.stringify(parsed)})`);
 
   const acc = accessOf({ modes: { currentModeId: 'plan', availableModes: [{ id: 'default', name: 'Default' }, { id: 'auto', name: 'Auto' }, { id: 'plan', name: 'Plan' }] } });
+  const bypass = acc.groups[0].options.find((o) => o.id === 'bypass');
   check(!acc.groups[0].options.some((o) => o.id === 'plan') && acc.default.mode === 'default', 'plan mode is excluded and falls back to default');
+  check(!!bypass && bypass.tone === 'open' && !!bypass.confirm && !bypass.cycle, `bypass mode is offered with confirmation and excluded from ⇧Tab cycle (${JSON.stringify(bypass)})`);
 
   const diffItem = toolItem({ toolCallId: 'tc1', kind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'a.txt', oldText: 'one\ntwo\n', newText: 'one\nTHREE\n' }] }, { turn: 't1', phase: 'end', cwd: work, time: 1 });
   check(diffItem.tool === 'edit' && diffItem.files[0].path === path.join(work, 'a.txt') && diffItem.files[0].added === 1 && diffItem.files[0].removed === 1 && /\-two\n\+THREE/.test(diffItem.files[0].diff), `ACP diff block translates to unified diff (${JSON.stringify(diffItem.files[0])})`);
@@ -51,12 +53,45 @@ const { home, appData } = geminiFixture(work);
   const editEv = events.find((x) => x.sid === 'g1' && x.e.type === 'item' && x.e.kind === 'tool' && x.e.tool === 'edit' && x.e.phase === 'end')?.e;
   check(!!editEv?.files?.[0]?.diff && editEv.files[0].diff.includes('+hello world'), `live edit tool emits diff (${JSON.stringify(editEv)})`);
   const nativeId = events.find((x) => x.sid === 'g1' && x.e.type === 'session').e.id;
+
+  // Switching to bypass mid-turn immediately approves pending permission cards, auto-approves subsequent requests,
+  // survives model/effort config updates (ACP echoing `auto`), and switching back to default restores prompts.
+  await s.setAccess({ access: { mode: 'default' } });
+  const askBefore = events.filter((x) => x.sid === 'g1' && x.e.type === 'ask').length;
+  const endBefore = events.filter((x) => x.sid === 'g1' && x.e.type === 'turn.end').length;
+  await s.send({ text: 'approve' });
+  await until(() => events.filter((x) => x.sid === 'g1' && x.e.type === 'ask').length > askBefore, 10000, 'default mode prompts on permission request');
+  const pendingAsk = events.filter((x) => x.sid === 'g1' && x.e.type === 'ask').at(-1).e;
+  await s.setAccess({ access: { mode: 'bypass' } });
+  await until(() => events.some((x) => x.sid === 'g1' && x.e.type === 'ask.done' && x.e.id === pendingAsk.id && x.e.how === 'answered'), 10000, 'switching to bypass approves pending permission card at once');
+  await until(() => events.filter((x) => x.sid === 'g1' && x.e.type === 'turn.end').length > endBefore, 10000, 'unblocked turn finishes');
+
+  // Subsequent tool permission requests in bypass mode never emit an ask card; model switch does not downgrade bypass.
+  const askMid = events.filter((x) => x.sid === 'g1' && x.e.type === 'ask').length;
+  const endMid = events.filter((x) => x.sid === 'g1' && x.e.type === 'turn.end').length;
+  await s.send({ text: 'approve', model: 'gemini-4-carbon', effort: 'medium' });
+  await until(() => events.filter((x) => x.sid === 'g1' && x.e.type === 'turn.end').length > endMid, 10000, 'bypass turn finishes without asking');
+  const lastSettings = events.filter((x) => x.sid === 'g1' && x.e.type === 'settings').at(-1)?.e.settings;
+  check(events.filter((x) => x.sid === 'g1' && x.e.type === 'ask').length === askMid, 'bypass mode emits no permission card');
+  check(lastSettings?.access?.mode === 'bypass', `bypass survives model/effort config updates (${JSON.stringify(lastSettings)})`);
+
+  // Switching back to default restores interactive permission prompts.
+  await s.setAccess({ access: { mode: 'default' } });
+  const endBack = events.filter((x) => x.sid === 'g1' && x.e.type === 'turn.end').length;
+  await s.send({ text: 'approve' });
+  await until(() => events.filter((x) => x.sid === 'g1' && x.e.type === 'ask').length > askMid, 10000, 'switching back to default prompts again');
+  const backAsk = events.filter((x) => x.sid === 'g1' && x.e.type === 'ask').at(-1).e;
+  await s.answer({ id: backAsk.id, choice: backAsk.choices[0].id });
+  await until(() => events.filter((x) => x.sid === 'g1' && x.e.type === 'turn.end').length > endBack, 10000, 'default turn finishes after approval');
+
   await s.stop();
 
-  // Transcript spend: fixture wrote 800 uncached + 400 cached = 1200 input, 150 output on gemini-4-neon-high ($3/$0.15/$15 per 1M).
+  // Transcript spend: fixture wrote 4 turns (800 uncached + 400 cached = 1200 input, 150 output each);
+  // first 2 turns on gemini-4-neon-high ($3/$0.15/$15 per 1M).
   const { rows } = await api.spend({ from: Date.now() - 60000, id: nativeId });
+  const neonRow = rows.find((r) => r.model === 'gemini-4-neon-high');
   const expectedCost = PRICES.cost('gemini-4-neon-high', Date.now(), { input: 1200, cached: 400, output: 150 });
-  check(rows.length === 1 && rows[0].tokens.input === 1200 && rows[0].tokens.cached === 400 && Math.abs(rows[0].cost - expectedCost) < 1e-12, `spend counts total input and official API cost (${JSON.stringify(rows[0])})`);
+  check(!!neonRow && neonRow.tokens.input === 1200 && neonRow.tokens.cached === 400 && Math.abs(neonRow.cost - expectedCost) < 1e-12, `spend counts total input and official API cost (${JSON.stringify(neonRow)})`);
 }
 
 // ---- daemon integration: start a Gemini session through server/daemon.mjs ----

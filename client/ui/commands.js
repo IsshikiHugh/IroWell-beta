@@ -186,7 +186,7 @@ export function createCommands(context) {
   function showAccount(id = context.sessions[context.current]?.engine) {
     const engine = context.engines.of(id);
     if (!engine) return tell('Reconnect to update this server first');
-    const body = context.openModal(`${engine.label} · runtime and account`);
+    const body = context.openModal(`${engine.vendor} · runtime and account`);
     body.parentElement.style.width = 'min(560px, 100%)'; // (as Settings, which opens it)
     const me = accountView = { id, ...openAccount({ engine, body, ask,
       op: (op, args, failed) => context.call('engine', { engine: id, op, args }, failed ? { failed } : {}),
