@@ -488,6 +488,7 @@ function create(host) {
 
   // ---- engine-level operations ----
   async function account() {
+    if (!installation.status().installed) throw new Error('Antigravity CLI (agy) is not installed on this host');
     try {
       const out = await installation.cli(['login', '--status'], { timeout: 15000 });
       return accountOf(out, tierCache);

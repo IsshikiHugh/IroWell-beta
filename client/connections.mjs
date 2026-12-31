@@ -126,7 +126,7 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
       ready: u.ready, stale: u.stale, retry: u.retry,
       // Whether each engine with an account is signed in there ({ id: { label, signedIn, command? } }): the page's notice.
       signins: c.up ? c.signins || {} : {},
-      deploy: u.deploy, canDeploy: u.canDeploy, deploying: u.deploying, stopped: c.stopped,
+      deploy: u.deploy, canDeploy: u.canDeploy, deploying: u.deploying, stopped: !c.up && c.stopped,
       // A server reached over ssh: its ports this computer reaches as localhost (the Ports dialog).
       ports: ports.list(c),
       progress: u.progress,
