@@ -31,7 +31,8 @@ export default defineEngine({
 
     'fork': no('Antigravity ACP only forks at the latest turn, not from an earlier turn'),
     'rewind': no('Antigravity ACP does not expose conversation rewind'),
-    'history': no('Antigravity CLI and ACP have no way to rename a conversation in their own history list'),
+    'history': true,
+    'history.rename': no('Antigravity CLI and ACP have no way to rename a conversation in their own history list'),
 
     'input.images': true,
     'input.commands': true,

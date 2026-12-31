@@ -599,7 +599,7 @@ export function createCore({ dir, hostName = '', engines, sessions, remote = () 
       const { s, engine, id } = known(args), title = String(args.title || '').trim().slice(0, 120);
       if (!title) return;
       if (s) { s.named = true; retitle(s, title); } else { write(engine, id, { title }); emit(args.sid, { kind: 'meta', engine, nativeSessionId: id, title }); }
-      if (id && !api(engine).missing('history', s?.id)) return api(engine).rename({ id, title, cwd: s?.cwd }).catch((e) => log(`[${engine}] rename`, e.message));
+      if (id && !api(engine).missing('history.rename', s?.id)) return api(engine).rename({ id, title, cwd: s?.cwd }).catch((e) => log(`[${engine}] rename`, e.message));
     },
     setColor(_c, args) {
       const { s, engine, id } = known(args), color = args.color || null;

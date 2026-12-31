@@ -6,9 +6,9 @@ An engine is what runs a conversation: Claude Code, Codex, Gemini. Everything th
 
 |  | Supported | Not finished | Not possible |
 | --- | --- | --- | --- |
-| Claude | 25 of 27 | 0 | 2 |
-| Codex | 26 of 27 | 0 | 1 |
-| Gemini | 16 of 27 | 0 | 11 |
+| Claude | 26 of 28 | 0 | 2 |
+| Codex | 27 of 28 | 0 | 1 |
+| Gemini | 17 of 28 | 0 | 11 |
 
 **What the page does without a feature**
 
@@ -42,7 +42,7 @@ The engine can't do it.
 | `mcp.manage` | MCP servers: add, change, remove, switch on and off, sign in, reconnect | Antigravity CLI has no MCP OAuth login or live reconnect command | grey |
 | `fork` | /branch, and Branch from here | Antigravity ACP only forks at the latest turn, not from an earlier turn | grey |
 | `rewind` | Rewind to here (the conversation; files stay as they are) | Antigravity ACP does not expose conversation rewind | grey |
-| `history` | Past sessions: the list, reading one that isn’t attached, a new title shown in the engine’s own list | Antigravity CLI and ACP have no way to rename a conversation in their own history list | grey |
+| `history.rename` | A new title shown in the engine’s own list | Antigravity CLI and ACP have no way to rename a conversation in their own history list | fallback: IroWell keeps the new title in its own list |
 | `item.subagent` | A subagent’s steps inside its card | Antigravity ACP does not link a subagent’s steps to the agent call that started it | fallback: in one flat list |
 | `notice` | What a hook said, the API being retried, actions refused without asking you | Antigravity ACP does not emit separate hook, retry or auto-denial notices | absent |
 | `ask.question` | Question card (choices, your own answer, skip); an MCP server’s form or authorization page | Antigravity ACP does not expose a separate question or MCP form request | absent: the engine can only ask in its reply |
@@ -109,7 +109,8 @@ None.
 | --- | --- | --- | --- | --- | --- |
 | `fork` | /branch, and Branch from here | ✓ | ✓ | — | grey |
 | `rewind` | Rewind to here (the conversation; files stay as they are) | ✓ | ✓ | — | grey |
-| `history` | Past sessions: the list, reading one that isn’t attached, a new title shown in the engine’s own list | ✓ | ✓ | — | grey |
+| `history` | Past sessions: the list, and reading one that isn’t attached | ✓ | ✓ | ✓ | grey |
+| `history.rename` | A new title shown in the engine’s own list | ✓ | ✓ | — | fallback: IroWell keeps the new title in its own list |
 
 ### Input
 

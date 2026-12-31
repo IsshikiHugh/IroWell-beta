@@ -63,7 +63,8 @@ export const FEATURES = {
 
   'fork': may('session', '/branch, and Branch from here', 'grey'),
   'rewind': may('session', 'Rewind to here (the conversation; files stay as they are)', 'grey'),
-  'history': may('session', 'Past sessions: the list, reading one that isn’t attached, a new title shown in the engine’s own list', 'grey'),
+  'history': may('session', 'Past sessions: the list, and reading one that isn’t attached', 'grey'),
+  'history.rename': may('session', 'A new title shown in the engine’s own list', 'fallback', 'IroWell keeps the new title in its own list', ['history']),
 
   'input.images': may('input', 'Pasting images', 'grey'),
   'input.commands': may('input', 'The engine’s own commands and skills, offered in the composer', 'absent'),
@@ -320,7 +321,7 @@ export const OPS = {
   history: op('engine', ['history'], { 'cwd?': 'str', 'cursor?': 'str', 'limit?': 'num', 'all?': 'bool' },
     { sessions: list({ id: 'str', title: 'str', cwd: 'str', at: 'num', 'branch?': 'str', 'inUse?': one('yes', 'no', 'unknown') }), 'cursor?': 'str' }),
   read: op('engine', ['history'], { id: 'str', 'cwd?': 'str' }, { events: list('any') }), // (EVENTS, in the order things began: each item once, as it ended, no deltas; a request with how it was settled)
-  rename: op('engine', ['history'], { id: 'str', title: 'str', 'cwd?': 'str' }, DONE),
+  rename: op('engine', ['history.rename'], { id: 'str', title: 'str', 'cwd?': 'str' }, DONE),
   // The native id a process's environment names, and whether it is still part of something the engine runs elsewhere (a
   // tool call of the conversation open in another client of its own), which is not left behind. `ancestors`: the processes
   // above it, nearest first, each with whether it is itself one of this conversation's. `runtime`: the pid of the engine's

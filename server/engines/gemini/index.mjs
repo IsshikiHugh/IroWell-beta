@@ -10,7 +10,7 @@ import { defineEngine } from '../registry.mjs';
 import { within } from '../util.mjs';
 import { GeminiAcp, geminiInstallation } from './acp.mjs';
 import support from './support.mjs';
-import { accessOf, accountOf, commandsOf, isOwnToolsPermission, mcpServersOf, modelsOf, permissionOf, splitModelId, tokensOf, toolItem, turnEnd, windowsOf } from './translate.mjs';
+import { accessOf, accountOf, commandsOf, historyOf, isOwnToolsPermission, mcpServersOf, mergeTool, modelsOf, permissionOf, readEvents, splitModelId, tokensOf, toolItem, turnEnd, windowsOf } from './translate.mjs';
 import { costOf, geminiRows } from './usage.mjs';
 import { PAGE, PRICES, pageName, parsePage } from './prices.mjs';
 import { priceLearner } from '../../prices-learn.mjs';
@@ -33,6 +33,9 @@ function create(host) {
 
   const live = new Map(); // ACP sessionId -> session state
   const helpers = new Map(); // ACP sessionId -> helper agent state
+  const loading = new Map(); // ACP sessionId -> buffered session/load replay updates
+  const reading = new Map(); // ACP sessionId -> in-flight unattached read() promise
+  const opening = new Map(); // ACP sessionId -> in-flight resume promise
   let metaCache = null; // last ACP session/new result (models, modes, configOptions, _meta.antigravity.tier)
   let commandsCache = []; // last ACP available_commands_update list
   let tierCache = null; // last _meta.antigravity.tier
@@ -40,7 +43,22 @@ function create(host) {
   let signing = null; // { id, proc, url, done, error }
 
   // ---- session event helpers (strict order.mjs compliance) ----
-  const emit = (S, e) => { if (!S.over) host.event(S.sid, e); };
+  const emit = (S, e, run = S.run) => {
+    if (S.over) return;
+    host.event(S.sid, e);
+    // Keep completed turns' events as read() returns them (items at where they began, phase: 'end').
+    if (run && ['turn.start', 'item', 'turn.end', 'notice', 'ask', 'ask.done'].includes(e.type)) {
+      const log = run.log;
+      if (e.type === 'item') {
+        const kept = { ...e, phase: 'end' };
+        const at = log.findIndex((x) => x.type === 'item' && x.id === e.id);
+        if (at < 0) log.push(kept); else log[at] = kept;
+      } else {
+        log.push(e);
+      }
+      if (e.type === 'turn.end') S.history.push(...log);
+    }
+  };
   function tellSettings(S) {
     const now = { ...(S.model ? { model: S.model } : {}), ...(S.effort ? { effort: S.effort } : {}), ...(S.mode ? { access: { mode: S.mode } } : {}) };
     const text = JSON.stringify(now);
@@ -111,7 +129,7 @@ function create(host) {
     const usd = used.guess ? undefined : costOf(fullModel || S.model, used);
     S.lastUsage = used;
     S.run = null;
-    emit(S, turnEnd(run.id, result, { tokens: used, cost: usd ?? undefined, error, time: Date.now() }));
+    emit(S, turnEnd(run.id, result, { tokens: used, cost: usd ?? undefined, error, time: Date.now() }), run);
     S.stopped?.();
   }
   function lose(S, why) {
@@ -130,6 +148,7 @@ function create(host) {
     if (u.sessionUpdate === 'available_commands_update' && Array.isArray(u.availableCommands)) {
       commandsCache = u.availableCommands;
     }
+    if (loading.has(p.sessionId)) { loading.get(p.sessionId).push(u); return; }
     if (helpers.has(p.sessionId)) return helperUpdate(helpers.get(p.sessionId), u);
     const S = live.get(p.sessionId);
     if (!S || S.over) return;
@@ -317,56 +336,80 @@ function create(host) {
   }
 
   async function open(method, a) {
-    const append = [a.instructions, skillsNote(a.skills)].filter(Boolean).join('\n\n');
-    const params = {
-      cwd: a.cwd,
-      mcpServers: a.tools ? [acpToolsServer(a.tools)] : [],
-      ...(method === 'session/resume' ? { sessionId: a.id } : {}),
-      ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}),
-    };
-    const r = await acp.call(method, params);
-    const id = method === 'session/resume' ? (r?.sessionId || a.id) : r?.sessionId;
-    if (!id) throw new Error(`Gemini ${method} returned no session id`);
-    if (live.has(id)) throw new Error('This conversation is open already');
-    if (method === 'session/new') cacheSessionMeta(r);
-    else if (r?._meta?.antigravity?.tier) tierCache = r._meta.antigravity.tier;
-
-    const split = splitModelId(r?.models?.currentModelId);
-    const rawMode = r?.modes?.currentModeId || r?.configOptions?.find((o) => o.id === 'mode' || o.category === 'mode')?.currentValue || '';
-    const S = {
-      sid: a.sid, id, cwd: a.cwd, toolsName: a.tools?.name || null, over: false,
-      run: null, turnSeq: 0, asks: new Map(), pendingNotes: [],
-      model: split.base || '', effort: split.effort || '',
-      acpMode: rawMode,
-      mode: rawMode === 'plan' ? 'default' : (rawMode || 'default'),
-      told: '', context: null, lastUsage: null,
-    };
-    if (Array.isArray(r?.configOptions)) applyConfigOptions(S, r.configOptions);
-    live.set(id, S);
-    try {
-      emit(S, { type: 'session', id });
-      // Never leave a session in plan mode (IroWell doesn't offer plan mode for any engine).
-      if (S.acpMode === 'plan' && !a.settings?.access) {
-        await acp.call('session/set_mode', { sessionId: id, modeId: 'default' }).catch(() => {});
-        S.acpMode = 'default';
-        S.mode = 'default';
-      }
-      if (a.settings) await applySettings(S, a.settings);
-      else tellSettings(S);
-      return handle(S);
-    } catch (e) {
-      S.over = true;
-      live.delete(id);
-      await acp.call('session/close', { sessionId: id }).catch(() => {});
-      throw e;
+    const isResume = method === 'session/resume';
+    if (isResume) {
+      if (reading.has(a.id)) await reading.get(a.id).catch(() => {});
+      if (live.has(a.id)) throw new Error('This conversation is open already');
     }
+    const work = (async () => {
+      const append = [a.instructions, skillsNote(a.skills)].filter(Boolean).join('\n\n');
+      const params = {
+        cwd: a.cwd,
+        mcpServers: a.tools ? [acpToolsServer(a.tools)] : [],
+        ...(isResume ? { sessionId: a.id } : {}),
+        ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}),
+      };
+      const replayed = [];
+      let r;
+      if (isResume) {
+        loading.set(a.id, replayed);
+        try {
+          try { r = await acp.call('session/load', params); }
+          catch (e) { if (e?.code !== -32601) throw e; replayed.length = 0; r = await acp.call('session/resume', params); }
+        } finally { loading.delete(a.id); }
+      } else {
+        r = await acp.call(method, params);
+      }
+      const id = isResume ? (r?.sessionId || a.id) : r?.sessionId;
+      if (!id) throw new Error(`Gemini ${method} returned no session id`);
+      if (live.has(id)) throw new Error('This conversation is open already');
+      if (!isResume) cacheSessionMeta(r);
+      else if (r?._meta?.antigravity?.tier) tierCache = r._meta.antigravity.tier;
+
+      const split = splitModelId(r?.models?.currentModelId);
+      const rawMode = r?.modes?.currentModeId || r?.configOptions?.find((o) => o.id === 'mode' || o.category === 'mode')?.currentValue || '';
+      const initialHistory = isResume ? readEvents(replayed, { cwd: a.cwd }) : [];
+      const S = {
+        sid: a.sid, id, cwd: a.cwd, toolsName: a.tools?.name || null, over: false,
+        run: null, turnSeq: initialHistory.filter((e) => e.type === 'turn.start').length, asks: new Map(), pendingNotes: [],
+        history: initialHistory,
+        model: split.base || '', effort: split.effort || '',
+        acpMode: rawMode,
+        mode: rawMode === 'plan' ? 'default' : (rawMode || 'default'),
+        told: '', context: null, lastUsage: null,
+      };
+      if (Array.isArray(r?.configOptions)) applyConfigOptions(S, r.configOptions);
+      live.set(id, S);
+      try {
+        emit(S, { type: 'session', id });
+        // Never leave a session in plan mode (IroWell doesn't offer plan mode for any engine).
+        if (S.acpMode === 'plan' && !a.settings?.access) {
+          await acp.call('session/set_mode', { sessionId: id, modeId: 'default' }).catch(() => {});
+          S.acpMode = 'default';
+          S.mode = 'default';
+        }
+        if (a.settings) await applySettings(S, a.settings);
+        else tellSettings(S);
+        return handle(S);
+      } catch (e) {
+        S.over = true;
+        live.delete(id);
+        await acp.call('session/close', { sessionId: id }).catch(() => {});
+        throw e;
+      }
+    })();
+    if (isResume) {
+      opening.set(a.id, work);
+      return work.finally(() => { if (opening.get(a.id) === work) opening.delete(a.id); });
+    }
+    return work;
   }
 
   function handle(S) {
     const idle = () => { if (S.over) throw new Error('This conversation has ended'); if (S.run) throw new Error('A turn is running'); };
     function startPrompt(promptBlocks, { userText = null, images = [], compacting = false, inputText = '' }) {
       const turn = `t${++S.turnSeq}`;
-      S.run = { id: turn, seq: 0, stream: null, tools: new Map(), inputText, outputText: '', compacting };
+      S.run = { id: turn, seq: 0, stream: null, tools: new Map(), log: [], inputText, outputText: '', compacting };
       emit(S, { type: 'turn.start', turn, by: 'user', at: Date.now() });
       if (userText !== null) {
         emit(S, { type: 'item', id: `${turn}:user`, turn, kind: 'user', phase: 'end', at: Date.now(), text: userText, ...(images.length ? { images } : {}) });
@@ -556,22 +599,39 @@ function create(host) {
       if (!commandsCache.length) await ensureMeta(cwd);
       return commandsOf(commandsCache, host.skills());
     },
+    async history({ cwd, cursor, limit = 50 } = {}) {
+      const isOffset = typeof cursor === 'string' && cursor.startsWith('offset:');
+      const offset = isOffset ? Math.max(0, Number(cursor.slice('offset:'.length)) || 0) : 0;
+      const r = await acp.call('session/list', { ...(cwd ? { cwd } : {}), ...(!isOffset && cursor ? { cursor } : {}) });
+      return historyOf(r, { cwd, liveIds: live, ignoreIds: helpers, limit, offset });
+    },
+    async read({ id, cwd } = {}) {
+      if (opening.has(id)) await opening.get(id).catch(() => {});
+      if (live.has(id)) return { events: live.get(id).history.slice() };
+      if (reading.has(id)) return reading.get(id);
+      const work = (async () => {
+        let dir = cwd;
+        if (!dir) {
+          const list = await acp.call('session/list', {}).catch(() => null);
+          dir = list?.sessions?.find((s) => s.sessionId === id)?.cwd || os.homedir();
+        }
+        const updates = [];
+        loading.set(id, updates);
+        try {
+          await acp.call('session/load', { sessionId: id, cwd: dir, mcpServers: [] });
+        } finally {
+          loading.delete(id);
+          if (!live.has(id)) await acp.call('session/close', { sessionId: id }).catch(() => {});
+        }
+        return { events: readEvents(updates, { cwd: dir }) };
+      })();
+      reading.set(id, work);
+      return work.finally(() => { if (reading.get(id) === work) reading.delete(id); });
+    },
     agent,
     start: (a) => open('session/new', a),
     resume: (a) => open('session/resume', a),
   };
 
   function rowsOf(which) { return (rowsOf.read ||= geminiRows(appDataDir, host.log))(which); }
-}
-
-// ACP tool_call_update uses patch semantics: omitted fields keep their previous values, provided fields replace them.
-function mergeTool(prev, u) {
-  const next = { ...prev };
-  for (const k of ['title', 'name', 'kind', 'status', 'rawInput', 'rawOutput', 'locations']) {
-    if (u[k] !== undefined) next[k] = u[k];
-  }
-  if (Array.isArray(u.content)) {
-    next.content = u.content;
-  }
-  return next;
 }

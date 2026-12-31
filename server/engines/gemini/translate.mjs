@@ -193,9 +193,22 @@ function contentOutput(tc) {
 const firstStr = (...xs) => xs.find((x) => typeof x === 'string' && x.length > 0) || '';
 const absPath = (p, cwd) => (p && cwd ? path.resolve(cwd, p) : p);
 
+// ACP tool_call_update uses patch semantics: omitted fields keep their previous values, provided fields replace them.
+export function mergeTool(prev, u) {
+  const next = { ...prev };
+  for (const k of ['title', 'name', 'kind', 'status', 'args', 'rawInput', 'rawOutput', 'locations']) {
+    if (u[k] !== undefined) next[k] = u[k];
+  }
+  if (Array.isArray(u.content)) {
+    next.content = u.content;
+  }
+  return next;
+}
+
 // Translates an accumulated ACP tool_call object into a contract `item` (kind: 'tool').
 export function toolItem(tc, { turn, phase = 'end', cwd, time, cut = false }) {
-  const inp = tc.rawInput && typeof tc.rawInput === 'object' ? tc.rawInput : {};
+  const inp = tc.rawInput && typeof tc.rawInput === 'object' ? tc.rawInput
+    : tc.args && typeof tc.args === 'object' ? tc.args : {};
   const { output, images, diffs } = contentOutput(tc);
   const open = phase === 'end' && (!tc.status || tc.status === 'pending' || tc.status === 'in_progress');
   const exit = typeof tc.rawOutput?.exitCode === 'number' ? tc.rawOutput.exitCode : typeof tc.rawOutput?.exit_code === 'number' ? tc.rawOutput.exit_code : undefined;
@@ -304,4 +317,145 @@ export function tokensOf(result, { inputText = '', outputText = '' } = {}) {
 export function turnEnd(turn, result, { tokens, cost, error, time = Date.now() }) {
   const how = error ? 'failed' : result?.stopReason === 'cancelled' ? 'interrupted' : 'done';
   return { type: 'turn.end', turn, how, ...(how === 'failed' ? { error: String(error || 'Gemini gave no reason') } : {}), tokens, ...defined({ cost, at: time }) };
+}
+
+// ---- history and session/load replay ----
+const isNoteBlock = (t) => t.startsWith('[IroWell note]\n');
+const isSkillBlock = (t) => /^Use skill `[^`]+` \([^)]+\)\.$/.test(t.trim());
+
+// Translates ACP `session/list` response into the contract's history response.
+export function historyOf(result, { cwd, liveIds, ignoreIds, limit = 50, offset = 0 } = {}) {
+  const want = cwd ? path.resolve(cwd) : null;
+  const rows = [];
+  for (const s of result?.sessions || []) {
+    const id = s?.sessionId ? String(s.sessionId) : '';
+    if (!id || ignoreIds?.has(id)) continue;
+    const dir = String(s.cwd || cwd || '');
+    if (want && (!dir || path.resolve(dir) !== want)) continue;
+    const parsed = typeof s.updatedAt === 'number' ? s.updatedAt : Date.parse(s.updatedAt);
+    const at = Number.isFinite(parsed) ? parsed : 0;
+    const title = String(s.title || '').trim() || 'Gemini session';
+    rows.push({ id, title, cwd: dir, at, inUse: liveIds?.has(id) ? 'yes' : 'unknown' });
+  }
+  rows.sort((a, b) => b.at - a.at);
+  const nextFromAcp = result?.nextCursor || result?.cursor || null;
+  if (nextFromAcp) {
+    return { sessions: rows.slice(0, limit), cursor: String(nextFromAcp) };
+  }
+  const page = rows.slice(offset, offset + limit);
+  return { sessions: page, ...(rows.length > offset + limit ? { cursor: `offset:${offset + limit}` } : {}) };
+}
+
+// Translates ACP `session/load` replayed `session/update` payloads into contract EVENTS (one item per step, phase: 'end').
+export function readEvents(updates = [], { cwd } = {}) {
+  const events = [];
+  const seenIds = new Set();
+  let turnNum = 0;
+  let cur = null;
+
+  const uniqueId = (raw, turn) => {
+    let id = raw;
+    if (seenIds.has(id)) id = `${turn}:${raw}`;
+    let n = 2;
+    while (seenIds.has(id)) id = `${turn}:${raw}:${n++}`;
+    seenIds.add(id);
+    return id;
+  };
+
+  function openTurn() {
+    const id = `t${++turnNum}`;
+    cur = { id, seq: 0, phase: 'user', userTexts: [], images: [], compacting: false, stream: null, tools: new Map(), out: [] };
+    return cur;
+  }
+
+  function flushUser() {
+    if (!cur || cur.phase !== 'user') return;
+    cur.phase = 'assistant';
+    if (!cur.userTexts.length && !cur.images.length) return;
+    const nonMeta = cur.userTexts.filter((t) => !isNoteBlock(t) && !isSkillBlock(t));
+    const text = nonMeta.length
+      ? nonMeta.join('')
+      : cur.userTexts.map((t) => (isNoteBlock(t) ? t.slice('[IroWell note]\n'.length) : t)).join('\n');
+    if (/^\/compact(\s|$)/.test(text.trim()) && !cur.images.length) {
+      cur.compacting = true;
+      return;
+    }
+    cur.out.push({
+      type: 'item', id: uniqueId(`${cur.id}:user`, cur.id), turn: cur.id, kind: 'user', phase: 'end',
+      text, ...(cur.images.length ? { images: cur.images } : {}),
+    });
+  }
+
+  function flushStream() {
+    if (!cur?.stream) return;
+    const { kind, text } = cur.stream;
+    cur.stream = null;
+    if (!text && kind === 'thinking') return;
+    cur.out.push({
+      type: 'item', id: uniqueId(`${cur.id}:${kind}:${++cur.seq}`, cur.id), turn: cur.id, kind, phase: 'end',
+      ...(kind === 'text' ? { text } : text ? { text } : {}),
+    });
+  }
+
+  function closeTurn() {
+    if (!cur) return;
+    flushUser();
+    flushStream();
+    for (const entry of cur.tools.values()) {
+      cur.out[entry.slot] = toolItem({ ...entry.tc, toolCallId: entry.itemId }, { turn: cur.id, phase: 'end', cwd });
+    }
+    if (cur.out.length || cur.compacting) {
+      events.push({ type: 'turn.start', turn: cur.id, by: 'user' });
+      events.push(...cur.out);
+      if (cur.compacting) {
+        events.push({ type: 'notice', code: 'compacted', level: 'info', text: 'Context compacted', turn: cur.id });
+      }
+      events.push({ type: 'turn.end', turn: cur.id, how: 'done', tokens: { input: 0, output: 0 } });
+    }
+    cur = null;
+  }
+
+  for (const u of updates || []) {
+    if (!u || typeof u !== 'object') continue;
+    switch (u.sessionUpdate) {
+      case 'user_message_chunk': {
+        if (!cur || cur.phase !== 'user') { closeTurn(); openTurn(); }
+        const c = u.content;
+        if (c?.type === 'text' && typeof c.text === 'string') cur.userTexts.push(c.text);
+        else if (c?.type === 'image' && typeof c.data === 'string') cur.images.push({ type: c.mimeType || 'image/png', data: c.data });
+        break;
+      }
+      case 'agent_thought_chunk':
+      case 'agent_message_chunk': {
+        const text = u.content?.type === 'text' ? u.content.text : '';
+        if (!text) break;
+        if (!cur) openTurn();
+        flushUser();
+        const kind = u.sessionUpdate === 'agent_thought_chunk' ? 'thinking' : 'text';
+        if (cur.stream && cur.stream.kind !== kind) flushStream();
+        if (!cur.stream) cur.stream = { kind, text: '' };
+        cur.stream.text += text;
+        break;
+      }
+      case 'tool_call':
+      case 'tool_call_update': {
+        if (!u.toolCallId) break;
+        if (!cur) openTurn();
+        flushUser();
+        flushStream();
+        const rawId = String(u.toolCallId);
+        let entry = cur.tools.get(rawId);
+        if (!entry) {
+          entry = { tc: mergeTool({ toolCallId: rawId }, u), itemId: uniqueId(rawId, cur.id), slot: cur.out.length };
+          cur.out.push(null);
+          cur.tools.set(rawId, entry);
+        } else {
+          entry.tc = mergeTool(entry.tc, u);
+        }
+        break;
+      }
+    }
+  }
+  closeTurn();
+  return events;
 }

@@ -82,6 +82,10 @@ const ROWS = {
     await page.keyboard.press('Escape');
     return said;
   }, command('resume')) },
+  'history.rename': { want: 'on', probe: async () => {
+    await send(page, '/rename Renamed');
+    return await until(async () => (await page.locator('#title').innerText()) === 'Renamed', 4000, 'the title changed').then(() => 'on', () => 'nothing');
+  } },
   'input.images': { probe: async () => {
     await page.evaluate(() => {
       const dt = new DataTransfer(), png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));

@@ -189,6 +189,7 @@ function runAcp() {
         id: sid, cwd: p.cwd || process.cwd(), mcpServers: p.mcpServers || [],
         systemPrompt: p._meta?.antigravity?.systemPrompt?.append || '',
         model: 'gemini-4-neon', effort: 'high', mode: 'auto', contextUsed: 0,
+        title: '', updatedAt: new Date().toISOString(), updates: [],
       };
       const all = allSessions();
       all[sid] = s;
@@ -217,12 +218,23 @@ function runAcp() {
       notify('session/update', { sessionId: sid, update: { sessionUpdate: 'usage_update', used: 0, size: 1048576 } });
       return;
     }
-    if (method === 'session/resume') {
+    if (method === 'session/list') {
+      const want = p.cwd ? path.resolve(p.cwd) : null;
+      const sessions = Object.values(allSessions())
+        .filter((s) => (s.updates || []).length > 0 && (!want || path.resolve(s.cwd) === want))
+        .sort((a, b) => Date.parse(b.updatedAt || 0) - Date.parse(a.updatedAt || 0))
+        .map((s) => ({ sessionId: s.id, cwd: s.cwd, title: s.title || 'Gemini session', updatedAt: s.updatedAt || new Date().toISOString() }));
+      return send({ id, result: { sessions } });
+    }
+    if (method === 'session/load' || method === 'session/resume') {
       const all = allSessions(), s = all[p.sessionId];
       if (!s) return send({ id, error: { code: -32002, message: `Session not found: ${p.sessionId}` } });
-      if (p.mcpServers) s.mcpServers = p.mcpServers;
+      if (p.mcpServers?.length) s.mcpServers = p.mcpServers;
       if (p._meta?.antigravity?.systemPrompt?.append) s.systemPrompt = p._meta.antigravity.systemPrompt.append;
       saveSessions(all);
+      if (method === 'session/load') {
+        for (const update of s.updates || []) notify('session/update', { sessionId: s.id, update });
+      }
       return send({
         id,
         result: {
@@ -278,6 +290,18 @@ function runAcp() {
     const images = blocks.filter((b) => b.type === 'image');
     const notes = texts.filter((t) => t.startsWith('[IroWell note]'));
     const userText = texts.at(-1) || '';
+    s.updates ||= [];
+    const emitUpdate = (update) => {
+      s.updates.push(update);
+      notify('session/update', { sessionId: s.id, update });
+    };
+    if (!s.title && userText && !userText.startsWith('/compact')) s.title = userText.split('\n')[0].slice(0, 60);
+    s.updatedAt = new Date().toISOString();
+    for (const b of blocks) {
+      if (b.type === 'text') s.updates.push({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: b.text } });
+      else if (b.type === 'image') s.updates.push({ sessionUpdate: 'user_message_chunk', content: { type: 'image', data: b.data, mimeType: b.mimeType } });
+    }
+    saveSessions(all);
 
     let cancelled = false;
     let cancelResolve = null;
@@ -288,6 +312,7 @@ function runAcp() {
       activePrompts.delete(s.id);
       const usage = extraUsage || { inputTokens: 1200, cachedReadTokens: 400, outputTokens: 150, thoughtTokens: 20 };
       s.contextUsed = (s.contextUsed || 0) + usage.inputTokens + usage.outputTokens;
+      s.updatedAt = new Date().toISOString();
       saveSessions(all);
       notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'usage_update', used: s.contextUsed, size: 1048576 } });
       if (stopReason === 'end_turn') {
@@ -301,7 +326,7 @@ function runAcp() {
       return send({ id: rpcId, error: { code: -32000, message: 'Simulated Gemini error' } });
     }
     if (userText === 'stream-hold') {
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working...' } } });
+      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working...' } });
       await cancelWait;
       return done('cancelled');
     }
@@ -313,27 +338,27 @@ function runAcp() {
         notes,
         images: images.length,
       });
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: payload } } });
+      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: payload } });
       return done('end_turn');
     }
     if (userText === 'think') {
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Analyzing ' } } });
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'carefully.' } } });
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'All thought through.' } } });
+      emitUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Analyzing ' } });
+      emitUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'carefully.' } });
+      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'All thought through.' } });
       return done('end_turn');
     }
     if (userText === 'edit') {
       const tid = `tc-${randomUUID().slice(0, 8)}`;
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'tool_call', toolCallId: tid, name: 'edit_file', title: 'Edit hello.txt', kind: 'edit', status: 'in_progress', locations: [{ path: 'hello.txt' }] } });
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'tool_call_update', toolCallId: tid, status: 'completed', content: [{ type: 'diff', path: 'hello.txt', oldText: 'hello\n', newText: 'hello world\n' }] } });
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Edited hello.txt.' } } });
+      emitUpdate({ sessionUpdate: 'tool_call', toolCallId: tid, name: 'edit_file', title: 'Edit hello.txt', kind: 'edit', status: 'in_progress', locations: [{ path: 'hello.txt' }] });
+      emitUpdate({ sessionUpdate: 'tool_call_update', toolCallId: tid, status: 'completed', content: [{ type: 'diff', path: 'hello.txt', oldText: 'hello\n', newText: 'hello world\n' }] });
+      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Edited hello.txt.' } });
       return done('end_turn');
     }
     if (userText === 'run' || userText === 'approve') {
       const tid = `tc-${randomUUID().slice(0, 8)}`;
       const needsAsk = userText === 'approve' || s.mode === 'default';
       const toolCall = { toolCallId: tid, name: userText === 'approve' ? 'run_command' : 'read_file', title: userText === 'approve' ? 'Run echo approved' : 'Read README.md', kind: userText === 'approve' ? 'execute' : 'read', status: 'in_progress', rawInput: userText === 'approve' ? { CommandLine: 'echo approved' } : { Path: 'README.md' } };
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'tool_call', ...toolCall } });
+      emitUpdate({ sessionUpdate: 'tool_call', ...toolCall });
       if (needsAsk) {
         const resp = await Promise.race([
           askClient('session/request_permission', {
@@ -348,29 +373,29 @@ function runAcp() {
           cancelWait.then(() => ({ outcome: { outcome: 'cancelled' } })),
         ]);
         if (cancelled || resp?.outcome?.outcome === 'cancelled') {
-          notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'tool_call_update', toolCallId: tid, status: 'cancelled' } });
+          emitUpdate({ sessionUpdate: 'tool_call_update', toolCallId: tid, status: 'cancelled' });
           return done('cancelled');
         }
         const chosen = resp?.outcome?.optionId || 'reject_once';
         if (chosen.startsWith('reject')) {
-          notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'tool_call_update', toolCallId: tid, status: 'failed', rawOutput: { error: 'Denied by user' } } });
-          notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Understood, skipped.' } } });
+          emitUpdate({ sessionUpdate: 'tool_call_update', toolCallId: tid, status: 'failed', rawOutput: { error: 'Denied by user' } });
+          emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Understood, skipped.' } });
           return done('end_turn');
         }
       }
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'tool_call_update', toolCallId: tid, status: 'completed', rawOutput: { stdout: 'ok\n', exitCode: 0 } } });
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tool finished.' } } });
+      emitUpdate({ sessionUpdate: 'tool_call_update', toolCallId: tid, status: 'completed', rawOutput: { stdout: 'ok\n', exitCode: 0 } });
+      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tool finished.' } });
       return done('end_turn');
     }
     if (userText.startsWith('/compact')) {
       s.contextUsed = 100;
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Compacted.' } } });
+      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Compacted.' } });
       return done('end_turn', { inputTokens: 200, cachedReadTokens: 0, outputTokens: 20 });
     }
     // Default text reply (streamed in two chunks).
     const parts = /all of it works/i.test(userText) ? ['all of it ', 'works'] : ['Hello from ', 'Gemini!'];
     for (const chunk of parts) {
-      notify('session/update', { sessionId: s.id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } } });
+      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } });
     }
     return done('end_turn');
   }

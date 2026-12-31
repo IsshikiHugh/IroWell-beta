@@ -228,7 +228,7 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
 
   // ---- the same conversation, read again ----
   let kept;
-  await may('history', 'it is in the list, its steps read again are the ones that were reported, and a new title holds', async () => {
+  await may('history', 'it is in the list, and its steps read again are the ones that were reported', async () => {
     const { sessions } = await api.history({ cwd });
     if (!sessions.some((x) => x.id === id && x.title && x.cwd === cwd)) return `not in the list: ${JSON.stringify(sessions)}`;
     const { events: read } = await api.read({ id, cwd });
@@ -238,8 +238,11 @@ export async function conformance(engine, { home, cwd, env, say, words, given, t
     const order = [...new Set(of(A.sid).filter((e) => e.type === 'item').map((e) => e.id))];
     const a = bare(items(of(A.sid))).sort((x, y) => order.indexOf(x.id) - order.indexOf(y.id)), b = bare(items(read)), at = a.findIndex((x, i) => !same(x, b[i]));
     if (at >= 0 || a.length !== b.length) return `step ${at}: ${JSON.stringify(a[at])} is read as ${JSON.stringify(b[at])} (${a.length} and ${b.length} steps)`;
-    await api.rename({ id, title: 'Another title', cwd });
     kept = read;
+    return '';
+  });
+  await may('history.rename', 'a new title holds in the engine’s own list', async () => {
+    await api.rename({ id, title: 'Another title', cwd });
     return needs((await api.history({ cwd })).sessions.find((x) => x.id === id).title === 'Another title', 'the title is the old one');
   });
   await may('compact', 'the context is compacted, and the line says so', async () => {

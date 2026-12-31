@@ -32,6 +32,7 @@ export default defineEngine({
     'fork': true,
     'rewind': true,
     'history': true,
+    'history.rename': true,
 
     'input.images': true,
     'input.commands': true,
