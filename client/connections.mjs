@@ -335,7 +335,7 @@ export function createConnections({ dir: LOCAL_DIR, sock: LOCAL_SOCK, serverDir:
     const onLines = lines((l) => { if (!c.gone && c.pipe === me) onLine(c, l); },
       (n) => { if (n && c.arriving && !c.gone && c.pipe === me) c.pending.get(c.arriving.id)?.part?.(n, c.arriving.size); });
     const onData = (d) => {
-      if (me) { me.heard = clock(); if (!me.in) { me.in = true; c.loginMs = me.heard - me.since; } } // (in: ssh is through, or the socket)
+      if (me) { me.heard = clock(); if (!me.in) { me.in = true; c.loginMs = Math.max(1, me.heard - me.since); } } // (in: ssh is through, or the socket; ≥ 1 so a sub-ms connect still counts as seen)
       onLines(d);
     };
     const ended = (code) => {

@@ -121,7 +121,7 @@ c.pipe.drop();
 await until(() => c.reconnectTimer, 5000, 'it waits for its next attempt');
 moveClock(60e3);
 fireTimers('look');
-check(await until(() => c.up, 10000), 'back from sleep, the wait for the next attempt is over');
+check(await until(() => c.up, 10000) && c.loginMs > 0, 'back from sleep, the wait for the next attempt is over');
 
 // ---- an ssh that hangs before it is in ----
 fs.writeFileSync(hangs, '');
